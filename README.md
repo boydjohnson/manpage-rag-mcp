@@ -14,7 +14,7 @@ measurements behind the parsing decisions.
 crates/
   man-parser/      roff/mdoc -> structured ManPage & ManSectionChunk   [implemented]
   man-index/       BM25 + SQLite + RRF; vectors pending man-embed      [implemented]
-  man-embed/       embedding provider trait + local backend            [not started]
+  man-embed/       bge-small-en-v1.5 via burn-onnx; vector store pending [encoder works]
   man-mcp-server/  rmcp server binary (stdio + optional HTTP)          [not started]
 ```
 
@@ -104,3 +104,25 @@ cargo run --release -p man-index --example build -- /tmp/man-index --flag tar:--
 ```bash
 cargo test --workspace
 ```
+
+## Embeddings
+
+`man-embed` imports [bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5)
+from its ONNX export at build time with `burn-onnx`, which writes a 12-layer
+BERT encoder as ordinary Burn code — there is no ONNX runtime to ship.
+
+The weights are not in the repository; see
+[crates/man-embed/models/README.md](crates/man-embed/models/README.md). Without
+them the workspace still builds and tests, with the encoder absent.
+
+```bash
+# Rank passages against queries the lexical index gets wrong.
+cargo run --release -p man-embed --example probe --features man-embed/metal
+
+# Measure throughput before committing to a backend.
+cargo run --release -p man-embed --example probe --features man-embed/metal -- --bench 256
+```
+
+On this Mac the backend is worth 10×: ~147 passages/s on `metal` against
+~15/s on either CPU backend, for identical scores. `flex` is the default so a
+checkout builds anywhere. See DESIGN.md §9.4.

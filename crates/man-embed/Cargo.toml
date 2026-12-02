@@ -8,3 +8,23 @@ rust-version.workspace = true
 
 # Dependencies land with the implementation; see DESIGN.md.
 [dependencies]
+burn = { version = "0.22", default-features = false }
+burn-store = "0.22"
+thiserror = "2"
+tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
+
+[features]
+# The backend is a build-time choice, and on this host it is worth 10x: the
+# full corpus takes ~35 min on `metal` and ~5.8 h on `ndarray`. `flex` is
+# Burn's portable CPU backend and the default, so a checkout builds anywhere.
+default = ["flex"]
+flex = ["burn/flex"]
+metal = ["burn/metal"]
+ndarray = ["burn/ndarray"]
+accelerate = ["burn/ndarray", "burn/accelerate"]
+
+[dev-dependencies]
+anyhow = "1"
+
+[build-dependencies]
+burn-onnx = "0.22"

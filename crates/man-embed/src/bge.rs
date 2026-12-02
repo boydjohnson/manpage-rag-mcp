@@ -1,0 +1,136 @@
+//! bge-small-en-v1.5, driven through the generated Burn encoder.
+
+use burn::prelude::*;
+use tokenizers::Tokenizer;
+
+use crate::generated::Model;
+use crate::{Embedder, Error, Result, pool};
+
+/// How many tokens of a passage the encoder sees.
+///
+/// The model's own limit is 512, but manual-page passages are windowed to
+/// about 900 characters upstream precisely so they fit a short window, and
+/// attention cost is quadratic in this number. 256 covers a windowed passage
+/// with room to spare.
+const MAX_TOKENS: usize = 256;
+
+/// What bge asks to be prepended to a query, and only to a query.
+const QUERY_PREFIX: &str = "Represent this sentence for searching relevant passages: ";
+
+/// How many passages are encoded in one forward pass.
+const BATCH: usize = 32;
+
+pub struct BgeSmall {
+    model: Model,
+    tokenizer: Tokenizer,
+    device: Device,
+}
+
+impl BgeSmall {
+    /// Load the encoder, reading the tokenizer from `tokenizer.json` beside
+    /// the ONNX file the build generated from.
+    pub fn new(tokenizer_json: &std::path::Path) -> Result<Self> {
+        let tokenizer = Tokenizer::from_file(tokenizer_json)
+            .map_err(|error| Error::Tokenize(error.to_string()))?;
+        let device = Device::default();
+        Ok(Self {
+            model: Model::default(),
+            tokenizer,
+            device,
+        })
+    }
+
+    /// Encode a batch, returning one unit-length vector per input.
+    fn encode(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        let mut out = Vec::with_capacity(texts.len());
+        for group in texts.chunks(BATCH) {
+            out.extend(self.encode_one_batch(group)?);
+        }
+        Ok(out)
+    }
+
+    fn encode_one_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        let encodings = self
+            .tokenizer
+            .encode_batch(texts.to_vec(), true)
+            .map_err(|error| Error::Tokenize(error.to_string()))?;
+
+        // Pad to the longest member of *this* batch rather than to MAX_TOKENS:
+        // a batch of one-line NAME summaries should not pay for 256 positions.
+        let width = encodings
+            .iter()
+            .map(|e| e.get_ids().len().min(MAX_TOKENS))
+            .max()
+            .unwrap_or(1)
+            .max(1);
+
+        let rows = encodings.len();
+        let mut ids = Vec::with_capacity(rows * width);
+        let mut mask = Vec::with_capacity(rows * width);
+
+        for encoding in &encodings {
+            let taken = encoding.get_ids().len().min(width);
+            ids.extend(encoding.get_ids()[..taken].iter().map(|id| *id as i32));
+            mask.extend(encoding.get_attention_mask()[..taken].iter().copied());
+            ids.extend(std::iter::repeat_n(0i32, width - taken));
+            mask.extend(std::iter::repeat_n(0u32, width - taken));
+        }
+
+        let shape = [rows, width];
+        let input_ids = Tensor::<2, Int>::from_data(TensorData::new(ids, shape), &self.device);
+        let attention_mask = Tensor::<2, Int>::from_data(
+            TensorData::new(mask.iter().map(|m| *m as i32).collect::<Vec<_>>(), shape),
+            &self.device,
+        );
+        // Every passage is a single segment, so the type ids are all zero.
+        let token_type_ids = Tensor::<2, Int>::from_data(
+            TensorData::new(vec![0i32; rows * width], shape),
+            &self.device,
+        );
+
+        let hidden = self
+            .model
+            .forward(input_ids, attention_mask, token_type_ids);
+        let [_, _, dims] = hidden.dims();
+        let flat: Vec<f32> = hidden
+            .into_data()
+            .convert::<f32>()
+            .try_into_vec::<f32>()
+            .expect("hidden state is f32");
+
+        let mut vectors = Vec::with_capacity(rows);
+        for row in 0..rows {
+            let start = row * width * dims;
+            let tokens: Vec<Vec<f32>> = (0..width)
+                .map(|t| flat[start + t * dims..start + (t + 1) * dims].to_vec())
+                .collect();
+            // CLS, not mean: see pool.rs.
+            let mut vector = pool::cls_pool(&tokens);
+            pool::normalize(&mut vector);
+            vectors.push(vector);
+        }
+        Ok(vectors)
+    }
+}
+
+impl Embedder for BgeSmall {
+    fn embed_passages(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        self.encode(texts)
+    }
+
+    fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+        let prefixed = format!("{QUERY_PREFIX}{text}");
+        Ok(self
+            .encode(std::slice::from_ref(&prefixed))?
+            .pop()
+            .unwrap_or_default())
+    }
+
+    fn model_id(&self) -> &str {
+        "bge-small-en-v1.5"
+    }
+
+    fn dimensions(&self) -> usize {
+        384
+    }
+}

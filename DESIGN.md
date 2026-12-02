@@ -14,7 +14,7 @@ Target: MCP `2026-07-28` (compatible with `2025-11-25`), built on `rmcp`
 | --- | --- |
 | `man-parser` | **Implemented.** 27,142 pages discovered on this host, 24,077 after resolving duplicates, 0 failures. |
 | `man-index` | **Implemented**, lexical half. BM25 + SQLite + RRF; vectors pending `man-embed`. |
-| `man-embed` | Not started. Embedding provider trait + local backend. |
+| `man-embed` | **Encoder working.** bge-small-en-v1.5 imported from ONNX by `burn-onnx`; vector store still to come. |
 | `man-mcp-server` | Not started. `rmcp` stdio server, tools, resources, completions. |
 
 ## 1. Protocol and transport
@@ -433,53 +433,96 @@ Call it ~300,000 passages.
 
 ### 9.2 Model
 
-`bge-small-en-v1.5`: 384 dimensions, 33M parameters, and stronger retrieval
-than `all-MiniLM-L6-v2` at the same width. It also wants an instruction prefix
+`bge-small-en-v1.5`: 384 dimensions, 33M parameters, 12 layers, and stronger
+retrieval than `all-MiniLM-L6-v2` at the same width. It pools on `[CLS]`,
+which §9.3 explains the hard way. It also wants an instruction prefix
 on *queries only* — "Represent this sentence for searching relevant
 passages:" — which fits the shape of this problem exactly. A query here is a
 statement of intent and a passage is documentation; they are not the same kind
 of text and should not be encoded as though they were.
 
-### 9.3 Burn, and the honest state of it
+### 9.3 Burn: the spike, and what it found
 
 Facts, as of this writing:
 
-- `burn` 0.22 is the current stable release; 0.23 is in pre-release.
-- `burn-import` is **deprecated**. ONNX moved to `burn-onnx`; weight loading
-  (safetensors, PyTorch) moved to `burn-store`.
+- `burn` 0.22.1 and `burn-onnx` 0.22.0 are current **stable** releases.
+- `burn-import` is deprecated. ONNX moved to `burn-onnx`; weight loading
+  moved to `burn-store`.
 - There is no first-party BERT or sentence-embedding model under `tracel-ai`.
-  Community work exists — `akuna-embed` (pure-Rust embeddings on burn),
-  `tvergho/sentence-transformers-burn` (inference-only, ~a year stale) — but
-  none of it is a dependency worth taking sight unseen.
-- Burn has no tokenizer. That comes from the `tokenizers` crate, reading the
-  model's own `tokenizer.json`.
 
-Two routes to a working encoder:
+**The spike succeeded, and the risk I expected was not there.** I had written
+that burn's ONNX operator coverage was "explicitly partial" and that BERT
+might fail at codegen. It does not: `burn-onnx` 0.22 ships node
+implementations for every operator this model needs — `gather`, `layer_norm`,
+`matmul`, `erf`, `gelu`, `softmax`, `where`, `cast`, `reduce`, `expand` — and
+an `attention` fusion besides. `ModelGen` took bge-small's 12-layer graph in
+one pass and wrote 185 KiB of readable Burn code:
 
-1. **`burn-onnx` codegen** from bge-small's ONNX export, run in `build.rs`.
-   Least code. The risk is real and known: burn's ONNX operator coverage is
-   explicitly partial, BERT needs `Gather`, `LayerNormalization`, `MatMul`,
-   `Erf`/`Gelu`, `Softmax`, `Where` and `Cast`, and an unsupported op fails at
-   codegen time with no fallback.
-2. **Hand-write the encoder** — token/position/type embeddings, 12 ×
-   {multi-head attention, add+LayerNorm, FFN}, mean pooling, L2 normalize —
-   and load the weights from safetensors with `burn-store`. Perhaps 250 lines.
+```rust
+pub fn forward(
+    &self,
+    input_ids: Tensor<2, Int>,
+    attention_mask: Tensor<2, Int>,
+    token_type_ids: Tensor<2, Int>,
+) -> Tensor<3> { /* twelve submodules, one per transformer block */ }
+```
 
-**Route 2, with route 1 as a half-day spike first.** If `burn-onnx` eats the
-ONNX export, that is a large saving and we take it. If it does not, route 2's
-failure mode is a readable tensor-shape mismatch in code we own, which is
-worth more than the lines it costs. This is the same judgement as §3: the
-boundary we control beats the boundary that is almost right.
+So **route 1 wins** and the hand-written encoder of route 2 is not needed.
+That saves ~250 lines of the most error-prone code in the project, and the
+code we did not write is the code that cannot be subtly wrong.
 
-Backend: `burn-ndarray` always compiled, for portability and for CI.
-`burn-wgpu` behind a feature for the first full build on a machine with a GPU.
-Which one is the default gets decided by measurement, not by hope.
+**What the spike actually caught was a bug of mine, not burn's.** The first
+probe ranked `zip_file_set_comment(3)`'s five-word `NAME` above
+`chmod(1)`'s `DESCRIPTION` for "set file permissions recursively", and short
+passages scored ~0.6 against everything. The cause: bge pools on `[CLS]`, not
+on the token mean — its `1_Pooling/config.json` says
+`pooling_mode_cls_token: true, pooling_mode_mean_tokens: false` — and I had
+written mean pooling, which is right for all-MiniLM and wrong for this family.
+It does not fail loudly. It degrades, worst on short text, which on a corpus
+that is 28% one-line `NAME` sections is precisely the wrong place to be wrong.
+This is the argument for probing behaviour rather than trusting a green build.
 
-### 9.4 Storage and cost
+Pooling is therefore the model's decision and not ours, and `pool.rs` carries
+both reductions with that written down.
+
+**Not yet verified: numerical parity with the reference implementation.** Two
+backends agreeing is not a reference — it only shows burn is self-consistent.
+Three of four probe queries rank correctly with wide margins, which a badly
+loaded model would not manage, and the scores sit in bge's expected 0.45–0.75
+band. But "set file permissions recursively" still ranks the zip comment
+function above `chmod(1)`, and I cannot yet distinguish "bge-small is a 33M
+parameter model" from "something in the pipeline is still subtly off". Closing
+that needs `onnxruntime` or `sentence-transformers` to run the same ONNX file
+and compare `last_hidden_state` elementwise.
+
+Tokenizer: the `tokenizers` crate, reading the model's own `tokenizer.json`.
+Burn has none.
+
+### 9.4 Backends, measured
+
+256 passages the size of real ones, release build, this Mac:
+
+| Backend | Passages/s | 300,000 passages |
+| --- | --- | --- |
+| `metal` (GPU) | 146.8 | **~34 min** |
+| `ndarray` + `accelerate` | 29.4 | ~2.8 h |
+| `flex` (portable CPU) | 16.1 | ~5.2 h |
+| `ndarray` (naive CPU) | 14.4 | ~5.8 h |
+
+The GPU backend is not an optimization here, it is the difference between a
+build you wait for and a build you abandon. Both CPU backends land near
+15/s and Apple's BLAS only doubles that, because the work is almost entirely
+matmul and the GPU is simply the right machine for it.
+
+`flex` stays the default so a checkout builds on any host; macOS builds should
+pass `--features man-embed/metal`. All four produce **identical** scores to
+four decimal places, so the choice is purely one of time.
+
+### 9.4.1 Storage
 
 300,000 × 384 × `f32` is 440 MiB. `arroy` 0.9 offers `BinaryQuantizedCosine`
-(1 bit per dimension, 48 B per vector, ~14 MiB), which is a 30× saving at some
-cost in recall that nobody has measured here.
+(1 bit per dimension, 48 B per vector, ~14 MiB), a 30× saving at some cost in
+recall that nobody has measured here.
 
 Start with `f32` `Cosine` and measure. Two reasons not to quantize first:
 retrieval quality is the only thing this crate is for, and the fusion stage
@@ -487,11 +530,8 @@ already over-fetches 4× and merges by rank, so some of the recall loss would
 be absorbed and the rest would be invisible. Quantization is a lever to pull
 with numbers in hand.
 
-First-build cost needs measuring too. The order of magnitude for a 6–12 layer
-384-wide encoder is a few hundred passages a second batched on an M-series
-CPU, so tens of minutes; minutes on Metal. Either is acceptable for a one-time
-build that reports progress, and incremental reindex only re-embeds the pages
-whose bytes changed.
+Vectors are normalized at embedding time, so the store can use an inner
+product and every score lands in a comparable range. A test asserts it.
 
 ### 9.5 Nothing in `man-index` changes
 
@@ -503,14 +543,18 @@ existing trait.
 
 ### 9.6 Open questions
 
-1. **Where the weights come from at runtime.** Bundled in the binary (~130 MiB
+1. **Numerical parity against the reference.** The one unverified claim in the
+   whole encoder. Needs `onnxruntime` or `sentence-transformers` to run the
+   same `model.onnx` and compare `last_hidden_state` elementwise. Until that
+   is done, "the rankings look right" is the strongest thing anyone can say.
+2. **Where the weights come from at runtime.** Bundled in the binary (~130 MiB
    for bge-small), downloaded into a cache directory on first `reindex`
    (needs network, needs a checksum), or a user-supplied path with a clear
    error when it is absent. A local MCP server arguably should not reach the
    network at all without being told to.
-2. **Lazy or blocking first build.** Lexical search is useful alone, which
+3. **Lazy or blocking first build.** Lexical search is useful alone, which
    argues for serving lexical-only while vectors build in the background, with
    `index/stats` reporting which half is ready.
-3. **Parsing is single-threaded today** (~23s for the corpus). Embedding will
+4. **Parsing is single-threaded today** (~23s for the corpus). Embedding will
    dominate it. Both want the same work-queue treatment rather than two
    ad-hoc threading schemes.
