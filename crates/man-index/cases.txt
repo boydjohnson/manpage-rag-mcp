@@ -1,0 +1,113 @@
+# A labelled retrieval set for search_man. See `src/eval.rs` for the format
+# and for what these numbers can and cannot show.
+#
+#   intent = page(section) page(section) ...
+#
+# Any accepted page counts as the right answer, because most of these
+# questions have more than one: "limit the transfer rate" is answered by
+# curl's --limit-rate and by rsync's --bwlimit, and a retriever that finds
+# either has done its job.
+#
+# Every target here was checked against this host's own manual — `man -w` to
+# find the file, then grep for the thing the intent asks about — not against
+# the output of this index. That check moved four labels and caught one
+# outright error: clock_gettime is in section 3 on macOS, not section 2, and
+# would have scored as a permanent miss.
+#
+# A case whose pages are none of them present is skipped, not failed, so the
+# score stays comparable between a Mac and a GNU host. On this host the
+# skipped ones are mostly GNU tools; on a Linux host the BSD ones will skip.
+
+# --- Intent, where the page uses different words -----------------------------
+# The cases the semantic half exists for. None of these intents share their
+# key vocabulary with the page that answers them.
+
+throttle bandwidth during transfer = curl(1) rsync(1) scp(1) sftp(1)
+stop a copy from saturating the network = rsync(1) curl(1) scp(1) sftp(1)
+set file permissions recursively = chmod(1) gchmod(1)
+make a file readable by everyone = chmod(1) gchmod(1)
+keep a process running after i log out = nohup(1) screen(1) tmux(1) launchctl(1)
+stop my laptop going to sleep = caffeinate(8) pmset(1)
+find out which program is using a port = lsof(8) netstat(1)
+see what is taking up all my disk space = du(1) df(1)
+undo the last few commits but keep the changes = git-reset(1) git-revert(1)
+rewrite commit history before pushing = git-rebase(1) git-filter-branch(1)
+run something every few seconds and watch it change = watch(1)
+give up if a command takes too long = timeout(1) gtimeout(1)
+read a file as it is being written = tail(1)
+remove every trace of a directory without being asked = rm(1)
+copy a file and keep its timestamps = cp(1) rsync(1)
+turn a folder into a single file i can email = tar(1) zip(1) bsdtar(1)
+look inside an archive without unpacking it = tar(1) unzip(1) bsdtar(1)
+pick up a download where it left off = curl(1) wget(1)
+follow the redirect instead of getting the 301 = curl(1) wget(1)
+send an extra header with the request = curl(1) wget(1)
+check two files are byte for byte identical = cmp(1) diff(1) shasum(1)
+show a binary file as hex = xxd(1) hexdump(1) od(1)
+pull the human readable text out of a binary = strings(1)
+which shared libraries does this binary need = otool(1) dyld(1)
+why is my binary not finding its dylib = dyld(1) install_name_tool(1)
+make a disk image mountable = hdiutil(1) diskutil(8)
+
+# --- Intent, in roughly the page's own words ---------------------------------
+# The lexical half should own these outright. They are here as a floor: a
+# change that improves the cases above and breaks these is not an improvement.
+
+search recursively for a string = grep(1) rg(1)
+ignore case while searching = grep(1)
+exclude a directory from a recursive grep = grep(1)
+sort numerically rather than alphabetically = sort(1)
+filter out repeated lines = uniq(1) sort(1)
+edit a file in place with a substitution = sed(1)
+construct argument lists from standard input = xargs(1)
+generate an ssh key pair = ssh-keygen(1)
+copy my public key to a remote host = ssh-copy-id(1)
+forward a local port over ssh = ssh(1)
+where do i put ssh client configuration = ssh_config(5)
+what is the syntax of a crontab = crontab(5)
+format of the system password file = passwd(5)
+static information about filesystems = fstab(5)
+terminal multiplexer = tmux(1) screen(1)
+display sorted information about processes = top(1) ps(1)
+kill processes by name = killall(1) pkill(1)
+configure a network interface = ifconfig(8)
+verify a code signature = codesign(1)
+convert a property list between formats = plutil(1)
+read and write macos user defaults = defaults(1)
+
+# --- Exact flags -------------------------------------------------------------
+# A token, not a sentence. These never reach the embedder (DESIGN.md §9.5.2),
+# so they measure the lexical half alone and are the regression gate for it.
+
+--strip-components = tar(1) bsdtar(1)
+--bwlimit = rsync(1)
+--limit-rate = curl(1)
+--exclude-dir = grep(1)
+-ltrh = ls(1)
+
+# --- Library and system calls ------------------------------------------------
+# Section 2 and 3 are half this corpus and are asked about differently: the
+# caller usually knows what they want to do, not what it is called.
+
+get the current working directory from c = getcwd(3) chdir(2)
+map a file into memory = mmap(2)
+wait for a child process to exit = wait(2) waitpid(2) wait4(2)
+duplicate a file descriptor = dup(2) dup2(2)
+resolve a hostname to an ip address = getaddrinfo(3) gethostbyname(3)
+set an option on a socket = setsockopt(2) getsockopt(2)
+convert a string to an integer and detect failure = strtol(3) strtoll(3)
+compare two strings ignoring case = strcasecmp(3)
+allocate memory on a given alignment = posix_memalign(3) aligned_alloc(3)
+write formatted output without overflowing the buffer = snprintf(3) printf(3)
+create a temporary file safely = mkstemp(3) mktemp(3)
+get the time with nanosecond resolution = clock_gettime(3) gettimeofday(2)
+take an exclusive lock on a file = flock(2) fcntl(2)
+walk the entries of a directory = readdir(3) opendir(3)
+turn a relative path into an absolute one = realpath(3)
+what do the error numbers in errno mean = errno(2) intro(2)
+what exit status should my program return = sysexits(3)
+install a handler for a signal = sigaction(2) signal(3)
+start a thread = pthread_create(3)
+replace the current process with another program = execve(2) execv(3)
+create a pipe between two processes = pipe(2)
+difference between a hard link and a symlink = ln(1) link(2) symlink(2)

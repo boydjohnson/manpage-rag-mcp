@@ -210,6 +210,63 @@ Known gaps, all corpus properties rather than parser defects:
   optional.
 - `tbl` and `eqn` content is indexed as text, not as structure.
 
+### 3.6 Alias names are pages, and dropping them was silent
+
+`discover` returns a file once per `(name, section)` it is published under.
+It used to return it once per *file*, deduplicated on the canonicalized real
+path, and that was wrong in a way nothing detected for three commits.
+
+The manual has always used links to publish one page under several names:
+
+```
+slogin.1   -> ssh.1          tar.1    -> bsdtar.1
+ldapadd.1  -> ldapmodify.1   nano.1   -> pico.1
+bunzip2.1  -> bzip2.1        nclist.1 -> ./ncctl.1
+```
+
+Keyed on the real path, exactly one name per file survived — whichever
+`readdir` happened to return first. This host's index therefore held
+**`slogin(1)` and no `ssh(1)`**, `ldapadd(1)` and no `ldapmodify(1)`,
+`pico(1)` and no `nano(1)`, `bsdtar(1)` and no `tar(1)`, and no member of the
+`bzip2` family at all. Fifteen names were missing from `/usr/share/man/man1`
+alone, and the two most-asked-about commands in any manual were two of them.
+
+Nothing caught it because nothing looked wrong. `failed` was 0, the parser's
+totals and the index's agreed exactly (§3.5), and `man ssh` worked fine on the
+host. The only symptom was an answer that was never there — which is the
+failure mode this whole crate exists to avoid, and it was sitting in the
+corpus the entire time the ranking was being tuned. It surfaced only when the
+labelled set (§10) scored a case against `ssh(1)` and the harness reported
+the page as absent from the host, which it plainly was not.
+
+Keying on `(name, section, real path)` keeps both jobs straight: the same
+bytes under the same name reached through two roots is one page, which is what
+Homebrew's Cellar symlinks need; under two names it is two pages, which is
+what the manual means. `resolve` (§3.4) then applies manpath precedence as
+before, and picks `/usr/share/man/man1/ssh.1` over the Xcode SDK's copy.
+
+**This fix trades a silent absence for a visible duplication, and is not the
+end of the story.** The corpus grows 28%, from 24,077 pages to 30,890, almost
+all of it section 3 and `3ssl`, where one file routinely carries a dozen
+names. The cost shows up in a result set:
+
+```
+=== "compare two strings ignoring case"
+  strcasecmp(3)  strcasecmp_l(3)  strncasecmp(3)  strncasecmp_l(3)
+```
+
+Four of six slots are one file under four names. Before the fix the answer was
+not in the corpus at all; after it, the answer is there four times. Both are
+wrong, and the second is at least loud.
+
+The real fix is an alias table: index the file once under the name the page
+declares in its own `.Dt`/`.TH` title — `ssh.1` and `slogin.1` both say
+`SSH 1`, `tar.1` and `bsdtar.1` both say `BSDTAR 1`, so the page settles its
+own canonical name — and record the other names for lookup. Then `man ssh`
+resolves, `get_man_section("slogin")` resolves, and search returns one hit per
+page. That is a schema change and a `resolve` rework, so it is §10.3 rather
+than this commit; what this commit buys is a corpus that is not missing `tar`.
+
 ## 4. Data model
 
 ```rust
@@ -755,10 +812,100 @@ queries in `examples/index.rs`. It needs a labelled set first. See §9.6.
    `index/stats` reporting which half is ready.
 4. **Parsing is single-threaded today** (~23s for the corpus), and so is
    embedding. Together they are the whole 110 minutes.
-5. **A labelled retrieval set, before any ranking is tuned.** §9.5.4 shows
-   fusion helping on some queries and hurting on others, and there is no way
-   to tell a fix from a coincidence against seven hand-picked queries. Fifty
-   or so `(intent, page, section)` triples drawn from real questions, scored
-   as recall@6 and MRR, would make weighting, `k`, and quantization decidable
-   instead of arguable. This is the next piece of work, and it blocks the
-   others: tuning weights first would be fitting to the examples.
+5. **A labelled retrieval set.** Built; see §10.
+
+## 10. The labelled retrieval set
+
+`crates/man-index/cases.txt`, 74 cases, scored by `man_index::eval`.
+
+Every ranking decision before this one was argued from queries typed at a
+terminal: the per-page cap, the constant-score flag clauses, the query-side
+stopwords, and the discovery that fusing a semantic list into a flag query
+made that query worse (§9.5.2). Each argument was right. None was measured,
+and two of the four problems were noticed by accident.
+
+A case is an intent and the pages that genuinely answer it. Any accepted page
+counts, because most of these questions have more than one answer: "limit the
+transfer rate" is answered by curl's `--limit-rate` and by rsync's
+`--bwlimit`, and a retriever finding either has done its job.
+
+**Every target was checked against the host's own manual** — `man -w` for the
+file, then grep for the thing the intent asks about — and never against the
+output of this index, which would measure only agreement with itself. The
+check moved four labels whose wording I had misremembered and caught one
+outright error: `clock_gettime` is section 3 on macOS, not 2, and would have
+scored as a permanent miss. It then caught §3.6.
+
+Cases whose pages this host does not carry are **skipped and counted**, not
+failed, so the score means the same thing on a Mac and a GNU host.
+
+### 10.1 Baseline
+
+Against the first full build (24,077 pages, before §3.6), `recall@6` and
+`MRR@6` over the 69 cases this host could answer:
+
+| | scored | found | recall@6 | MRR@6 |
+| --- | --- | --- | --- | --- |
+| lexical only | 69 | 33 | 47.8% | 0.351 |
+| hybrid | 69 | 45 | **65.2%** | **0.453** |
+
+**The semantic half is worth considerably more than the seven sample queries
+suggested.** 14 cases went from absent to found, 2 were lost, 13 re-ranked
+(8 up, 5 down). §9.5.4 called it "helps where it agrees and adds noise where
+it does not" on the strength of those seven queries; that reading was too
+pessimistic, and this is the first statement about ranking in this document
+that is not an impression.
+
+The two it cost — "why is my binary not finding its dylib" and "start a
+thread" — were at ranks 5 and 6, the places a marginal hit lives, so the
+trade is 14 real answers for 2 near-misses.
+
+Cost: 8 ms a query lexical, 82 ms hybrid, a 10× ratio that is an embedding
+plus an ANN search.
+
+### 10.2 What it found immediately
+
+Fixing §3.6 took the skipped count from 5 to **0** — every label is now
+answerable, which is itself the check that the fix worked. The lexical column
+then reads 33 of 74 (44.6%, MRR 0.324): the same 33 cases found, with 5 newly
+answerable ones added to the denominator and none of them answered by the
+lexical half alone. All five are intent-in-different-words cases, which is
+what the semantic half is for.
+
+Worth saying plainly: recall@6 of 65% means a third of these questions do not
+get the right page in six hits. The set's job is to make that number move in
+a direction someone can defend, not to flatter it.
+
+The 22 cases both halves miss point at one thing more than any other:
+**section authority.** The top hit is routinely a plausible page from the
+wrong ecosystem — `gh-search-repos(1)` for "search recursively for a string",
+`File::Copy(3pm)` for "copy a file and keep its timestamps", `inplace(3am)`
+for an in-place substitution, `DSA_generate_key(3ssl)` for "generate an ssh
+key pair". Section 3 and its qualified relatives are two thirds of the
+corpus, so they win on volume. Nothing in the ranking yet knows that `grep(1)`
+is a more likely answer than `gh-search-repos(1)`.
+
+### 10.3 Next, in order
+
+1. **The alias table (§3.6).** The current fix restores `tar(1)` and `ssh(1)`
+   at the cost of four names for one file competing for six slots. Index the
+   file once under the name its own `.Dt`/`.TH` declares, and keep the other
+   names for lookup.
+2. **Section authority**, measured against this set rather than guessed. The
+   obvious lever is a prior favouring unqualified sections over `3pm`/`3ssl`/
+   `3am`, but "obvious" is what the set is for.
+3. **Fusion weights and `k`.** Now decidable. Not before, and not against
+   `examples/index.rs`.
+4. **Quantization** (§9.4.1), which is a recall question and now has a recall
+   number to be judged against.
+
+### 10.4 What the set cannot do
+
+These labels are hand-written: one person's judgment of what answers a
+question, not a sample of anything. Nobody has collected the questions agents
+really ask of a manual. 74 cases over a 30,000-page corpus also means a single
+case is 1.4 points of recall, so small differences are noise.
+
+So the set can catch a regression and settle an argument between two
+rankings. It cannot say the system is good, and a number from it should never
+be quoted without the denominator.

@@ -12,6 +12,7 @@
 //! ([`rrf`]), never by raw score, because BM25 and cosine similarity are not
 //! comparable quantities.
 
+pub mod eval;
 pub mod lexical;
 pub mod meta;
 pub mod query;
@@ -409,6 +410,15 @@ impl ManIndex {
             near,
             page_found: true,
         })
+    }
+
+    /// Whether this host's manual carries `name` in exactly `section`.
+    ///
+    /// Exact, not a section group: a caller asking about `printf(1)` is not
+    /// asking about `printf(3)`.
+    pub fn has_page(&self, name: &str, section: &man_parser::Section) -> Result<bool> {
+        let filter = SectionFilter::Exact(section.clone());
+        Ok(self.meta.find_page(name, Some(&filter))?.is_some())
     }
 
     /// `get_see_also`: cross references out of one page.

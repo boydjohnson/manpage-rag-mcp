@@ -16,5 +16,6 @@ walkdir.workspace = true
 libmandoc-rs.workspace = true
 
 [dev-dependencies]
+tempfile = "3"
 anyhow.workspace = true
 serde_json.workspace = true

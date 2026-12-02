@@ -36,16 +36,22 @@ fn main() -> anyhow::Result<()> {
     let mut query = None;
     let mut flag = None;
     let mut section = None;
+    let mut evaluate = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--query" => query = args.next(),
             "--flag" => flag = args.next(),
             "--section" => section = args.next(),
+            "--eval" => evaluate = true,
             other => anyhow::bail!("unknown argument {other}"),
         }
     }
 
     let mut index = ManIndex::open(&dir)?;
+
+    if evaluate {
+        return show_eval(&index);
+    }
 
     if query.is_none() && flag.is_none() && section.is_none() {
         build(&mut index)?;
@@ -192,4 +198,40 @@ fn disk_usage(dir: &std::path::Path) -> String {
             .sum()
     }
     format!("{:.1} MiB", walk(dir) as f64 / (1024.0 * 1024.0))
+}
+
+/// Score the labelled set against the lexical half alone.
+///
+/// Here as well as in `man-embed` because this one needs no model, so it runs
+/// on any checkout and answers "did a change to the lexical side help?"
+/// without an hour of embedding in the way.
+fn show_eval(index: &ManIndex) -> anyhow::Result<()> {
+    use man_index::eval;
+    use man_index::query::DEFAULT_SEARCH_LIMIT;
+
+    let cases = eval::cases();
+    let report = eval::score(index, &cases, DEFAULT_SEARCH_LIMIT)?;
+    let stats = index.stats()?;
+    println!(
+        "{} pages, {} chunks; {} cases, {} scored, {} skipped",
+        stats.pages,
+        stats.chunks,
+        cases.len(),
+        report.scored,
+        report.skipped
+    );
+    println!(
+        "recall@{} {:.1}%  MRR {:.3}",
+        report.limit,
+        report.recall() * 100.0,
+        report.mrr
+    );
+    for miss in report.misses() {
+        println!(
+            "  x  {}   (top was {})",
+            miss.intent,
+            miss.top.as_deref().unwrap_or("nothing")
+        );
+    }
+    Ok(())
 }

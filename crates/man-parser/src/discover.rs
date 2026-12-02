@@ -101,7 +101,20 @@ fn default_roots() -> Vec<PathBuf> {
 /// Walk every root and return the page files found under it.
 ///
 /// Symlinks are followed, because Homebrew publishes pages as symlinks into
-/// the Cellar; duplicate real paths are returned once.
+/// the Cellar.
+///
+/// A file is returned once per `(name, section)` it is published under, not
+/// once per file. The manual has always used links to give one page several
+/// names — `slogin.1 -> ssh.1`, `tar.1 -> bsdtar.1`, `ldapadd.1 ->
+/// ldapmodify.1`, `nano.1 -> pico.1` — and `man ssh` and `man slogin` are
+/// both expected to work, so both are pages.
+///
+/// Keying this on the real path alone, as it was, kept exactly one arbitrary
+/// name per file: whichever `readdir` happened to return first. This host
+/// ended up with `slogin(1)` and no `ssh(1)`, `pico(1)` and no `nano(1)`,
+/// `bsdtar(1)` and no `tar(1)`, and no `bzip2(1)` at all — fifteen missing
+/// names in `/usr/share/man/man1` alone, and the loss was silent because
+/// nothing failed to parse. See DESIGN.md §3.6.
 pub fn discover(roots: &[PathBuf]) -> Vec<ManFile> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -123,8 +136,10 @@ pub fn discover(roots: &[PathBuf]) -> Vec<ManFile> {
             let Some((name, section)) = parse_file_name(file_name) else {
                 continue;
             };
+            // The same bytes reached twice under the same name is one page;
+            // reached under two names it is two, which is the point above.
             let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-            if !seen.insert(real) {
+            if !seen.insert((name.clone(), section.as_str().to_string(), real)) {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
@@ -214,6 +229,36 @@ pub fn is_within(path: &Path, roots: &[PathBuf]) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_page_published_under_several_names_is_several_pages() {
+        // `slogin.1 -> ssh.1` is how the manual has always given one page two
+        // names, and `man slogin` and `man ssh` both work. Keying the walk on
+        // the real path alone kept whichever name readdir returned first, so
+        // this host had slogin(1) and no ssh(1) at all.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("man");
+        let man1 = root.join("man1");
+        std::fs::create_dir_all(&man1).expect("mkdir");
+        std::fs::write(man1.join("ssh.1"), ".Dd now\n.Dt SSH 1\n").expect("write");
+        std::os::unix::fs::symlink("ssh.1", man1.join("slogin.1")).expect("symlink");
+
+        let found = super::discover(std::slice::from_ref(&root));
+        let mut names: Vec<&str> = found.iter().map(|file| file.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["slogin", "ssh"], "{found:?}");
+
+        // And the same file reached twice under the *same* name is still one
+        // page, which is what the dedupe is for: Homebrew publishes every
+        // page as a symlink into the Cellar, reachable from two roots.
+        let second = temp.path().join("also");
+        std::fs::create_dir_all(second.join("man1")).expect("mkdir");
+        std::os::unix::fs::symlink(man1.join("ssh.1"), second.join("man1/ssh.1"))
+            .expect("symlink");
+        let found = super::discover(&[root, second]);
+        let sshs = found.iter().filter(|file| file.name == "ssh").count();
+        assert_eq!(sshs, 1, "one name, one real file, one page: {found:?}");
+    }
 
     #[test]
     fn resolving_keeps_the_first_copy_in_manpath_order() {
