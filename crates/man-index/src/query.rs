@@ -1,0 +1,312 @@
+//! The typed requests and responses the MCP tools map onto.
+//!
+//! Every response that can be large carries an explicit truncation flag, so an
+//! agent is never left guessing whether it saw the whole thing.
+
+use std::str::FromStr;
+
+use man_parser::Section;
+use serde::{Deserialize, Serialize};
+
+/// Default number of search hits. Small on purpose: an agent that needs more
+/// can ask, and one that is handed 20 chunks of prose stops reasoning.
+pub const DEFAULT_SEARCH_LIMIT: usize = 6;
+pub const MAX_SEARCH_LIMIT: usize = 20;
+/// Default cap on returned section text.
+pub const DEFAULT_MAX_CHARS: usize = 8_000;
+
+/// A caller's section filter.
+///
+/// A bare number is a *group*: `3` matches `3`, `3pm` and `3tcl`, which is
+/// what someone asking for "library calls" means. A qualified section is
+/// exact: `3pm` matches only perl pages.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SectionFilter {
+    Group(u8),
+    Exact(Section),
+}
+
+impl SectionFilter {
+    pub fn matches(&self, section: &Section) -> bool {
+        match self {
+            Self::Group(group) => section.matches_group(*group),
+            Self::Exact(exact) => section == exact,
+        }
+    }
+}
+
+impl FromStr for SectionFilter {
+    type Err = std::num::ParseIntError;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
+            return Ok(Self::Group(trimmed.parse()?));
+        }
+        Ok(Self::Exact(Section::new(trimmed)))
+    }
+}
+
+impl From<u8> for SectionFilter {
+    fn from(group: u8) -> Self {
+        Self::Group(group)
+    }
+}
+
+/// `search_man`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SearchRequest {
+    /// Natural-language intent, or a command or flag token.
+    pub query: String,
+    #[serde(default)]
+    pub sections: Vec<SectionFilter>,
+    /// Canonical headings, tolerant of spelling: `exit codes` finds
+    /// `EXIT STATUS`.
+    #[serde(default)]
+    pub headings: Vec<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+impl SearchRequest {
+    pub fn new(query: impl Into<String>) -> Self {
+        Self {
+            query: query.into(),
+            ..Default::default()
+        }
+    }
+
+    pub fn in_sections(mut self, sections: impl IntoIterator<Item = SectionFilter>) -> Self {
+        self.sections = sections.into_iter().collect();
+        self
+    }
+
+    pub fn in_headings<S: Into<String>>(mut self, headings: impl IntoIterator<Item = S>) -> Self {
+        self.headings = headings.into_iter().map(Into::into).collect();
+        self
+    }
+
+    pub fn with_limit(mut self, limit: usize) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    /// Clamped so a caller cannot ask for an unbounded response.
+    pub fn effective_limit(&self) -> usize {
+        self.limit
+            .unwrap_or(DEFAULT_SEARCH_LIMIT)
+            .clamp(1, MAX_SEARCH_LIMIT)
+    }
+}
+
+/// One compact search hit. Deliberately small: the agent follows `chunk_uri`
+/// or calls `get_man_section` when it wants the prose.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub chunk_id: String,
+    pub chunk_uri: String,
+    pub page_name: String,
+    pub section: Section,
+    pub heading: String,
+    /// Flags named in this chunk, capped for response size.
+    pub flags: Vec<String>,
+    pub score: f32,
+    pub snippet: String,
+}
+
+/// `get_man_section`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SectionRequest {
+    pub name: String,
+    /// Omitted means "pick the most relevant section", with the available
+    /// sections reported alongside.
+    #[serde(default)]
+    pub section: Option<SectionFilter>,
+    /// Empty means `NAME` + `SYNOPSIS` rather than an unbounded dump.
+    #[serde(default)]
+    pub headings: Vec<String>,
+    #[serde(default)]
+    pub max_chars: Option<usize>,
+}
+
+impl SectionRequest {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            ..Default::default()
+        }
+    }
+
+    pub fn effective_max_chars(&self) -> usize {
+        self.max_chars
+            .unwrap_or(DEFAULT_MAX_CHARS)
+            .clamp(200, 64_000)
+    }
+
+    /// Headings to return when the caller named none.
+    pub fn default_headings() -> &'static [&'static str] {
+        &["NAME", "SYNOPSIS"]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SectionText {
+    pub heading: String,
+    pub body: String,
+    /// Set when `body` was cut to fit `max_chars`.
+    pub truncated: bool,
+    /// Characters omitted, so the agent can judge whether to ask for more.
+    pub omitted_chars: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SectionResponse {
+    pub page_name: String,
+    pub section: Section,
+    pub summary: Option<String>,
+    pub sections: Vec<SectionText>,
+    /// Every heading on the page, so a follow-up call can be precise.
+    pub available_headings: Vec<String>,
+    /// Other sections carrying the same page name, e.g. `printf(1)` and
+    /// `printf(3)`.
+    pub other_sections: Vec<Section>,
+    pub see_also: Vec<ManRefOut>,
+}
+
+/// `lookup_flag`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct FlagRequest {
+    pub name: String,
+    #[serde(default)]
+    pub section: Option<SectionFilter>,
+    pub flag: String,
+}
+
+impl FlagRequest {
+    pub fn new(name: impl Into<String>, flag: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            section: None,
+            flag: flag.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FlagMatch {
+    pub entry_id: String,
+    pub page_name: String,
+    pub section: Section,
+    pub heading: String,
+    /// Every spelling this entry documents.
+    pub flags: Vec<String>,
+    pub term: String,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FlagResponse {
+    /// Entries documenting the requested flag exactly.
+    pub exact: Vec<FlagMatch>,
+    /// Offered only when `exact` is empty: flags on the same page that look
+    /// close to what was asked for.
+    pub near: Vec<FlagMatch>,
+    /// Set when the page exists but documents no such flag, which is a
+    /// different answer from "no such page".
+    pub page_found: bool,
+}
+
+/// `get_see_also`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ManRefOut {
+    pub target_name: String,
+    pub target_section: Section,
+    /// Whether the target is indexed on this host.
+    pub exists_locally: bool,
+    /// The target's one-line summary, when it has one. About one page in eight
+    /// genuinely has none.
+    pub one_line_summary: Option<String>,
+}
+
+/// `man://index/stats`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct IndexStats {
+    pub pages: usize,
+    pub chunks: usize,
+    pub flag_entries: usize,
+    pub see_also_edges: usize,
+    /// Page count per section, highest first.
+    pub per_section: Vec<(String, usize)>,
+    pub embedding_model: Option<String>,
+    /// Seconds since the Unix epoch.
+    pub updated_at: Option<i64>,
+}
+
+/// `reindex_man_pages`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReindexReport {
+    pub indexed: usize,
+    pub updated: usize,
+    pub skipped: usize,
+    pub removed: usize,
+    /// Files passed over because a higher-precedence manual root already
+    /// supplied that `(name, section)`. Eight copies of `node(1)` are eight
+    /// toolchains on the `MANPATH`, not eight pages worth indexing.
+    pub shadowed: usize,
+    pub failed: usize,
+    pub duration_ms: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bare_numbers_are_groups_and_qualified_sections_are_exact() {
+        let group: SectionFilter = "3".parse().unwrap();
+        assert_eq!(group, SectionFilter::Group(3));
+        assert!(group.matches(&Section::new("3")));
+        assert!(group.matches(&Section::new("3pm")));
+        assert!(!group.matches(&Section::new("1")));
+
+        let exact: SectionFilter = "3pm".parse().unwrap();
+        assert!(exact.matches(&Section::new("3pm")));
+        assert!(
+            !exact.matches(&Section::new("3")),
+            "a qualified filter must not widen to the whole group"
+        );
+    }
+
+    #[test]
+    fn alphabetic_sections_parse_as_exact() {
+        let tcl: SectionFilter = "n".parse().unwrap();
+        assert_eq!(tcl, SectionFilter::Exact(Section::new("n")));
+        assert!(tcl.matches(&Section::new("n")));
+    }
+
+    #[test]
+    fn limits_are_clamped() {
+        assert_eq!(
+            SearchRequest::new("x").effective_limit(),
+            DEFAULT_SEARCH_LIMIT
+        );
+        assert_eq!(SearchRequest::new("x").with_limit(0).effective_limit(), 1);
+        assert_eq!(
+            SearchRequest::new("x").with_limit(9_999).effective_limit(),
+            MAX_SEARCH_LIMIT
+        );
+    }
+
+    #[test]
+    fn max_chars_is_clamped() {
+        assert_eq!(
+            SectionRequest::new("tar").effective_max_chars(),
+            DEFAULT_MAX_CHARS
+        );
+        let mut request = SectionRequest::new("tar");
+        request.max_chars = Some(1);
+        assert_eq!(request.effective_max_chars(), 200);
+        request.max_chars = Some(10_000_000);
+        assert_eq!(request.effective_max_chars(), 64_000);
+    }
+}

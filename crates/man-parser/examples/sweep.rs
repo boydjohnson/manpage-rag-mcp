@@ -19,9 +19,13 @@ fn main() -> anyhow::Result<()> {
     eprintln!("roots: {}", roots.len());
 
     let started = Instant::now();
-    let files = man_parser::discover(&roots);
+    let found = man_parser::discover(&roots);
+    let discovered = found.len();
+    // Resolve shadowed duplicates the way an index does, so the counts below
+    // describe the same population the index ends up holding.
+    let files = man_parser::resolve(found);
     eprintln!(
-        "discovered {} pages in {:?}",
+        "discovered {discovered} pages ({} after resolving duplicates) in {:?}",
         files.len(),
         started.elapsed()
     );

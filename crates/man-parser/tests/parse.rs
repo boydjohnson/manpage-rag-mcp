@@ -315,6 +315,69 @@ fn chunk_ids_and_uris_are_stable_across_parses() {
 }
 
 #[test]
+fn repeated_headings_keep_distinct_chunk_ids() {
+    // Both headings canonicalize to OPTIONS. If they shared a chunk id, any
+    // store keyed on it would keep one and silently drop the other.
+    let page = parse(
+        "dup",
+        "1",
+        ".TH DUP 1\n\
+         .SH NAME\n\
+         dup \\- a page with two option sections\n\
+         .SH OPTIONS\n\
+         .TP\n\
+         .B \\-a\n\
+         first\n\
+         .SH \"COMMAND LINE OPTIONS\"\n\
+         .TP\n\
+         .B \\-b\n\
+         second\n",
+    );
+
+    let options: Vec<&man_parser::ManSectionChunk> = page
+        .chunks
+        .iter()
+        .filter(|c| c.heading == "OPTIONS")
+        .collect();
+    assert_eq!(options.len(), 2, "{:?}", page.headings);
+    assert_ne!(
+        options[0].chunk_id, options[1].chunk_id,
+        "repeated headings collided"
+    );
+    // The page's own spelling is preserved so the duplication is explicable.
+    assert_eq!(options[1].heading_raw, "COMMAND LINE OPTIONS");
+
+    // Entry ids inside them must differ too.
+    let ids: std::collections::HashSet<&str> = page
+        .chunks
+        .iter()
+        .flat_map(|c| c.flag_entries.iter())
+        .map(|e| e.entry_id.as_str())
+        .collect();
+    let total: usize = page.chunks.iter().map(|c| c.flag_entries.len()).sum();
+    assert_eq!(ids.len(), total, "entry ids collided");
+}
+
+#[test]
+fn repeated_terms_in_one_section_keep_distinct_entry_ids() {
+    let page = parse(
+        "twice",
+        "1",
+        ".TH TWICE 1\n\
+         .SH OPTIONS\n\
+         .TP\n\
+         .B \\-v\n\
+         first meaning\n\
+         .TP\n\
+         .B \\-v\n\
+         second meaning\n",
+    );
+    let entries = &page.chunk("OPTIONS").expect("OPTIONS").flag_entries;
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert_ne!(entries[0].entry_id, entries[1].entry_id);
+}
+
+#[test]
 fn empty_and_malformed_sources_do_not_panic() {
     let parser = ManParser::new();
     for source in [

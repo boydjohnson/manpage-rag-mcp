@@ -12,8 +12,8 @@ Target: MCP `2026-07-28` (compatible with `2025-11-25`), built on `rmcp`
 
 | Crate | State |
 | --- | --- |
-| `man-parser` | **Implemented.** 27,142 pages on this host, 0 failures. |
-| `man-index` | Not started. `tantivy` + `arroy` + SQLite, RRF ranking. |
+| `man-parser` | **Implemented.** 27,142 pages discovered on this host, 24,077 after resolving duplicates, 0 failures. |
+| `man-index` | **Implemented**, lexical half. BM25 + SQLite + RRF; vectors pending `man-embed`. |
 | `man-embed` | Not started. Embedding provider trait + local backend. |
 | `man-mcp-server` | Not started. `rmcp` stdio server, tools, resources, completions. |
 
@@ -123,7 +123,8 @@ bug if missed. All four are covered by tests in `crates/man-parser/tests/parse.r
    is `rsyncd.conf(5),` and `.BR \-\-exclude = PATTERN` is `--exclude=PATTERN`.
    Joining those with spaces costs nearly every `man(7)` cross reference, since
    `man(7)` has no `.Xr` and refs exist only as `name(section)` prose. Fixing
-   this alone took see-also edges from 49,054 to 60,248.
+   this alone took see-also edges from 49,054 to 60,248 across the
+   unresolved corpus.
 
 ### 3.2 Flag/description pairing
 
@@ -160,18 +161,45 @@ caller-chosen:
 Either way, an alias that cannot be resolved is recorded as an `alias_target`
 edge rather than returned as an empty page.
 
-### 3.4 Measured result
+### 3.4 Shadowed duplicates resolve like `man(1)`
+
+This host carries eight copies of `node(1)` and three each of `jq(1)`,
+`leaks(1)` and `magic(5)` — one per toolchain on the `MANPATH`. 3,065 of the
+27,142 discovered files are duplicates of a `(name, section)` some earlier
+manual root already supplied.
+
+`resolve()` keeps the first in manpath order, which is exactly the page
+`man node` would show. Two reasons it has to happen before indexing:
+
+- **Token cost.** Eight near-identical hits for one question is eight times
+  the context for no extra information.
+- **Honest ids.** A `chunk_id` is a hash of `(name, section, heading, anchor)`
+  with no path in it, so duplicate pages produce *identical* ids. Left to
+  collide they silently overwrite each other on insert, and the index ends up
+  holding whichever copy happened to be parsed last under an id that looks
+  stable. Resolving first is what makes the path's absence from the hash safe.
+
+Shadowed files are reported as a count, not hidden: `ReindexReport.shadowed`.
+
+### 3.5 Measured result
+
+Over the resolved corpus, which is the population the index holds:
 
 ```
-27,142 pages in 28.5s (1.0 ms/page, release)
-parsed            27,142 (100.0%)
+24,077 pages in 23.0s (1.0 ms/page, release)
+discovered        27,142 — 3,065 shadowed duplicates resolved away
+parsed            24,077 (100.0%)
 failed                 0 (0.0%)
-no chunks            163 (0.6%)   — 154 of them recorded .so aliases
-no NAME chunk        710 (2.6%)
-flag entries     128,081
-flag tokens      170,970
-see-also edges    60,248
+no chunks             88 (0.4%)   — .so aliases out of their own root
+no NAME chunk        633 (2.6%)
+flag entries      96,467
+flag tokens      133,174
+see-also edges    49,467
 ```
+
+The parser's totals and the index's agree exactly, which is the check that
+matters: a `chunk_id` or `entry_id` collision shows up as nothing but a
+shortfall on one side.
 
 Known gaps, all corpus properties rather than parser defects:
 
@@ -206,19 +234,126 @@ prose must not change its id; moving a heading must.
 Incremental reindexing uses `ManFile { size, mtime }` for the cheap check and
 `content_hash()` when mtime moved but bytes may not have.
 
-## 5. Storage (`man-index`, not yet built)
+## 5. Storage (`man-index`)
 
-Single local directory, three engines:
+One local directory, three stores:
 
-1. **`tantivy`** — BM25 full text plus exact token fields (`flags`,
-   `page_name`, `section`, `heading`, `body`).
-2. **`arroy`** (LMDB-backed) — dense chunk embeddings for intent queries.
-3. **SQLite / `libSQL`** — page metadata, `see_also` edges, file size/mtime/hash
-   for incremental reindexing, section lookup tables.
+1. **`tantivy/`** — BM25 over chunk text, plus untokenized fields for exact
+   `flags`, `section`, `section_group` and `heading` matching.
+2. **`meta.db`** — SQLite: the prose, flag entries, the `SEE ALSO` graph, file
+   fingerprints for incremental reindexing.
+3. **`vectors/`** — reserved for `arroy`; arrives with `man-embed` (§9).
 
-Ranking fuses lexical and semantic hits with Reciprocal Rank Fusion. The
-embedding model sits behind a `man-embed` trait so it can be swapped without
-rebuilding the lexical index or the chunk schema.
+### 5.1 SQLite owns the prose
+
+tantivy indexes body text but does not **store** it. Keeping a second copy of
+24,000 pages buys nothing, and SQLite has to hold the text anyway to answer
+`get_man_section` by exact key. Search therefore returns chunk ids and the
+caller fetches text for the handful of hits it will actually show. The cost is
+that tantivy's `SnippetGenerator` is unavailable, since it reads a stored
+field, so snippets are cut in `snippet.rs` from the text SQLite returns —
+centred on the window covering the most distinct query terms. A test asserts
+the prose really is absent from the lexical index, because this is the kind of
+claim that quietly stops being true.
+
+### 5.2 Flag queries never reach the query parser
+
+Two hazards, one fix. Tantivy's query grammar reads a leading `-` as negation,
+so `tar --strip-components` would *exclude* every page that mentions it — the
+exact opposite of the request. And flags are not words: tokenizing
+`--strip-components` makes it match `strip` and `components` separately.
+
+So `split_query` pulls flag-shaped tokens out of the query and matches each
+one exactly against untokenized fields as its own clause. Each flag being its
+own clause rather than one set query matters: a page documenting all of `-x`,
+`-z` and `-f` has to outscore one documenting only `-f`.
+
+**A flag match scores a constant, not BM25.** `bsdtar(1)`'s `OPTIONS` names 127
+flags; `npm-install(1)` mentions `--strip-components` once while explaining
+what it does to a tarball. BM25 divides by field length, so it scored the page
+that *documents* the flag below the page that name-drops it — and that is
+exactly what the first corpus build showed, npm-install ranked first for
+`--strip-components`. A `ConstScoreQuery` takes the arithmetic out: the flag
+either appears or it does not. The only thing separating two chunks that carry
+it is whether they define it, which is a second field (`entry_flags`, from the
+parser's `.TP`/`.It` pairing) scoring four times a bare mention. bsdtar now
+ranks first.
+
+### 5.2.1 The prose half is built by hand too
+
+Nothing in `QueryParser` applies to this tool. Its grammar exists for a human
+typing `body:epoll AND -deprecated`; an agent asks "throttle bandwidth during
+transfer", where every `-`, `:` and `^` is a literal character that has to be
+scrubbed before the parser will accept the string at all. And the parser can
+only AND every word or OR every word, which is the problem:
+
+- **AND every word.** "throttle bandwidth during transfer" matches the one
+  chunk on this host that contains all four, and nothing the moment one word
+  is phrased differently. The first build returned zero hits for it.
+- **OR every word.** It matches every chunk containing "transfer" — hundreds,
+  ranked by little more than which field was shortest. The first build
+  answered a bandwidth question with a curl timeout default.
+
+So each word becomes its own clause across `body`, `page_name` (×4) and
+`summary` (×2), and the clauses are combined with
+`minimum_number_should_match` at two thirds of the words. Queries of one or
+two words are required whole, being precise already. If a pass finds nothing,
+`search` retries requiring a single word: one hit beats a confident nothing.
+
+**Function words are dropped from the query, not the index.** The index keeps
+them — a man page that says "without" means it. In a query they defeat the
+rule above: "during" plus any one other word was enough to satisfy two of
+four. Nothing on this host is found by the word "during". With the stopword
+list in place the same query returns `curl(1) OPTIONS` — `--limit-rate` — at
+rank 2.
+
+Query words are tokenized with the body field's **own** analyzer, fetched from
+the index. A query term that went through a different pipeline than the index
+did matches nothing, and does so silently.
+
+**Bundled flags are a query-time fallback.** `-xzf` is three flags written
+together and no page documents it under that name. Expanding it into `-x -z
+-f` happens only when the literal token found nothing; done eagerly it would
+pollute every query mentioning a real multi-letter single-dash flag such as
+find(1)'s `-name`.
+
+### 5.3 Fusion is by rank, not score
+
+BM25 scores and cosine similarities have different scales and different
+per-query distributions, so there is no honest way to add them. Each retriever
+contributes `weight / (k + rank)` with `k = 60`, and the sums are sorted; ties
+break on the chunk id so repeated identical queries cannot reshuffle
+equal-scoring hits. Each retriever over-fetches 4× the caller's limit, because
+fusing only as many hits as were asked for would let a chunk both retrievers
+rank seventh lose to one a single retriever ranked sixth.
+
+Fusing a single list is the identity, so the hybrid path is fully exercised
+today with [`semantic::NoSemantics`] and nothing has to change when the vector
+retriever arrives.
+
+### 5.3.1 At most two chunks of any one page
+
+Fusion ranks chunks, and a verbose page has many. "set file permissions
+recursively" returned six hits that were four chunks of
+`zip_file_set_comment(3)` — its `NAME`, `SYNOPSIS`, `HISTORY` and `SEE ALSO` —
+plus two more of the same shape. Six results should be six chances at an
+answer, so one page may contribute two: enough for a page whose answer is
+split between `DESCRIPTION` and `OPTIONS`, few enough that one page cannot
+spend the whole response budget. The cap is applied after fusion, over the
+over-fetched candidates, so capped hits are replaced rather than dropped.
+
+### 5.4 Incremental reindexing
+
+A file is reparsed when its size *or* mtime differs from what was recorded, or
+when `force` is set. Changed and deleted pages have their old chunk ids deleted
+from tantivy and their `files` row deleted from SQLite, which cascades to
+chunks, entries, flags and edges. Writes are batched 500 pages at a time: one
+transaction for 24,000 pages would be a single enormous write, and one per page
+would pay the commit cost 24,000 times.
+
+Cross-reference edges deliberately survive the disappearance of their target:
+`exists_locally` becomes false and the edge still tells an agent the page
+*should* exist, which is the useful answer when a package has been removed.
 
 ## 6. MCP tools
 
@@ -245,14 +380,137 @@ rather than an unbounded dump.
 - `man://index/stats` — index health, page count per section, embedding model
   id, last update (`application/json`).
 
-## 8. Open questions for `man-index`
+## 8. Decisions taken on the earlier open questions
 
-1. Chunk granularity for embeddings: whole heading, or per `FlagEntry`?
-   `OPTIONS` on tar(1) is 25 KB and 87 entries, far too large for one vector;
-   per-entry embedding is ~128,000 vectors corpus-wide.
-2. Whether `flags` needs its own exact-match index separate from the BM25 field,
-   given 170,970 tokens and the need for `-xzf`-style cluster matching.
-3. Whether cluster flags (`-xzf`) should be expanded at index time or match
-   time.
-4. Embedding backend: Candle vs ONNX, and which model, given 27k pages must
-   embed in a tolerable first-run time.
+1. **Embedding granularity: finer than a chunk, resolved back to a chunk.**
+   tar(1)'s `OPTIONS` is 25 KB and names 127 flags, which no single vector can
+   represent. So the plan is one vector per `FlagEntry` plus windowed slices of
+   chunks that have no entries, each mapped back to its parent chunk id before
+   being returned. Fusion therefore compares one id space and a caller never
+   has to know which granularity answered. The `SemanticIndex` trait is written
+   to return chunk ids for exactly this reason.
+2. **Flags get an untokenized tantivy field *and* a SQLite table.** The field
+   serves exact matching during search; `chunk_flags` serves hits that arrive
+   from the semantic retriever and never touched the lexical index, which
+   otherwise would come back with no flags attached.
+3. **Clusters expand at query time, as a fallback.** See §5.2.
+
+## 9. `man-embed`: the semantic half
+
+Lexical search answers what an agent *spelled*. It cannot answer what an agent
+*meant*. The measurement that defines the gap: "throttle bandwidth during
+transfer" now returns `curl(1) OPTIONS` at rank 2, but only because
+`--limit-rate`'s description happens to contain the words "transfer rate".
+Nothing lexical connects "throttle" to "limit-rate", or "bandwidth" to a page
+that says "speed". No amount of BM25 tuning closes that.
+
+### 9.1 What gets embedded
+
+Measured on this host (24,077 pages, 170,192 chunks, 144 MiB of prose):
+
+| Passage type | Count | Average |
+| --- | --- | --- |
+| One per flag entry (`term` + its prose) | 96,467 | 157 chars |
+| ~900-char windows over chunk bodies, 150 overlap | ~200,000 | — |
+
+Flag entries are embedded individually because they are the unit an agent
+actually wants: a question about rate limiting should land on `--limit-rate`,
+not on the 40 KiB `OPTIONS` chunk that contains it.
+
+Windows are needed because the body length distribution is extreme: the median
+chunk is 147 chars, p90 is 1,687, p99 is 11,059. Most chunks are one window;
+the long tail is what windowing exists for. Boilerplate headings (`AUTHORS`,
+`COPYRIGHT`, `HISTORY`, `SEE ALSO`, `SYNOPSIS`, `STANDARDS`, `COLOPHON`,
+`BUGS`) are skipped, which leaves 113,548 of 170,192 chunks — embedding a
+copyright notice costs the same as embedding an answer.
+
+Every passage is prefixed `name(section) — HEADING: ` so the vector carries
+the context the window itself lost, and every passage maps back to its parent
+`chunk_id`. A hit on a flag-entry passage and a hit on a body window both
+surface as the parent chunk, deduplicated by best rank.
+
+Call it ~300,000 passages.
+
+### 9.2 Model
+
+`bge-small-en-v1.5`: 384 dimensions, 33M parameters, and stronger retrieval
+than `all-MiniLM-L6-v2` at the same width. It also wants an instruction prefix
+on *queries only* — "Represent this sentence for searching relevant
+passages:" — which fits the shape of this problem exactly. A query here is a
+statement of intent and a passage is documentation; they are not the same kind
+of text and should not be encoded as though they were.
+
+### 9.3 Burn, and the honest state of it
+
+Facts, as of this writing:
+
+- `burn` 0.22 is the current stable release; 0.23 is in pre-release.
+- `burn-import` is **deprecated**. ONNX moved to `burn-onnx`; weight loading
+  (safetensors, PyTorch) moved to `burn-store`.
+- There is no first-party BERT or sentence-embedding model under `tracel-ai`.
+  Community work exists — `akuna-embed` (pure-Rust embeddings on burn),
+  `tvergho/sentence-transformers-burn` (inference-only, ~a year stale) — but
+  none of it is a dependency worth taking sight unseen.
+- Burn has no tokenizer. That comes from the `tokenizers` crate, reading the
+  model's own `tokenizer.json`.
+
+Two routes to a working encoder:
+
+1. **`burn-onnx` codegen** from bge-small's ONNX export, run in `build.rs`.
+   Least code. The risk is real and known: burn's ONNX operator coverage is
+   explicitly partial, BERT needs `Gather`, `LayerNormalization`, `MatMul`,
+   `Erf`/`Gelu`, `Softmax`, `Where` and `Cast`, and an unsupported op fails at
+   codegen time with no fallback.
+2. **Hand-write the encoder** — token/position/type embeddings, 12 ×
+   {multi-head attention, add+LayerNorm, FFN}, mean pooling, L2 normalize —
+   and load the weights from safetensors with `burn-store`. Perhaps 250 lines.
+
+**Route 2, with route 1 as a half-day spike first.** If `burn-onnx` eats the
+ONNX export, that is a large saving and we take it. If it does not, route 2's
+failure mode is a readable tensor-shape mismatch in code we own, which is
+worth more than the lines it costs. This is the same judgement as §3: the
+boundary we control beats the boundary that is almost right.
+
+Backend: `burn-ndarray` always compiled, for portability and for CI.
+`burn-wgpu` behind a feature for the first full build on a machine with a GPU.
+Which one is the default gets decided by measurement, not by hope.
+
+### 9.4 Storage and cost
+
+300,000 × 384 × `f32` is 440 MiB. `arroy` 0.9 offers `BinaryQuantizedCosine`
+(1 bit per dimension, 48 B per vector, ~14 MiB), which is a 30× saving at some
+cost in recall that nobody has measured here.
+
+Start with `f32` `Cosine` and measure. Two reasons not to quantize first:
+retrieval quality is the only thing this crate is for, and the fusion stage
+already over-fetches 4× and merges by rank, so some of the recall loss would
+be absorbed and the rest would be invisible. Quantization is a lever to pull
+with numbers in hand.
+
+First-build cost needs measuring too. The order of magnitude for a 6–12 layer
+384-wide encoder is a few hundred passages a second batched on an M-series
+CPU, so tens of minutes; minutes on Metal. Either is acceptable for a one-time
+build that reports progress, and incremental reindex only re-embeds the pages
+whose bytes changed.
+
+### 9.5 Nothing in `man-index` changes
+
+This is the part that is already done. `semantic::SemanticIndex` is a trait
+returning chunk ids, `NoSemantics` is the current implementation, `rrf::fuse`
+takes a list of lists, and fusing one list is the identity. The hybrid path is
+fully exercised today. `man-embed` supplies a second implementation of an
+existing trait.
+
+### 9.6 Open questions
+
+1. **Where the weights come from at runtime.** Bundled in the binary (~130 MiB
+   for bge-small), downloaded into a cache directory on first `reindex`
+   (needs network, needs a checksum), or a user-supplied path with a clear
+   error when it is absent. A local MCP server arguably should not reach the
+   network at all without being told to.
+2. **Lazy or blocking first build.** Lexical search is useful alone, which
+   argues for serving lexical-only while vectors build in the background, with
+   `index/stats` reporting which half is ready.
+3. **Parsing is single-threaded today** (~23s for the corpus). Embedding will
+   dominate it. Both want the same work-queue treatment rather than two
+   ad-hoc threading schemes.

@@ -117,9 +117,17 @@ fn from_normalized(normalized: NormalizedSection) -> Option<&'static str> {
     })
 }
 
+/// Canonical heading for a caller's own spelling, with no parser context.
+///
+/// Used by callers filtering on headings: `exit codes` becomes `EXIT STATUS`,
+/// so an agent need not know the page's exact wording.
+pub fn canonicalize_query(raw: &str) -> String {
+    alias(&squash(raw))
+}
+
 /// Whether `heading` is one an agent may have meant by `want`.
 pub fn matches(heading: &str, want: &str) -> bool {
-    heading == alias(&squash(want))
+    heading == canonicalize_query(want)
 }
 
 #[cfg(test)]

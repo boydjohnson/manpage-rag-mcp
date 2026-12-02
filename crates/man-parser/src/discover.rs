@@ -141,6 +141,26 @@ pub fn discover(roots: &[PathBuf]) -> Vec<ManFile> {
     out
 }
 
+/// Keep one file per `(name, section)`, resolving shadowed duplicates the way
+/// `man(1)` itself does: the first match in manpath order wins.
+///
+/// This host carries eight copies of `node(1)` and three of `jq(1)`, one per
+/// toolchain on the `MANPATH`. They are not variants worth distinguishing:
+/// `man node` shows exactly one of them, and an index that keeps all eight
+/// spends an agent's context on near-duplicate hits.
+///
+/// Resolving here rather than later is what makes it safe for a chunk id to be
+/// a hash of `(name, section, heading, anchor)`, with no path in it. Left to
+/// collide, the copies silently overwrite each other on insert — the content
+/// of whichever page happened to be parsed last, under ids that look stable.
+pub fn resolve(files: Vec<ManFile>) -> Vec<ManFile> {
+    let mut seen = std::collections::HashSet::with_capacity(files.len());
+    files
+        .into_iter()
+        .filter(|file| seen.insert((file.name.clone(), file.section.as_str().to_string())))
+        .collect()
+}
+
 fn mtime_secs(meta: &std::fs::Metadata) -> i64 {
     meta.modified()
         .ok()
@@ -194,6 +214,43 @@ pub fn is_within(path: &Path, roots: &[PathBuf]) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn resolving_keeps_the_first_copy_in_manpath_order() {
+        let files = vec![
+            file("/opt/homebrew/share/man", "node", "1"),
+            file("/usr/share/man", "node", "1"),
+            file("/usr/share/man", "node", "3"),
+            file("/usr/local/share/man", "node", "1"),
+        ];
+        let kept = super::resolve(files);
+        // One node(1) — Homebrew's, because it came first — and node(3),
+        // which is a different page, not a duplicate.
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert_eq!(kept[0].root, PathBuf::from("/opt/homebrew/share/man"));
+        assert_eq!(kept[1].section.as_str(), "3");
+    }
+
+    #[test]
+    fn resolving_a_corpus_with_no_duplicates_changes_nothing() {
+        let files = vec![
+            file("/usr/share/man", "tar", "1"),
+            file("/usr/share/man", "gzip", "1"),
+        ];
+        let kept = super::resolve(files.clone());
+        assert_eq!(kept.len(), files.len());
+    }
+
+    fn file(root: &str, name: &str, section: &str) -> super::ManFile {
+        super::ManFile {
+            path: PathBuf::from(root).join(format!("man{section}/{name}.{section}")),
+            root: PathBuf::from(root),
+            name: name.to_string(),
+            section: crate::Section::new(section),
+            size: 0,
+            mtime: 0,
+        }
+    }
     use super::*;
 
     #[test]

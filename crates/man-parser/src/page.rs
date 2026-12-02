@@ -18,8 +18,15 @@ pub fn lower(document: &Document, id: ManPageId, diagnostic_count: usize) -> Man
     let meta = &document.metadata;
     let mut chunks = Vec::new();
 
+    // Headings repeat: a page carrying both `OPTIONS` and `COMMAND LINE
+    // OPTIONS` canonicalizes them to one heading, and some pages simply have
+    // two `NOTES`. Counting occurrences keeps every chunk's id unique, so a
+    // store keyed on chunk_id cannot silently drop the second one.
+    let mut heading_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+
     for block in section_blocks(&document.root) {
-        if let Some(chunk) = lower_section(block, &id) {
+        if let Some(chunk) = lower_section(block, &id, &mut heading_counts) {
             chunks.push(chunk);
         }
     }
@@ -70,7 +77,11 @@ fn collect_sections<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
     }
 }
 
-fn lower_section(block: &Node, id: &ManPageId) -> Option<ManSectionChunk> {
+fn lower_section(
+    block: &Node,
+    id: &ManPageId,
+    heading_counts: &mut std::collections::HashMap<String, usize>,
+) -> Option<ManSectionChunk> {
     let head = block.children.iter().find(|n| n.kind == NodeKind::Head);
     let body = block.children.iter().find(|n| n.kind == NodeKind::Body);
 
@@ -80,23 +91,53 @@ fn lower_section(block: &Node, id: &ManPageId) -> Option<ManSectionChunk> {
         return None;
     }
 
+    // Nth time this canonical heading appears on the page. The first keeps
+    // the bare anchor, so ids already in an index stay as they were.
+    let occurrence = heading_counts
+        .entry(heading.clone())
+        .and_modify(|count| *count += 1)
+        .or_insert(1);
+    let anchor = if *occurrence == 1 {
+        String::new()
+    } else {
+        format!("#{occurrence}")
+    };
+
     let rendered = body.map(render).unwrap_or_default();
     let mut flag_set: BTreeSet<String> = rendered.flags.into_iter().collect();
     for entry in &rendered.flag_entries {
         flag_set.extend(entry.flags.iter().cloned());
     }
 
+    // Terms repeat within a section too, so the same discipline applies: two
+    // entries documenting `-v` in one `OPTIONS` must not share an id.
+    let mut term_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
     let flag_entries = rendered
         .flag_entries
         .into_iter()
         .map(|mut entry| {
-            entry.entry_id = chunk_id(&id.name, &id.section, &heading, &entry.term);
+            let seen = term_counts
+                .entry(entry.term.clone())
+                .and_modify(|count| *count += 1)
+                .or_insert(1);
+            let suffix = if *seen == 1 {
+                String::new()
+            } else {
+                format!("#{seen}")
+            };
+            entry.entry_id = chunk_id(
+                &id.name,
+                &id.section,
+                &heading,
+                &format!("{anchor}{}{suffix}", entry.term),
+            );
             entry
         })
         .collect();
 
     Some(ManSectionChunk {
-        chunk_id: chunk_id(&id.name, &id.section, &heading, ""),
+        chunk_id: chunk_id(&id.name, &id.section, &heading, &anchor),
         page_name: id.name.clone(),
         section: id.section.clone(),
         heading_raw: if heading_raw == heading {

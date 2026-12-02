@@ -1,0 +1,676 @@
+//! End-to-end tests over a real manual tree on disk.
+//!
+//! These build an actual index from actual files, so discovery, parsing,
+//! SQLite, tantivy and fusion are all exercised together — the places this
+//! breaks are the seams between them, not inside any one of them.
+
+use std::path::{Path, PathBuf};
+
+use man_index::ManIndex;
+use man_index::query::{FlagRequest, SearchRequest, SectionFilter, SectionRequest};
+
+const TAR: &str = r#".Dd April 23, 2024
+.Dt TAR 1
+.Os
+.Sh NAME
+.Nm tar
+.Nd manipulate tape archives
+.Sh SYNOPSIS
+.Nm
+.Op Fl cx
+.Ar file
+.Sh DESCRIPTION
+The
+.Nm
+utility creates and manipulates streaming archive files.
+.Sh OPTIONS
+.Bl -tag -width indent
+.It Fl Fl strip-components Ar count
+Remove the specified number of leading path elements when extracting.
+.It Fl a , Fl Fl auto-compress
+Use the archive suffix to decide the compression format.
+.It Fl C Ar directory
+Change to the given directory before processing.
+.It Fl x
+Extract files from an archive.
+.It Fl z
+Compress the resulting archive with gzip.
+.It Fl f Ar archive
+Read or write the named archive file.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr cpio 1 ,
+.Xr gzip 1 ,
+.Xr nowhere 9
+"#;
+
+const RSYNC: &str = r#".TH RSYNC 1 "2024-01-01" "rsync 3.2"
+.SH NAME
+rsync \- a fast, versatile remote file-copying tool
+.SH DESCRIPTION
+Rsync copies files either to or from a remote host. It can limit bandwidth
+and throttle transfers so a sync does not saturate a link.
+.SH OPTIONS
+.TP
+.B \-\-bwlimit = \fIRATE\fR
+Limit socket I/O bandwidth to the given rate.
+.TP
+.B \-z, \-\-compress
+Compress file data during the transfer.
+.SH SEE ALSO
+.BR gzip (1)
+"#;
+
+const GZIP: &str = r#".Dd January 1, 2024
+.Dt GZIP 1
+.Os
+.Sh NAME
+.Nm gzip
+.Nd compression utility
+.Sh DESCRIPTION
+The
+.Nm
+utility compresses files.
+"#;
+
+/// Mentions `--strip-components` without documenting it, the way
+/// npm-install(1) does on the real host. A flag query must rank the page that
+/// *defines* a flag above the one that name-drops it, which BM25 alone gets
+/// backwards: this page's flag field holds one token, tar(1)'s holds seven.
+const NPM: &str = r#".TH NPM-INSTALL 1 "2024-01-01" "npm"
+.SH NAME
+npm-install \- install a package
+.SH DESCRIPTION
+npm strips one directory layer when installing a package, an equivalent of
+running tar x \-\-strip-components=1 on the tarball.
+"#;
+
+/// Shares only function words and one common noun with a query about
+/// bandwidth. It exists to stay *out* of those results.
+const FTP: &str = r#".TH FTP 1 "2024-01-01" "ftp"
+.SH NAME
+ftp \- file transfer program
+.SH DESCRIPTION
+The user may transfer files during an interactive session.
+"#;
+
+const DBI: &str = r#".TH DBI 3pm "2026-10-04" "perl v5.34.0" "Perl Documentation"
+.SH "NAME"
+DBI \- Database independent interface for Perl
+.SH "DESCRIPTION"
+DBI is a database access module for Perl.
+"#;
+
+/// A manual tree plus an index over it.
+struct Fixture {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    index: ManIndex,
+}
+
+impl Fixture {
+    fn new() -> anyhow::Result<Self> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("man");
+        for (section, name, source) in [
+            ("man1", "tar.1", TAR),
+            ("man1", "rsync.1", RSYNC),
+            ("man1", "gzip.1", GZIP),
+            ("man1", "npm-install.1", NPM),
+            ("man1", "ftp.1", FTP),
+            ("man3", "DBI.3pm", DBI),
+        ] {
+            let dir = root.join(section);
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(dir.join(name), source)?;
+        }
+        let index = ManIndex::open(temp.path().join("index"))?;
+        let mut fixture = Self {
+            _temp: temp,
+            root,
+            index,
+        };
+        fixture.reindex(false)?;
+        Ok(fixture)
+    }
+
+    fn reindex(&mut self, force: bool) -> anyhow::Result<man_index::query::ReindexReport> {
+        let roots = vec![self.root.clone()];
+        Ok(self.index.reindex(&roots, force, &mut |_, _| {})?)
+    }
+
+    fn page_path(&self, section: &str, file: &str) -> PathBuf {
+        self.root.join(section).join(file)
+    }
+
+    fn search(&self, request: SearchRequest) -> Vec<String> {
+        self.index
+            .search(&request)
+            .expect("search succeeds")
+            .into_iter()
+            .map(|hit| format!("{}({})/{}", hit.page_name, hit.section, hit.heading))
+            .collect()
+    }
+}
+
+#[test]
+fn first_reindex_indexes_everything_and_the_second_skips_it() -> anyhow::Result<()> {
+    let mut fixture = Fixture::new()?;
+    let stats = fixture.index.stats()?;
+    assert_eq!(stats.pages, 6, "{stats:?}");
+    // tar 6 + rsync 4 + gzip 2 + npm 2 + ftp 2 + DBI 2 headings.
+    assert_eq!(stats.chunks, 18, "{stats:?}");
+    // tar --strip-components, -a/--auto-compress, -C, -x, -z, -f;
+    // rsync --bwlimit, -z/--compress.
+    assert_eq!(stats.flag_entries, 8, "{stats:?}");
+    // tar -> cpio(1), gzip(1), nowhere(9); rsync -> gzip(1).
+    assert_eq!(stats.see_also_edges, 4, "{stats:?}");
+    assert_eq!(
+        stats.per_section,
+        [("1".to_string(), 5), ("3pm".to_string(), 1)]
+    );
+    assert!(stats.updated_at.is_some());
+
+    // Nothing changed on disk, so nothing should be reparsed.
+    let again = fixture.reindex(false)?;
+    assert_eq!(again.skipped, 6, "{again:?}");
+    assert_eq!(again.indexed, 0, "{again:?}");
+    assert_eq!(again.updated, 0, "{again:?}");
+    assert_eq!(again.removed, 0, "{again:?}");
+
+    // `force` reparses regardless, without duplicating anything.
+    let forced = fixture.reindex(true)?;
+    assert_eq!(forced.updated, 6, "{forced:?}");
+    assert_eq!(fixture.index.stats()?.pages, 6);
+    Ok(())
+}
+
+#[test]
+fn prose_search_finds_the_right_chunk() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    let hits = fixture.search(SearchRequest::new("throttle bandwidth"));
+    assert!(
+        hits.iter().any(|hit| hit.starts_with("rsync(1)")),
+        "{hits:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_flag_query_is_matched_exactly_not_as_prose() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    // A leading dash means negation in tantivy's grammar; if the query
+    // reached the parser intact this would return the wrong pages or none.
+    let hits = fixture.search(SearchRequest::new("--strip-components"));
+    assert!(!hits.is_empty(), "a flag query returned nothing");
+    assert_eq!(hits[0], "tar(1)/OPTIONS", "{hits:?}");
+    Ok(())
+}
+
+#[test]
+fn defining_a_flag_outranks_mentioning_it() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    // Both pages carry `--strip-components`. tar(1) documents it; npm-install
+    // name-drops it while explaining what it does to a tarball. BM25 divides
+    // by field length, so it preferred the name-drop: tar's flag field holds
+    // seven tokens and npm's holds one. A constant score settles it on whether
+    // the chunk defines the flag, not on how many others it documents.
+    let hits = fixture.search(SearchRequest::new("--strip-components"));
+    assert_eq!(hits[0], "tar(1)/OPTIONS", "{hits:?}");
+    assert!(
+        hits.iter().any(|hit| hit.starts_with("npm-install(1)")),
+        "the mention should still be found, just not first: {hits:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn function_words_cannot_carry_a_query() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    // Of these four words only three say anything, and ftp(1) has exactly one
+    // of the three. If "during" counted, ftp would clear the two-word bar on
+    // "during" plus "transfer" and crowd out the page that actually throttles
+    // bandwidth.
+    let hits = fixture.search(SearchRequest::new("throttle bandwidth during transfer"));
+    assert!(
+        hits.iter().any(|hit| hit.starts_with("rsync(1)")),
+        "{hits:?}"
+    );
+    assert!(
+        !hits.iter().any(|hit| hit.starts_with("ftp(1)")),
+        "a function word pulled in an unrelated page: {hits:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_query_the_corpus_does_not_share_still_answers() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    // Nothing here is about Zoroastrianism, so requiring two of two words
+    // finds nothing. Relaxing to one word finds the page about bandwidth,
+    // which is the better of the two available answers to a bad query.
+    let hits = fixture.search(SearchRequest::new("bandwidth zoroastrian"));
+    assert!(
+        hits.iter().any(|hit| hit.starts_with("rsync(1)")),
+        "the relaxed pass found nothing: {hits:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_shadowed_duplicate_is_indexed_once_and_reported() -> anyhow::Result<()> {
+    let mut fixture = Fixture::new()?;
+    // A second manual root supplying tar(1) is another toolchain's copy, not
+    // another page. Its chunk ids are identical to the first's, so indexing it
+    // would overwrite the winner's chunks with the loser's text under ids that
+    // look stable.
+    let other = fixture.root.parent().expect("parent").join("man-extra");
+    std::fs::create_dir_all(other.join("man1"))?;
+    std::fs::write(other.join("man1").join("tar.1"), TAR)?;
+
+    let roots = vec![fixture.root.clone(), other.clone()];
+    let report = fixture.index.reindex(&roots, true, &mut |_, _| {})?;
+    assert_eq!(report.shadowed, 1, "{report:?}");
+    assert_eq!(fixture.index.stats()?.pages, 6, "{report:?}");
+
+    // Precedence is manpath order, so putting the other root first hands it
+    // the page — exactly what `man tar` would show.
+    let report = fixture
+        .index
+        .reindex(&[other, fixture.root.clone()], true, &mut |_, _| {})?;
+    assert_eq!(report.shadowed, 1, "{report:?}");
+    Ok(())
+}
+
+#[test]
+fn a_bundled_flag_query_finds_the_page_documenting_its_letters() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    // No page documents `-xzf`; tar documents `-x`, `-z` and `-f` separately.
+    let hits = fixture.search(SearchRequest::new("-xzf"));
+    assert!(!hits.is_empty(), "bundled flags found nothing");
+    assert_eq!(hits[0], "tar(1)/OPTIONS", "{hits:?}");
+    Ok(())
+}
+
+#[test]
+fn cluster_expansion_does_not_pollute_ordinary_flag_queries() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    // `--bwlimit` matches exactly, so the fallback must never run and rsync
+    // must not be crowded out by pages that merely document some letters.
+    let hits = fixture.search(SearchRequest::new("--bwlimit"));
+    assert_eq!(hits, ["rsync(1)/OPTIONS"], "{hits:?}");
+    Ok(())
+}
+
+#[test]
+fn search_results_are_bounded_and_carry_a_snippet() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    let hits = fixture
+        .index
+        .search(&SearchRequest::new("archive").with_limit(2))?;
+    assert!(hits.len() <= 2, "limit ignored: {}", hits.len());
+    for hit in &hits {
+        assert!(!hit.snippet.is_empty(), "no snippet for {}", hit.chunk_uri);
+        assert!(hit.chunk_uri.starts_with("man://"), "{}", hit.chunk_uri);
+        assert!(hit.flags.len() <= 12);
+    }
+    Ok(())
+}
+
+#[test]
+fn one_page_cannot_fill_the_whole_response() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    // "archive" appears in five of tar(1)'s six chunks. A caller asking for
+    // six results wants six chances at an answer, not one page read aloud.
+    let hits = fixture.search(SearchRequest::new("archive").with_limit(6));
+    let tar = hits.iter().filter(|hit| hit.starts_with("tar(1)")).count();
+    assert!(tar <= 2, "one page took {tar} of the slots: {hits:?}");
+    assert!(tar >= 1, "the page that answers it was dropped: {hits:?}");
+    Ok(())
+}
+
+#[test]
+fn section_and_heading_filters_restrict_results() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+
+    // A bare group matches qualified sections: 3 finds 3pm.
+    let in_three =
+        fixture.search(SearchRequest::new("database").in_sections([SectionFilter::Group(3)]));
+    assert!(
+        in_three.iter().all(|hit| hit.contains("(3pm)")),
+        "{in_three:?}"
+    );
+    assert!(!in_three.is_empty(), "group filter excluded 3pm");
+
+    // The same query confined to section 1 must find nothing.
+    let in_one =
+        fixture.search(SearchRequest::new("database").in_sections([SectionFilter::Group(1)]));
+    assert!(in_one.is_empty(), "{in_one:?}");
+
+    // Heading filters tolerate the caller's spelling.
+    let headings = fixture.search(SearchRequest::new("archive").in_headings(["exit codes"]));
+    assert!(
+        headings.iter().all(|hit| hit.ends_with("/EXIT STATUS")),
+        "{headings:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn get_section_defaults_to_name_and_synopsis() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    let response = fixture
+        .index
+        .get_section(&SectionRequest::new("tar"))?
+        .expect("tar is indexed");
+
+    let headings: Vec<&str> = response
+        .sections
+        .iter()
+        .map(|section| section.heading.as_str())
+        .collect();
+    assert_eq!(headings, ["NAME", "SYNOPSIS"]);
+    assert_eq!(
+        response.summary.as_deref(),
+        Some("manipulate tape archives")
+    );
+    assert!(
+        response.available_headings.contains(&"OPTIONS".to_string()),
+        "{:?}",
+        response.available_headings
+    );
+    assert!(!response.see_also.is_empty());
+    Ok(())
+}
+
+#[test]
+fn get_section_caps_text_and_says_so() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    let mut request = SectionRequest::new("tar");
+    request.headings = vec!["options".to_string()];
+    request.max_chars = Some(200);
+
+    let response = fixture
+        .index
+        .get_section(&request)?
+        .expect("tar is indexed");
+    let options = &response.sections[0];
+    assert_eq!(options.heading, "OPTIONS");
+    assert!(options.truncated, "a 200 char cap should have bitten");
+    assert!(options.omitted_chars > 0);
+    assert!(options.body.chars().count() <= 200);
+    Ok(())
+}
+
+#[test]
+fn get_section_reports_the_same_name_in_other_sections() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    let response = fixture
+        .index
+        .get_section(&SectionRequest::new("gzip"))?
+        .unwrap();
+    assert_eq!(response.section.as_str(), "1");
+    assert!(response.other_sections.is_empty());
+
+    assert!(
+        fixture
+            .index
+            .get_section(&SectionRequest::new("nope"))?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn lookup_flag_returns_the_definition() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    let response = fixture
+        .index
+        .lookup_flag(&FlagRequest::new("tar", "--strip-components"))?;
+
+    assert!(response.page_found);
+    assert_eq!(response.exact.len(), 1, "{:?}", response.exact);
+    let found = &response.exact[0];
+    assert_eq!(found.heading, "OPTIONS");
+    assert!(found.body.contains("leading path elements"), "{found:?}");
+    assert!(response.near.is_empty());
+    Ok(())
+}
+
+#[test]
+fn lookup_flag_finds_both_spellings_of_one_entry() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    for spelling in ["-a", "--auto-compress"] {
+        let response = fixture
+            .index
+            .lookup_flag(&FlagRequest::new("tar", spelling))?;
+        assert_eq!(response.exact.len(), 1, "{spelling}: {:?}", response.exact);
+        assert!(
+            response.exact[0].body.contains("archive suffix"),
+            "{spelling}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn lookup_flag_offers_near_matches_and_distinguishes_a_missing_page() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+
+    // Close but not exact: the entry should still be offered.
+    let near = fixture
+        .index
+        .lookup_flag(&FlagRequest::new("tar", "--strip"))?;
+    assert!(near.page_found);
+    assert!(near.exact.is_empty());
+    assert!(
+        near.near
+            .iter()
+            .any(|found| found.flags.contains(&"--strip-components".to_string())),
+        "{:?}",
+        near.near
+    );
+
+    // A page that exists but has no such flag is a different answer from a
+    // page that does not exist.
+    let absent = fixture
+        .index
+        .lookup_flag(&FlagRequest::new("tar", "--zzzz"))?;
+    assert!(absent.page_found);
+    assert!(absent.exact.is_empty());
+
+    let missing = fixture.index.lookup_flag(&FlagRequest::new("nope", "-x"))?;
+    assert!(!missing.page_found);
+    Ok(())
+}
+
+#[test]
+fn lookup_flag_works_on_man7_pages_too() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    let response = fixture
+        .index
+        .lookup_flag(&FlagRequest::new("rsync", "--bwlimit"))?;
+    assert_eq!(response.exact.len(), 1, "{:?}", response.exact);
+    assert!(response.exact[0].body.contains("bandwidth"));
+    Ok(())
+}
+
+#[test]
+fn see_also_resolves_targets_against_the_index() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    let refs = fixture
+        .index
+        .see_also("tar", None)?
+        .expect("tar is indexed");
+
+    let gzip = refs
+        .iter()
+        .find(|reference| reference.target_name == "gzip")
+        .expect("tar references gzip");
+    assert!(gzip.exists_locally, "gzip is in this tree");
+    assert_eq!(
+        gzip.one_line_summary.as_deref(),
+        Some("compression utility")
+    );
+
+    let missing = refs
+        .iter()
+        .find(|reference| reference.target_name == "nowhere")
+        .expect("tar references nowhere(9)");
+    assert!(!missing.exists_locally);
+    assert!(missing.one_line_summary.is_none());
+
+    assert!(fixture.index.see_also("nope", None)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn editing_a_page_replaces_its_old_chunks() -> anyhow::Result<()> {
+    let mut fixture = Fixture::new()?;
+    assert!(!fixture.search(SearchRequest::new("tape")).is_empty());
+
+    // Rewrite gzip(1) with different prose. Size changes, so the fingerprint
+    // check cannot mistake it for unchanged even within the same second.
+    let replaced = GZIP.replace(
+        "The\n.Nm\nutility compresses files.",
+        "A completely different description mentioning quasars and nothing else at all.",
+    );
+    std::fs::write(fixture.page_path("man1", "gzip.1"), &replaced)?;
+
+    let report = fixture.reindex(false)?;
+    assert_eq!(report.updated, 1, "{report:?}");
+    assert_eq!(report.skipped, 5, "{report:?}");
+
+    assert!(
+        !fixture.search(SearchRequest::new("quasars")).is_empty(),
+        "new text is not searchable"
+    );
+    assert!(
+        fixture.search(SearchRequest::new("compresses")).is_empty(),
+        "stale chunk survived the update"
+    );
+    assert_eq!(fixture.index.stats()?.pages, 6, "page was duplicated");
+    Ok(())
+}
+
+#[test]
+fn deleting_a_page_removes_it_from_the_index() -> anyhow::Result<()> {
+    let mut fixture = Fixture::new()?;
+    std::fs::remove_file(fixture.page_path("man1", "gzip.1"))?;
+
+    let report = fixture.reindex(false)?;
+    assert_eq!(report.removed, 1, "{report:?}");
+    assert_eq!(fixture.index.stats()?.pages, 5);
+    assert!(
+        fixture.search(SearchRequest::new("compression")).is_empty()
+            || !fixture
+                .search(SearchRequest::new("compression"))
+                .iter()
+                .any(|hit| hit.starts_with("gzip")),
+        "deleted page still searchable"
+    );
+    // The cross reference to it survives, now marked as not present.
+    let refs = fixture.index.see_also("tar", None)?.unwrap();
+    let gzip = refs
+        .iter()
+        .find(|reference| reference.target_name == "gzip")
+        .unwrap();
+    assert!(!gzip.exists_locally);
+    Ok(())
+}
+
+#[test]
+fn an_index_survives_being_reopened() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    let dir = fixture.index.directory().to_path_buf();
+    let before = fixture.search(SearchRequest::new("--strip-components"));
+    drop(fixture.index);
+
+    let reopened = ManIndex::open(&dir)?;
+    let after: Vec<String> = reopened
+        .search(&SearchRequest::new("--strip-components"))?
+        .into_iter()
+        .map(|hit| format!("{}({})/{}", hit.page_name, hit.section, hit.heading))
+        .collect();
+    assert_eq!(before, after);
+    assert_eq!(reopened.stats()?.pages, 6);
+    Ok(())
+}
+
+#[test]
+fn an_empty_query_is_an_error_not_a_panic() {
+    let fixture = Fixture::new().expect("fixture builds");
+    assert!(fixture.index.search(&SearchRequest::new("")).is_err());
+    assert!(fixture.index.search(&SearchRequest::new("   ")).is_err());
+}
+
+#[test]
+fn indexing_an_empty_tree_is_not_an_error() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let empty = temp.path().join("empty-man");
+    std::fs::create_dir_all(&empty)?;
+    let mut index = ManIndex::open(temp.path().join("index"))?;
+
+    let report = index.reindex(&[empty], false, &mut |_, _| {})?;
+    assert_eq!(report.indexed, 0);
+    assert_eq!(index.stats()?.pages, 0);
+    Ok(())
+}
+
+#[test]
+fn progress_is_reported_during_a_build() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("man");
+    std::fs::create_dir_all(root.join("man1"))?;
+    std::fs::write(root.join("man1").join("tar.1"), TAR)?;
+    let mut index = ManIndex::open(temp.path().join("index"))?;
+
+    let mut calls: Vec<(usize, usize)> = Vec::new();
+    index.reindex(&[root], false, &mut |done, total| calls.push((done, total)))?;
+
+    let last = calls.last().copied().expect("progress was reported");
+    assert_eq!(last.0, last.1, "progress did not finish at the total");
+    Ok(())
+}
+
+/// Guards the claim in the docs that prose lives in SQLite alone.
+#[test]
+fn body_text_is_not_stored_twice() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    let needle = b"leading path elements";
+    let tantivy_dir = fixture.index.directory().join("tantivy");
+
+    let mut found_in = Vec::new();
+    for entry in std::fs::read_dir(&tantivy_dir)? {
+        let path = entry?.path();
+        if path.is_file() && contains(&path, needle)? {
+            found_in.push(path);
+        }
+    }
+    assert!(
+        found_in.is_empty(),
+        "body prose was stored in the lexical index: {found_in:?}"
+    );
+    assert!(
+        contains(&fixture.index.directory().join("meta.db"), needle)?
+            || wal_contains(fixture.index.directory(), needle)?,
+        "body prose is missing from the metadata store"
+    );
+    Ok(())
+}
+
+fn contains(path: &Path, needle: &[u8]) -> anyhow::Result<bool> {
+    let bytes = std::fs::read(path)?;
+    Ok(bytes.windows(needle.len()).any(|window| window == needle))
+}
+
+fn wal_contains(dir: &Path, needle: &[u8]) -> anyhow::Result<bool> {
+    // WAL mode may leave recent writes beside the database file.
+    let wal = dir.join("meta.db-wal");
+    if wal.exists() {
+        return contains(&wal, needle);
+    }
+    Ok(false)
+}

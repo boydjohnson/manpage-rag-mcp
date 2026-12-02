@@ -23,7 +23,7 @@ pub mod model;
 pub mod page;
 pub mod roff;
 
-pub use discover::{ManFile, discover, man_roots, parse_file_name};
+pub use discover::{ManFile, discover, man_roots, parse_file_name, resolve};
 pub use model::{
     FlagEntry, MacroSet, ManPage, ManPageId, ManRef, ManSectionChunk, Section, chunk_id,
 };

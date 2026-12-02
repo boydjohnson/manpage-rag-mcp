@@ -1,1 +1,463 @@
-//! Placeholder: see DESIGN.md. Not implemented yet.
+//! Hybrid index over chunked man pages.
+//!
+//! Three stores in one directory:
+//!
+//! - **`tantivy/`** — BM25 over chunk text, plus untokenized fields for exact
+//!   flag, section and heading matching.
+//! - **`meta.db`** — SQLite: the prose itself, flag entries, the `SEE ALSO`
+//!   graph, and the file fingerprints incremental reindexing needs.
+//! - **`vectors/`** — reserved for `arroy`; see [`semantic`].
+//!
+//! Ranked results from the lexical and semantic retrievers are fused by rank
+//! ([`rrf`]), never by raw score, because BM25 and cosine similarity are not
+//! comparable quantities.
+
+pub mod lexical;
+pub mod meta;
+pub mod query;
+pub mod rrf;
+pub mod schema;
+pub mod semantic;
+pub mod snippet;
+
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use man_parser::{ManParser, Section};
+
+use crate::lexical::LexicalIndex;
+use crate::meta::MetaStore;
+use crate::query::{
+    FlagRequest, FlagResponse, IndexStats, ManRefOut, ReindexReport, SearchHit, SearchRequest,
+    SectionFilter, SectionRequest, SectionResponse, SectionText,
+};
+use crate::semantic::{NoSemantics, SemanticIndex};
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("index database: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("search index: {0}")]
+    Tantivy(#[from] tantivy::TantivyError),
+    #[error(transparent)]
+    Parse(#[from] man_parser::Error),
+    #[error("the query has no searchable terms")]
+    EmptyQuery,
+}
+
+/// How many extra candidates each retriever contributes to fusion.
+///
+/// Fusing only as many hits as the caller asked for would let a document that
+/// both retrievers rank seventh lose to one that a single retriever ranked
+/// sixth, which is the opposite of what RRF is for.
+const OVER_FETCH: usize = 4;
+
+/// How many chunks of a single page one search may return.
+///
+/// Two: enough for a page whose answer is split between `DESCRIPTION` and
+/// `OPTIONS`, few enough that one verbose page cannot spend the whole
+/// response budget.
+const MAX_HITS_PER_PAGE: usize = 2;
+
+pub struct ManIndex {
+    dir: PathBuf,
+    meta: MetaStore,
+    lexical: LexicalIndex,
+    semantic: Box<dyn SemanticIndex>,
+    parser: ManParser,
+}
+
+impl ManIndex {
+    /// Open the index in `dir`, creating it when absent.
+    pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
+        let dir = dir.as_ref().to_path_buf();
+        std::fs::create_dir_all(&dir).map_err(|source| Error::Io {
+            path: dir.clone(),
+            source,
+        })?;
+        let meta = MetaStore::open(&dir.join("meta.db"))?;
+        let lexical = LexicalIndex::open(&dir.join("tantivy"))?;
+        Ok(Self {
+            dir,
+            meta,
+            lexical,
+            semantic: Box::new(NoSemantics),
+            parser: ManParser::new(),
+        })
+    }
+
+    /// Attach a semantic retriever. Without one, search is lexical only.
+    pub fn with_semantic(mut self, semantic: Box<dyn SemanticIndex>) -> Self {
+        self.semantic = semantic;
+        self
+    }
+
+    pub fn directory(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Index every page under `roots`, skipping files whose size and mtime are
+    /// unchanged unless `force`.
+    ///
+    /// `progress` is called as pages are parsed, for MCP progress
+    /// notifications during a first build.
+    pub fn reindex(
+        &mut self,
+        roots: &[PathBuf],
+        force: bool,
+        progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<ReindexReport> {
+        let started = Instant::now();
+        let roots = man_parser::man_roots(roots);
+        self.parser = ManParser::new().with_include_roots(roots.clone());
+
+        let found = man_parser::discover(&roots);
+        let discovered = found.len();
+        let files = man_parser::resolve(found);
+        let mut report = ReindexReport {
+            shadowed: discovered - files.len(),
+            ..ReindexReport::default()
+        };
+
+        // Decide everything with read-only queries first, so the write
+        // transactions below stay short.
+        let mut todo = Vec::new();
+        let mut stale_chunks: Vec<String> = Vec::new();
+        let mut live_paths = std::collections::HashSet::with_capacity(files.len());
+
+        for file in files {
+            let path = file.path.to_string_lossy().to_string();
+            live_paths.insert(path.clone());
+            match self.meta.fingerprint(&path)? {
+                Some((size, mtime)) if !force && file.looks_unchanged(size, mtime) => {
+                    report.skipped += 1;
+                }
+                Some(_) => {
+                    stale_chunks.extend(self.meta.chunk_ids_for_path(&path)?);
+                    report.updated += 1;
+                    todo.push((file, path));
+                }
+                None => {
+                    report.indexed += 1;
+                    todo.push((file, path));
+                }
+            }
+        }
+
+        let mut gone = Vec::new();
+        for path in self.meta.indexed_paths()? {
+            if !live_paths.contains(&path) {
+                stale_chunks.extend(self.meta.chunk_ids_for_path(&path)?);
+                gone.push(path);
+            }
+        }
+        report.removed = gone.len();
+
+        let mut writer = self.lexical.writer()?;
+        for chunk_id in &stale_chunks {
+            self.lexical.delete_chunk(&writer, chunk_id);
+        }
+
+        let total = todo.len();
+        let indexed_at = now_secs();
+        let mut done = 0;
+
+        // Batched so a long rebuild neither holds one enormous transaction nor
+        // pays per-page commit costs.
+        const BATCH: usize = 500;
+        {
+            let transaction = self.meta.transaction()?;
+            for path in &gone {
+                MetaStore::remove_path(&transaction, path)?;
+            }
+            transaction.commit()?;
+        }
+
+        for batch in todo.chunks(BATCH) {
+            let transaction = self.meta.transaction()?;
+            for (file, path) in batch {
+                MetaStore::remove_path(&transaction, path)?;
+                match self.parser.parse(file) {
+                    Ok(page) => {
+                        MetaStore::insert_page(&transaction, file, &page, indexed_at)?;
+                        self.lexical.add_page(&writer, &page)?;
+                    }
+                    Err(error) => {
+                        report.failed += 1;
+                        tracing::warn!(path = %file.path.display(), %error, "skipping page");
+                    }
+                }
+                done += 1;
+                if done % 100 == 0 {
+                    progress(done, total);
+                }
+            }
+            transaction.commit()?;
+        }
+        progress(total, total);
+
+        writer.commit()?;
+        self.lexical.refresh()?;
+        self.meta.set_meta("updated_at", &indexed_at.to_string())?;
+        if let Some(model) = self.semantic.model_id() {
+            self.meta.set_meta("embedding_model", &model)?;
+        }
+
+        report.duration_ms = started.elapsed().as_millis() as u64;
+        Ok(report)
+    }
+
+    /// `search_man`: hybrid ranked search over chunks.
+    pub fn search(&self, request: &SearchRequest) -> Result<Vec<SearchHit>> {
+        let limit = request.effective_limit();
+        let lexical_hits = self.lexical.search(request, OVER_FETCH)?;
+        let lexical_ids: Vec<String> = lexical_hits
+            .iter()
+            .map(|hit| hit.chunk_id.clone())
+            .collect();
+        let semantic_ids = self.semantic.search(&request.query, limit * OVER_FETCH)?;
+
+        let fused = rrf::fuse(
+            &[
+                rrf::RankedList::new(&lexical_ids),
+                rrf::RankedList::new(&semantic_ids),
+            ],
+            rrf::DEFAULT_K,
+        );
+
+        // Resolve more than will be returned, because which hits survive the
+        // per-page cap below cannot be known without knowing their pages.
+        let candidates: Vec<String> = fused
+            .iter()
+            .take(limit * OVER_FETCH)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let rows = self.meta.chunks_by_id(&candidates)?;
+
+        // Snippets are centred on the query's own words; flag tokens count
+        // too, since a flag query should land on the flag.
+        let (text, flags) = lexical::split_query(&request.query);
+        let mut terms: Vec<String> = text.split_whitespace().map(str::to_string).collect();
+        terms.extend(flags);
+
+        let mut hits = Vec::with_capacity(limit);
+        let mut per_page: std::collections::HashMap<(String, man_parser::Section), usize> =
+            std::collections::HashMap::new();
+        for (chunk_id, score) in fused {
+            if hits.len() == limit {
+                break;
+            }
+            // A chunk deleted since the last commit can still be in the
+            // lexical index; skip rather than fail the search.
+            let Some(row) = rows.get(&chunk_id) else {
+                continue;
+            };
+            // At most MAX_HITS_PER_PAGE chunks of any one page. A query for
+            // "set file permissions recursively" otherwise comes back as four
+            // chunks of zip_file_set_comment(3) — the NAME, the SYNOPSIS, the
+            // HISTORY and the SEE ALSO of a single page that does not answer
+            // the question. Six results should be six chances at an answer.
+            let page = (row.page_name.clone(), row.section.clone());
+            let seen = per_page.entry(page).or_default();
+            if *seen == MAX_HITS_PER_PAGE {
+                continue;
+            }
+            *seen += 1;
+            hits.push(SearchHit {
+                chunk_uri: format!(
+                    "man://{}/{}/{}",
+                    row.section,
+                    row.page_name,
+                    row.heading.replace(' ', "_")
+                ),
+                chunk_id,
+                page_name: row.page_name.clone(),
+                section: row.section.clone(),
+                heading: row.heading.clone(),
+                flags: row.flags.iter().take(12).cloned().collect(),
+                score,
+                snippet: snippet::extract(&row.body, &terms, snippet::DEFAULT_WIDTH),
+            });
+        }
+        Ok(hits)
+    }
+
+    /// `get_man_section`: bounded text for named headings of one page.
+    pub fn get_section(&self, request: &SectionRequest) -> Result<Option<SectionResponse>> {
+        let Some(page) = self
+            .meta
+            .find_page(&request.name, request.section.as_ref())?
+        else {
+            return Ok(None);
+        };
+        let available = self.meta.headings_for_page(page.page_id)?;
+
+        let wanted: Vec<String> = if request.headings.is_empty() {
+            SectionRequest::default_headings()
+                .iter()
+                .map(|heading| heading.to_string())
+                .collect()
+        } else {
+            request
+                .headings
+                .iter()
+                .map(|heading| man_parser::headings::canonicalize_query(heading))
+                .collect()
+        };
+
+        // The cap is for the whole response, not per section, so a caller
+        // asking for five headings cannot be handed five times the budget.
+        let mut budget = request.effective_max_chars();
+        let mut sections = Vec::new();
+        for heading in wanted {
+            let Some(body) = self.meta.body_for_heading(page.page_id, &heading)? else {
+                continue;
+            };
+            let (body, truncated, omitted) = clip(&body, budget);
+            budget = budget.saturating_sub(body.chars().count());
+            sections.push(SectionText {
+                heading,
+                body,
+                truncated,
+                omitted_chars: omitted,
+            });
+            if budget == 0 {
+                break;
+            }
+        }
+
+        let other_sections: Vec<Section> = self
+            .meta
+            .sections_for_name(&request.name)?
+            .into_iter()
+            .filter(|section| *section != page.section)
+            .collect();
+
+        Ok(Some(SectionResponse {
+            page_name: page.name,
+            section: page.section,
+            summary: page.summary,
+            sections,
+            available_headings: available,
+            other_sections,
+            see_also: self.meta.see_also(page.page_id)?,
+        }))
+    }
+
+    /// `lookup_flag`: the definition of one flag or symbol on one page.
+    pub fn lookup_flag(&self, request: &FlagRequest) -> Result<FlagResponse> {
+        let Some(page) = self
+            .meta
+            .find_page(&request.name, request.section.as_ref())?
+        else {
+            return Ok(FlagResponse {
+                exact: Vec::new(),
+                near: Vec::new(),
+                page_found: false,
+            });
+        };
+        let exact = self.meta.exact_flag(page.page_id, request.flag.trim())?;
+        let near = if exact.is_empty() {
+            self.meta.near_flags(page.page_id, request.flag.trim())?
+        } else {
+            Vec::new()
+        };
+        Ok(FlagResponse {
+            exact,
+            near,
+            page_found: true,
+        })
+    }
+
+    /// `get_see_also`: cross references out of one page.
+    pub fn see_also(
+        &self,
+        name: &str,
+        section: Option<&SectionFilter>,
+    ) -> Result<Option<Vec<ManRefOut>>> {
+        let Some(page) = self.meta.find_page(name, section)? else {
+            return Ok(None);
+        };
+        Ok(Some(self.meta.see_also(page.page_id)?))
+    }
+
+    /// `man://index/stats`.
+    pub fn stats(&self) -> Result<IndexStats> {
+        let mut stats = self.meta.stats()?;
+        if stats.embedding_model.is_none() {
+            stats.embedding_model = self.semantic.model_id();
+        }
+        Ok(stats)
+    }
+}
+
+/// Cut `body` to `budget` characters on a word boundary.
+fn clip(body: &str, budget: usize) -> (String, bool, usize) {
+    let total = body.chars().count();
+    if total <= budget {
+        return (body.to_string(), false, 0);
+    }
+    let mut kept: String = body.chars().take(budget).collect();
+    // Prefer to end at a paragraph, then at a word.
+    if let Some(cut) = kept.rfind("\n\n").filter(|cut| *cut > budget / 2) {
+        kept.truncate(cut);
+    } else if let Some(cut) = kept
+        .rfind(char::is_whitespace)
+        .filter(|cut| *cut > budget / 2)
+    {
+        kept.truncate(cut);
+    }
+    let omitted = total - kept.chars().count();
+    (kept, true, omitted)
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clip;
+
+    #[test]
+    fn clipping_reports_what_it_dropped() {
+        let body = "a".repeat(100);
+        let (kept, truncated, omitted) = clip(&body, 40);
+        assert!(truncated);
+        assert_eq!(kept.chars().count() + omitted, 100);
+    }
+
+    #[test]
+    fn text_within_budget_is_untouched() {
+        let (kept, truncated, omitted) = clip("short", 40);
+        assert_eq!(kept, "short");
+        assert!(!truncated);
+        assert_eq!(omitted, 0);
+    }
+
+    #[test]
+    fn clipping_prefers_a_paragraph_break() {
+        let body = format!("{}\n\n{}", "x".repeat(30), "y".repeat(80));
+        let (kept, truncated, _) = clip(&body, 60);
+        assert!(truncated);
+        assert!(!kept.contains('y'), "{kept:?}");
+    }
+
+    #[test]
+    fn clipping_never_splits_a_character() {
+        let body = "—".repeat(100);
+        let (kept, _, _) = clip(&body, 37);
+        assert!(kept.chars().all(|c| c == '—'));
+    }
+}

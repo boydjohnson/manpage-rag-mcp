@@ -1,10 +1,21 @@
 [package]
 name = "man-index"
+description = "Hybrid lexical + semantic index over chunked man pages"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
-# Dependencies land with the implementation; see DESIGN.md.
 [dependencies]
+man-parser.workspace = true
+
+thiserror.workspace = true
+serde.workspace = true
+tracing.workspace = true
+tantivy.workspace = true
+rusqlite.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+tempfile = "3"

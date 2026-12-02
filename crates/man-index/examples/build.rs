@@ -1,0 +1,195 @@
+//! Build an index over this host's manual pages, then query it.
+//!
+//! ```text
+//! cargo run --release -p man-index --example build -- /tmp/man-index
+//! cargo run --release -p man-index --example build -- /tmp/man-index --query "throttle bandwidth"
+//! cargo run --release -p man-index --example build -- /tmp/man-index --flag tar:--strip-components
+//! ```
+//!
+//! With no `--query` or `--flag` it reindexes and runs a sample of queries, so
+//! retrieval quality can be eyeballed against the real corpus.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use man_index::ManIndex;
+use man_index::query::{FlagRequest, SearchRequest, SectionRequest};
+
+const SAMPLES: &[&str] = &[
+    "throttle bandwidth during transfer",
+    "epoll edge triggered",
+    "extract archive strip leading directories",
+    "--strip-components",
+    "set file permissions recursively",
+    "what does exit status 2 mean",
+    "schedule a command to run later",
+    "O_CLOEXEC",
+];
+
+fn main() -> anyhow::Result<()> {
+    let mut args = std::env::args().skip(1);
+    let dir = args
+        .next()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target/man-index"));
+
+    let mut query = None;
+    let mut flag = None;
+    let mut section = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--query" => query = args.next(),
+            "--flag" => flag = args.next(),
+            "--section" => section = args.next(),
+            other => anyhow::bail!("unknown argument {other}"),
+        }
+    }
+
+    let mut index = ManIndex::open(&dir)?;
+
+    if query.is_none() && flag.is_none() && section.is_none() {
+        build(&mut index)?;
+    }
+
+    if let Some(query) = query {
+        show_search(&index, &query)?;
+    } else if let Some(spec) = flag {
+        let (page, wanted) = spec
+            .split_once(':')
+            .ok_or_else(|| anyhow::anyhow!("--flag expects page:flag, e.g. tar:--format"))?;
+        show_flag(&index, page, wanted)?;
+    } else if let Some(name) = section {
+        show_section(&index, &name)?;
+    } else {
+        for sample in SAMPLES {
+            show_search(&index, sample)?;
+        }
+    }
+    Ok(())
+}
+
+fn build(index: &mut ManIndex) -> anyhow::Result<()> {
+    eprintln!("indexing into {}", index.directory().display());
+    let started = Instant::now();
+    let report = index.reindex(&[], false, &mut |done, total| {
+        if done % 2000 == 0 || done == total {
+            eprintln!("  {done}/{total}");
+        }
+    })?;
+    println!("\n=== reindex in {:?}", started.elapsed());
+    println!(
+        "indexed {} updated {} skipped {} shadowed {} removed {} failed {}",
+        report.indexed,
+        report.updated,
+        report.skipped,
+        report.shadowed,
+        report.removed,
+        report.failed
+    );
+
+    let stats = index.stats()?;
+    println!(
+        "pages {} chunks {} flag entries {} see-also edges {}",
+        stats.pages, stats.chunks, stats.flag_entries, stats.see_also_edges
+    );
+    println!("top sections:");
+    for (section, count) in stats.per_section.iter().take(8) {
+        println!("  {section:<6} {count:>6}");
+    }
+    println!("on disk: {}", disk_usage(index.directory()));
+    Ok(())
+}
+
+fn show_search(index: &ManIndex, query: &str) -> anyhow::Result<()> {
+    let started = Instant::now();
+    let hits = index.search(&SearchRequest::new(query))?;
+    println!(
+        "\n=== {query:?}  ({:?}, {} hits)",
+        started.elapsed(),
+        hits.len()
+    );
+    for hit in &hits {
+        println!(
+            "  {:>6.4}  {}({})  {}",
+            hit.score, hit.page_name, hit.section, hit.heading
+        );
+        println!("          {}", hit.snippet);
+    }
+    Ok(())
+}
+
+fn show_flag(index: &ManIndex, page: &str, flag: &str) -> anyhow::Result<()> {
+    let started = Instant::now();
+    let response = index.lookup_flag(&FlagRequest::new(page, flag))?;
+    println!(
+        "\n=== {page} {flag}  ({:?}, page_found={})",
+        started.elapsed(),
+        response.page_found
+    );
+    for found in response.exact.iter().chain(&response.near) {
+        println!("  [{}] {}", found.flags.join(" "), found.term);
+        println!("      {}", first_line(&found.body));
+    }
+    if response.exact.is_empty() && !response.near.is_empty() {
+        println!("  (no exact match; the above are near matches)");
+    }
+    Ok(())
+}
+
+fn show_section(index: &ManIndex, name: &str) -> anyhow::Result<()> {
+    let Some(response) = index.get_section(&SectionRequest::new(name))? else {
+        println!("{name}: not indexed");
+        return Ok(());
+    };
+    println!(
+        "\n=== {}({})  {:?}",
+        response.page_name, response.section, response.summary
+    );
+    println!("headings: {}", response.available_headings.join(", "));
+    for section in &response.sections {
+        println!("-- {} (truncated={})", section.heading, section.truncated);
+        println!("{}", section.body);
+    }
+    println!(
+        "see also: {}",
+        response
+            .see_also
+            .iter()
+            .take(8)
+            .map(|reference| format!(
+                "{}({}){}",
+                reference.target_name,
+                reference.target_section,
+                if reference.exists_locally { "" } else { "*" }
+            ))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    Ok(())
+}
+
+fn first_line(text: &str) -> String {
+    text.lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .chars()
+        .take(100)
+        .collect()
+}
+
+fn disk_usage(dir: &std::path::Path) -> String {
+    fn walk(dir: &std::path::Path) -> u64 {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return 0;
+        };
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| match entry.file_type() {
+                Ok(kind) if kind.is_dir() => walk(&entry.path()),
+                Ok(_) => entry.metadata().map(|meta| meta.len()).unwrap_or(0),
+                Err(_) => 0,
+            })
+            .sum()
+    }
+    format!("{:.1} MiB", walk(dir) as f64 / (1024.0 * 1024.0))
+}
