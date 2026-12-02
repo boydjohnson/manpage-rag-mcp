@@ -500,23 +500,50 @@ Burn has none.
 
 ### 9.4 Backends, measured
 
-256 passages the size of real ones, release build, this Mac:
+256 passages the size of real ones, release build, this Mac (M-series):
 
-| Backend | Passages/s | 300,000 passages |
-| --- | --- | --- |
-| `metal` (GPU) | 146.8 | **~34 min** |
-| `ndarray` + `accelerate` | 29.4 | ~2.8 h |
-| `flex` (portable CPU) | 16.1 | ~5.2 h |
-| `ndarray` (naive CPU) | 14.4 | ~5.8 h |
+| Feature | Kind | Shader path | Passages/s | 300,000 passages |
+| --- | --- | --- | --- | --- |
+| `metal` | wgpu runtime | MSL | 146.8 | **~34 min** |
+| `wgpu` | wgpu runtime | WGSL | 40.7 | ~2.1 h |
+| `accelerate` | CPU + Apple BLAS | — | 29.4 | ~2.8 h |
+| `flex` | portable CPU | — | 16.1 | ~5.2 h |
+| `ndarray` | naive CPU | — | 14.4 | ~5.8 h |
+| `vulkan` | wgpu runtime | SPIR-V | — | needs the Vulkan SDK on macOS |
+| `cuda` | native CubeCL | PTX | — | no NVIDIA hardware here |
 
-The GPU backend is not an optimization here, it is the difference between a
-build you wait for and a build you abandon. Both CPU backends land near
-15/s and Apple's BLAS only doubles that, because the work is almost entirely
-matmul and the GPU is simply the right machine for it.
+All five that ran produce **identical** scores to four decimal places, so the
+choice is purely one of time, and a backend disagreement would be a bug worth
+knowing about.
 
-`flex` stays the default so a checkout builds on any host; macOS builds should
-pass `--features man-embed/metal`. All four produce **identical** scores to
-four decimal places, so the choice is purely one of time.
+**`metal`, `wgpu` and `vulkan` are the same backend.** In Burn's feature graph
+`metal`, `vulkan` and `webgpu` are each supersets of `wgpu`: one wgpu runtime,
+with the shader compiler swapped underneath. That is why they differ in speed
+rather than in capability, and why the 3.6× between `metal` and `wgpu` here is
+MSL against WGSL rather than Metal against something else.
+
+**So yes, there is a portable GPU story.** `wgpu` builds and runs on Linux,
+Windows and macOS against any Metal, Vulkan or DX12 device, needs no vendor
+SDK, and at 40.7/s is still 1.4× the best CPU backend on a machine where the
+CPU has Apple's own BLAS behind it. Each platform then has a faster native
+sibling — `metal` here, `vulkan` on Linux and Windows, `cuda` on NVIDIA — and
+since the scores are identical, moving between them is a build flag and
+nothing else.
+
+`flex` stays the default: it needs no GPU, no SDK and no feature flag, so a
+checkout builds and tests anywhere. A first full build should pass the host's
+native backend.
+
+Two traps worth writing down, both of which cost me a wrong conclusion:
+
+- **`vulkan` on macOS fails at build time**, in `cubecl-wgpu`'s own
+  `build.rs`, asking for the Vulkan SDK and `VULKAN_SDK`. The message is
+  clear and actionable, so the feature stays declared rather than hidden.
+- **A stale crates.io index looks exactly like an unsatisfiable dependency.**
+  `wgpu` appeared to be unbuildable — `cubecl-wgpu` 0.11.4 requires
+  `tracel-ash ^0.39.5` and the local index knew only 0.38.0. The version is
+  published; the index was old. "Candidate versions found which didn't match"
+  is worth one `cargo update` before it is worth a design decision.
 
 ### 9.4.1 Storage
 

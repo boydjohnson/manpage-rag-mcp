@@ -14,14 +14,28 @@ thiserror = "2"
 tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 
 [features]
-# The backend is a build-time choice, and on this host it is worth 10x: the
-# full corpus takes ~35 min on `metal` and ~5.8 h on `ndarray`. `flex` is
-# Burn's portable CPU backend and the default, so a checkout builds anywhere.
+# The backend is a build-time choice and the only thing it changes is how long
+# the first build takes: all of these produce identical scores to four decimal
+# places. See DESIGN.md §9.4 for the measurements.
+#
+# `metal`, `wgpu` and `vulkan` are all the same wgpu runtime with a different
+# shader compiler (MSL, WGSL, SPIR-V), which is why they differ in speed
+# rather than in kind. Pick the one native to the host; `wgpu` is the portable
+# fallback that runs on any Metal, Vulkan or DX12 GPU.
 default = ["flex"]
+
+# CPU. `flex` is Burn's portable CPU backend and needs nothing installed.
 flex = ["burn/flex"]
-metal = ["burn/metal"]
 ndarray = ["burn/ndarray"]
 accelerate = ["burn/ndarray", "burn/accelerate"]
+
+# GPU.
+wgpu = ["burn/wgpu"]
+metal = ["burn/metal"]
+# Needs the Vulkan SDK on macOS; native on Linux and Windows. Untested here.
+vulkan = ["burn/vulkan"]
+# Untested here, no NVIDIA hardware.
+cuda = ["burn/cuda"]
 
 [dev-dependencies]
 anyhow = "1"

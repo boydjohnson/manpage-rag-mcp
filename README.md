@@ -123,6 +123,17 @@ cargo run --release -p man-embed --example probe --features man-embed/metal
 cargo run --release -p man-embed --example probe --features man-embed/metal -- --bench 256
 ```
 
-On this Mac the backend is worth 10×: ~147 passages/s on `metal` against
-~15/s on either CPU backend, for identical scores. `flex` is the default so a
-checkout builds anywhere. See DESIGN.md §9.4.
+Backends are a build flag and change only how long the first build takes —
+every one of them produces identical scores to four decimal places:
+
+| Feature | Passages/s on this Mac | 300,000 passages |
+| --- | --- | --- |
+| `metal` | 146.8 | ~34 min |
+| `wgpu` (portable GPU) | 40.7 | ~2.1 h |
+| `accelerate` (CPU + Apple BLAS) | 29.4 | ~2.8 h |
+| `flex` (portable CPU, default) | 16.1 | ~5.2 h |
+
+`metal`, `wgpu` and `vulkan` are one wgpu runtime with the shader compiler
+swapped (MSL, WGSL, SPIR-V), so `wgpu` runs on any Metal, Vulkan or DX12 GPU
+with no vendor SDK, and each platform has a faster native sibling. `flex` is
+the default so a checkout builds anywhere. See DESIGN.md §9.4.
