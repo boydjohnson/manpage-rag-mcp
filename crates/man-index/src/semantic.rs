@@ -12,12 +12,60 @@
 //! returned here, so fusion compares one id space and a caller never has to
 //! know which granularity answered.
 
+use man_parser::ManPage;
+
 use crate::Result;
 
 /// A ranked semantic retriever over chunks.
+///
+/// The write half is part of the trait rather than a separate interface
+/// because [`crate::ManIndex::reindex`] already owns the hard parts —
+/// deciding what changed, batching the writes, reporting progress — and
+/// a second traversal of 24,000 pages to feed a vector store would be a
+/// second place for the two indexes to disagree about what is in them.
+///
+/// Every write method defaults to doing nothing, so a lexical-only index
+/// needs no vector store and pays nothing for the possibility of one.
 pub trait SemanticIndex: Send + Sync {
     /// Chunk ids for `query`, best first, at most `limit`.
     fn search(&self, query: &str, limit: usize) -> Result<Vec<String>>;
+
+    /// Embed and store the passages of `pages`.
+    ///
+    /// Called once per batch of a reindex, after that batch's metadata is
+    /// committed, so a store that buffers can flush on its own schedule.
+    fn index_pages(&mut self, pages: &[ManPage]) -> Result<()> {
+        let _ = pages;
+        Ok(())
+    }
+
+    /// Forget every vector belonging to these chunks.
+    ///
+    /// Called with the chunks of changed and deleted pages, the same list the
+    /// lexical index deletes, so the two cannot drift.
+    fn forget_chunks(&mut self, chunk_ids: &[String]) -> Result<()> {
+        let _ = chunk_ids;
+        Ok(())
+    }
+
+    /// Make writes searchable.
+    ///
+    /// Separate from [`Self::index_pages`] because for an approximate index
+    /// this is where the real cost is: arroy builds its trees here, over
+    /// every vector at once, and doing that per batch would rebuild them
+    /// hundreds of times.
+    fn commit(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    /// How many vectors are stored, for `man://index/stats`.
+    fn len(&self) -> u64 {
+        0
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 
     /// Identifier of the embedding model, for `man://index/stats`.
     fn model_id(&self) -> Option<String> {

@@ -8,11 +8,15 @@ use crate::{Embedder, Error, Result, pool};
 
 /// How many tokens of a passage the encoder sees.
 ///
-/// The model's own limit is 512, but manual-page passages are windowed to
-/// about 900 characters upstream precisely so they fit a short window, and
-/// attention cost is quadratic in this number. 256 covers a windowed passage
-/// with room to spare.
-const MAX_TOKENS: usize = 256;
+/// The model's own limit, and sized against it deliberately rather than
+/// trimmed for speed. [`crate::passage::MAX_PASSAGE`] caps a passage at 1,400
+/// bytes, which is under 512 tokens even for text that tokenizes badly — and
+/// technical prose full of flags and punctuation does tokenize badly. The
+/// alternative is truncation, which throws away the end of an answer and
+/// reports nothing. It costs almost nothing in practice: batches are padded
+/// to their own longest member, not to this, and the mean passage on this
+/// host is 473 bytes.
+const MAX_TOKENS: usize = 512;
 
 /// What bge asks to be prepended to a query, and only to a query.
 const QUERY_PREFIX: &str = "Represent this sentence for searching relevant passages: ";

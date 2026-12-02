@@ -13,8 +13,8 @@ measurements behind the parsing decisions.
 ```
 crates/
   man-parser/      roff/mdoc -> structured ManPage & ManSectionChunk   [implemented]
-  man-index/       BM25 + SQLite + RRF; vectors pending man-embed      [implemented]
-  man-embed/       bge-small-en-v1.5 via burn-onnx; vector store pending [encoder works]
+  man-index/       BM25 + SQLite + rank fusion                         [implemented]
+  man-embed/       bge-small-en-v1.5 via burn-onnx + arroy vectors    [implemented]
   man-mcp-server/  rmcp server binary (stdio + optional HTTP)          [not started]
 ```
 
@@ -105,17 +105,38 @@ cargo run --release -p man-index --example build -- /tmp/man-index --flag tar:--
 cargo test --workspace
 ```
 
-## Embeddings
+## Embeddings and hybrid search
 
 `man-embed` imports [bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5)
 from its ONNX export at build time with `burn-onnx`, which writes a 12-layer
-BERT encoder as ordinary Burn code — there is no ONNX runtime to ship.
+BERT encoder as ordinary Burn code — there is no ONNX runtime to ship — and
+stores the vectors in [`arroy`](https://docs.rs/arroy) over LMDB.
+
+It depends on `man-index` rather than the reverse, implementing that crate's
+`SemanticIndex` trait. So the lexical half never compiles a model: its tests
+run in 15 seconds with no GPU and no weights on disk, and `ManIndex` is
+lexical-only until a store is attached.
+
+```rust
+let store = VectorStore::open(&dir.join("vectors"), BgeSmall::new(&tokenizer)?)?;
+let mut index = ManIndex::open(dir.join("index"))?.with_semantic(Box::new(store));
+index.reindex(&[], false, &mut |done, total| eprintln!("{done}/{total}"))?;
+```
+
+This host's corpus comes to 321,757 passages: one per flag entry, plus
+~900-byte overlapping windows over the prose of sections that have no flags.
 
 The weights are not in the repository; see
 [crates/man-embed/models/README.md](crates/man-embed/models/README.md). Without
 them the workspace still builds and tests, with the encoder absent.
 
 ```bash
+# What the embedding job comes to, without embedding any of it.
+cargo run --release -p man-embed --example index -- --count
+
+# Build the hybrid index over this host and query it.
+cargo run --release -p man-embed --example index --features metal -- /tmp/man-rag
+
 # Rank passages against queries the lexical index gets wrong.
 cargo run --release -p man-embed --example probe --features man-embed/metal
 

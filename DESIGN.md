@@ -13,8 +13,8 @@ Target: MCP `2026-07-28` (compatible with `2025-11-25`), built on `rmcp`
 | Crate | State |
 | --- | --- |
 | `man-parser` | **Implemented.** 27,142 pages discovered on this host, 24,077 after resolving duplicates, 0 failures. |
-| `man-index` | **Implemented**, lexical half. BM25 + SQLite + RRF; vectors pending `man-embed`. |
-| `man-embed` | **Encoder working.** bge-small-en-v1.5 imported from ONNX by `burn-onnx`; vector store still to come. |
+| `man-index` | **Implemented.** BM25 + SQLite + rank fusion over both retrievers. |
+| `man-embed` | **Implemented.** bge-small-en-v1.5 via `burn-onnx`, 321,757 passages in `arroy`. |
 | `man-mcp-server` | Not started. `rmcp` stdio server, tools, resources, completions. |
 
 ## 1. Protocol and transport
@@ -242,7 +242,7 @@ One local directory, three stores:
    `flags`, `section`, `section_group` and `heading` matching.
 2. **`meta.db`** — SQLite: the prose, flag entries, the `SEE ALSO` graph, file
    fingerprints for incremental reindexing.
-3. **`vectors/`** — reserved for `arroy`; arrives with `man-embed` (§9).
+3. **`vectors/`** — `arroy` trees over LMDB, written by `man-embed` (§9).
 
 ### 5.1 SQLite owns the prose
 
@@ -406,30 +406,74 @@ that says "speed". No amount of BM25 tuning closes that.
 
 ### 9.1 What gets embedded
 
-Measured on this host (24,077 pages, 170,192 chunks, 144 MiB of prose):
+A chunk is the wrong unit. `tar(1)`'s `OPTIONS` is 25 KB and names 127 flags;
+one vector for all of it answers no question well. So the granularity is finer
+than a chunk, and every passage records the chunk it resolves to, because that
+is the id space fusion compares.
 
-| Passage type | Count | Average |
-| --- | --- | --- |
-| One per flag entry (`term` + its prose) | 96,467 | 157 chars |
-| ~900-char windows over chunk bodies, 150 overlap | ~200,000 | — |
+Measured over the 24,077 resolved pages of this host:
 
-Flag entries are embedded individually because they are the unit an agent
-actually wants: a question about rate limiting should land on `--limit-rate`,
-not on the 40 KiB `OPTIONS` chunk that contains it.
+| Passage type | Count |
+| --- | --- |
+| One per flag entry (`term` + its prose, windowed if long) | 96,467 |
+| ~900-byte windows over the bodies of chunks with no flags | 225,290 |
+| **Total** | **321,757** |
 
-Windows are needed because the body length distribution is extreme: the median
-chunk is 147 chars, p90 is 1,687, p99 is 11,059. Most chunks are one window;
-the long tail is what windowing exists for. Boilerplate headings (`AUTHORS`,
-`COPYRIGHT`, `HISTORY`, `SEE ALSO`, `SYNOPSIS`, `STANDARDS`, `COLOPHON`,
-`BUGS`) are skipped, which leaves 113,548 of 170,192 chunks — embedding a
-copyright notice costs the same as embedding an answer.
+Mean passage 473 bytes, longest 1,134, 471 MiB of `f32` vectors.
 
-Every passage is prefixed `name(section) — HEADING: ` so the vector carries
-the context the window itself lost, and every passage maps back to its parent
-`chunk_id`. A hit on a flag-entry passage and a hit on a body window both
-surface as the parent chunk, deduplicated by best rank.
+Flag entries are embedded individually because they are the unit a question is
+*about*: "how do I limit the rate" asks about one flag, not about the section
+that happens to contain it. A section that has flag entries does **not** also
+get its body windowed — the preamble is mostly scaffolding, and windowing it
+as well would embed every entry twice at twice the cost.
 
-Call it ~300,000 passages.
+Windows exist for the opposite case: `DESCRIPTION` sections, where prose
+answers live, and where the body length distribution is extreme (median 147
+bytes, p99 11,059). Consecutive windows overlap by 150 bytes, because the one
+place a boundary is most likely to fall is between a statement and the
+explanation of it.
+
+Every passage is prefixed `name(section) — HEADING: `. A window torn out of a
+section has lost the only thing that says what it is about, and putting it
+back is most of the context the model gets.
+
+Boilerplate headings — `AUTHORS`, `COPYRIGHT`, `HISTORY`, `SEE ALSO`,
+`STANDARDS`, `COLOPHON`, `REPORTING BUGS`, `SUPPORT` — are skipped. Embedding
+a copyright notice costs exactly as much as embedding an answer.
+
+#### 9.1.1 Nothing is truncated silently
+
+The passage builder caps what it emits (`MAX_PASSAGE`, 1,400 bytes) and the
+encoder's token budget is sized against that cap rather than chosen for
+speed. The alternative is the encoder quietly dropping everything past its
+limit, which discards the end of an answer and reports nothing.
+
+Two corpus properties forced this, and neither was visible in a synthetic
+test:
+
+- **`.TP` terms are not always flags.** `ktrace(1)` and `launchctl(1)` write
+  whole command synopses into one, the longest 3 KB. A term is now clamped to
+  200 bytes: the subcommand name and its first flags are what make it
+  findable, and the rest would crowd out the description that follows.
+- **A flag's description is not always a sentence.** `curl(1)` and
+  `rclone(1)` write essays under a single `.TP`. Those are windowed like
+  prose, with the term repeated on every window so each stays findable by the
+  flag it documents.
+
+**Three UTF-8 boundary bugs lived in the windowing code** and every one of
+them survived a test that used multi-byte characters. The corpus found them
+within a minute of each other, which is the argument for running against
+24,000 real pages rather than four reduced fixtures:
+
+1. The lookback window's floor was not checked for a boundary. A `•` at byte
+   666 of a page.
+2. `rfind(char::is_whitespace)` then `+ 1` — but U+00A0 is whitespace and two
+   bytes wide, so "just past the space" was inside it.
+3. The forward-progress guard advanced by one *byte* when it should advance
+   by one character, and that index is a slice bound.
+
+Each is now pinned by a test that slides the offending character across the
+window boundary rather than placing it somewhere and hoping.
 
 ### 9.2 Model
 
@@ -557,16 +601,143 @@ already over-fetches 4× and merges by rank, so some of the recall loss would
 be absorbed and the rest would be invisible. Quantization is a lever to pull
 with numbers in hand.
 
+**Measured: 1.2 GB, against the 440 MiB the arithmetic above predicted.**
+321,757 vectors of raw `f32` are 471 MiB; arroy's trees more than doubled
+that, which the estimate did not account for at all. Alongside `index/` at
+343 MB, a full host costs about 1.5 GB. That is the number the quantization
+question is now worth asking against, and it is a stronger argument for
+`BinaryQuantizedCosine` than the one above: the trees shrink with the vectors.
+
 Vectors are normalized at embedding time, so the store can use an inner
 product and every score lands in a comparable range. A test asserts it.
 
-### 9.5 Nothing in `man-index` changes
+### 9.5 How the two halves are wired
 
-This is the part that is already done. `semantic::SemanticIndex` is a trait
-returning chunk ids, `NoSemantics` is the current implementation, `rrf::fuse`
-takes a list of lists, and fusing one list is the identity. The hybrid path is
-fully exercised today. `man-embed` supplies a second implementation of an
-existing trait.
+`man-embed` depends on `man-index`, not the other way around. The vector
+store implements `man_index::semantic::SemanticIndex`, so the lexical crate
+never mentions an embedding model and never compiles one: `man-index`'s 27
+tests still run in 15 seconds with no GPU and no weights on disk.
+
+**The write path is part of the trait**, not a second interface.
+`ManIndex::reindex` already owns the hard parts — deciding what changed,
+batching, reporting progress — and a second traversal of 24,000 pages to feed
+a vector store would be a second place for the two indexes to disagree about
+what they contain. So `reindex` calls `forget_chunks` with exactly the chunk
+ids the lexical index deletes, `index_pages` after each batch's metadata is
+committed, and `commit` once at the end. Every one of them defaults to doing
+nothing, so a lexical-only index pays nothing for the possibility of a vector
+one.
+
+`commit` is separate from `index_pages` because that is where an approximate
+index's cost actually is: arroy builds its trees over every vector at once,
+and doing it per batch would rebuild them hundreds of times.
+
+#### 9.5.1 The store
+
+`vectors/` is one LMDB environment with four databases: arroy's own, a
+passage id to the chunk it resolves to, a chunk id to its passage ids (needed
+only to delete them when a page changes), and a couple of scalars. Passage
+ids are `u32` because arroy's are.
+
+Search over-fetches 4× and collapses passages to their parent chunk, keeping
+each chunk's best rank. Without that, a page documenting twenty flags fills
+the result list with itself.
+
+Trees are built from a fixed seed. An approximate index that is also
+irreproducible is untestable.
+
+**A store written by one model will not open with another.** Vectors from two
+models share a coordinate space only by coincidence, so searching one
+model's index with another's query vector returns plausible nonsense — the
+single worst failure mode available here, because nothing downstream can
+detect it. The model id is recorded on first write and checked on every open.
+
+#### 9.5.2 A flag query is not a sentence
+
+`search` sends the query to the embedder only when it contains prose.
+`split_query` already separates flag tokens from words, so a query that is
+nothing but flags gets an empty semantic list.
+
+This was not foresight. Wiring the halves together *regressed* the query the
+lexical side had been carefully fixed to answer: `--strip-components` came
+back with `glTexImage2D(3G) DESCRIPTION` at rank 1 and `bsdtar(1) OPTIONS`
+demoted to 2, where lexical-only had returned bsdtar first out of two hits.
+The embedder was handed `--strip-components`, represented it as the words
+"strip components", and found texture *components* — three `glTexImage*(3G)`
+pages in the top six.
+
+The failure is not that the semantic list was weak. It was **confident and
+unrelated**, and RRF cannot tell those apart: each list's rank 1 contributes
+exactly `1/(60+1)`, so the two tied and the tie fell to whichever chunk id
+sorted first. OpenGL won a question about tar on a string comparison.
+
+bge's own query prefix gives the rule away — "Represent this sentence for
+searching relevant passages" — and `--strip-components` is not a sentence.
+There is nothing for the model to be right about, so it is not asked. The
+query also got 20× faster, since it now skips an embedding and an ANN search.
+
+The gate is tested with a semantic retriever that is wrong on purpose
+(`a_flag_query_is_never_handed_to_the_embedder`). The fixture corpus has no
+OpenGL in it to be wrong about, so a fixture test would have passed before
+the fix as easily as after — and did: `defining_a_flag_outranks_mentioning_it`
+was green throughout the regression. A retriever that returns junk for every
+query gates the behaviour at six pages and at a million.
+
+#### 9.5.3 The first full build
+
+24,077 pages, 170,192 chunks, 321,757 passages, in **6,573s — 110 minutes**:
+
+| Stage | Time |
+| --- | --- |
+| Page 1 to page 24,077 | 6,535s |
+| **arroy tree build over all 321,757 vectors** | **38s** |
+
+The 38s is the number worth keeping. Tree construction was the cost I expected
+to make incremental reindexing painful, because `commit` rebuilds trees over
+every vector rather than the changed ones (§9.5.1). At 38s it does not matter:
+re-embedding one changed page costs milliseconds and the rebuild costs less
+than a minute, so there is no case for incremental tree maintenance.
+
+Two caveats, both mine:
+
+- **The backend flag for this run was not recorded**, and the binary has since
+  been rebuilt, so §9.4's projections cannot be checked against it. 321,757
+  passages in 110 minutes is 49/s end-to-end, which is not comparable to
+  §9.4's figures in any case — those time embedding alone, while this includes
+  parsing, chunking, SQLite, tantivy and LMDB.
+- **Embedding was never separately instrumented**, so what share of the 110
+  minutes was the model is unknown. Parsing alone was ~23s for this corpus, so
+  the answer is "most of it", but that is inference, not measurement. Worth a
+  timer before anyone optimizes against it.
+
+A note on wall clocks: this build ran with the lid shut. Rust's `Instant` on
+macOS wraps `mach_absolute_time`, which does not tick while the machine is
+asleep, so 6,573s is *awake* time and the clock on the wall said longer. I
+spent a while thinking the build had stalled before realizing I was comparing
+two different clocks.
+
+#### 9.5.4 What the full corpus says about ranking
+
+Where both retrievers agree, fusion works and the scores show it — agreement
+lands a chunk near `0.03`, roughly `1/61 + 1/63`:
+
+| Query | Rank 1 |
+| --- | --- |
+| watch a file for changes | `typst-watch(1)`, then `watch(1) EXAMPLES` |
+| throttle bandwidth during transfer | `sftp(1)`, `curl(1) OPTIONS` at 4 |
+| what does exit status 2 mean | `_exit(2) SYNOPSIS` |
+
+Where neither agrees, every score is `1/61` or `1/62` and the result is two
+disjoint lists interleaved by chunk id. `set file permissions recursively`
+returns six hits with **no overlap between the halves**: `gchmod(1) OPTIONS`
+is the right answer and sits at 3, below `zip_file_set_comment(3) HISTORY`.
+`extract archive strip leading directories` does not surface bsdtar at all.
+
+So the honest summary is that the semantic half helps where it agrees and
+adds noise where it does not, and RRF's rank-only arithmetic is what flattens
+the difference. Fixing that means weighting the lists, or letting score
+margin inform confidence — neither of which should be tuned against the seven
+queries in `examples/index.rs`. It needs a labelled set first. See §9.6.
 
 ### 9.6 Open questions
 
@@ -582,6 +753,12 @@ existing trait.
 3. **Lazy or blocking first build.** Lexical search is useful alone, which
    argues for serving lexical-only while vectors build in the background, with
    `index/stats` reporting which half is ready.
-4. **Parsing is single-threaded today** (~23s for the corpus). Embedding will
-   dominate it. Both want the same work-queue treatment rather than two
-   ad-hoc threading schemes.
+4. **Parsing is single-threaded today** (~23s for the corpus), and so is
+   embedding. Together they are the whole 110 minutes.
+5. **A labelled retrieval set, before any ranking is tuned.** §9.5.4 shows
+   fusion helping on some queries and hurting on others, and there is no way
+   to tell a fix from a coincidence against seven hand-picked queries. Fifty
+   or so `(intent, page, section)` triples drawn from real questions, scored
+   as recall@6 and MRR, would make weighting, `k`, and quantization decidable
+   instead of arguable. This is the next piece of work, and it blocks the
+   others: tuning weights first would be fitting to the examples.

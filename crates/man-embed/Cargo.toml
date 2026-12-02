@@ -8,8 +8,13 @@ rust-version.workspace = true
 
 # Dependencies land with the implementation; see DESIGN.md.
 [dependencies]
+arroy = "0.9"
 burn = { version = "0.22", default-features = false }
 burn-store = "0.22"
+heed = { version = "0.23", default-features = false }
+man-index = { version = "0.1.0", path = "../man-index" }
+man-parser = { version = "0.1.0", path = "../man-parser" }
+rand = "0.10"
 thiserror = "2"
 tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 
@@ -39,6 +44,7 @@ cuda = ["burn/cuda"]
 
 [dev-dependencies]
 anyhow = "1"
+tempfile = "3.27.0"
 
 [build-dependencies]
 burn-onnx = "0.22"

@@ -1,0 +1,182 @@
+//! Build the hybrid index over this host's manual pages.
+//!
+//! ```text
+//! # How many passages the corpus comes to, without embedding any of them.
+//! cargo run --release -p man-embed --example index -- --count
+//!
+//! # The real thing.
+//! cargo run --release -p man-embed --example index --features metal -- /tmp/man-rag
+//! ```
+
+use std::time::Instant;
+
+fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--count") {
+        return count();
+    }
+    if args.first().is_some_and(|a| a == "--query") {
+        return query(args.get(1).map_or("target/man-rag", String::as_str), &args[2..]);
+    }
+    build(args.first().map_or("target/man-rag", String::as_str))
+}
+
+/// Passage statistics, parse-only: the cost of the embedding job before
+/// paying it.
+fn count() -> anyhow::Result<()> {
+    let roots = man_parser::man_roots(&[]);
+    let files = man_parser::resolve(man_parser::discover(&roots));
+    let parser = man_parser::ManParser::new().with_include_roots(roots);
+
+    let started = Instant::now();
+    let mut passages = 0usize;
+    let mut bytes = 0usize;
+    let mut longest = 0usize;
+    let mut pages = 0usize;
+    let mut from_flags = 0usize;
+    for file in &files {
+        let Ok(page) = parser.parse(file) else {
+            continue;
+        };
+        pages += 1;
+        let flag_passages: usize = page
+            .chunks
+            .iter()
+            .map(|chunk| chunk.flag_entries.len())
+            .sum();
+        from_flags += flag_passages;
+        for passage in man_embed::passages(&page) {
+            passages += 1;
+            bytes += passage.text.len();
+            longest = longest.max(passage.text.len());
+        }
+    }
+    println!("{pages} pages in {:?}", started.elapsed());
+    println!("passages      {passages}");
+    println!("  from flags  {from_flags}");
+    println!("  windows     {}", passages - from_flags);
+    println!("mean length   {} chars", bytes / passages.max(1));
+    println!("longest       {longest} chars");
+    println!(
+        "vectors       {:.0} MiB at 384 f32",
+        (passages * 384 * 4) as f64 / 1048576.0
+    );
+    Ok(())
+}
+
+#[cfg(not(have_onnx_model))]
+fn query(_dir: &str, _extra: &[String]) -> anyhow::Result<()> {
+    eprintln!("no model: see crates/man-embed/models/README.md");
+    Ok(())
+}
+
+/// Run the sample queries against an index that is already built.
+///
+/// Separate from [`build`] because the ranking questions worth asking of a
+/// 24,000-page corpus are asked repeatedly, and rebuilding it to ask one takes
+/// an hour and three quarters.
+#[cfg(have_onnx_model)]
+fn query(dir: &str, extra: &[String]) -> anyhow::Result<()> {
+    use man_embed::{BgeSmall, VectorStore};
+    use man_index::ManIndex;
+
+    let dir = std::path::Path::new(dir);
+    let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("models/bge-small-en-v1.5/tokenizer.json");
+    let embedder = BgeSmall::new(&tokenizer)?;
+    let store = VectorStore::open(&dir.join("vectors"), embedder)?;
+    let index = ManIndex::open(dir.join("index"))?.with_semantic(Box::new(store));
+
+    let stats = index.stats()?;
+    println!(
+        "pages {} chunks {} flag entries {} model {:?}",
+        stats.pages, stats.chunks, stats.flag_entries, stats.embedding_model
+    );
+
+    let owned: Vec<&str> = extra.iter().map(String::as_str).collect();
+    let queries: &[&str] = if owned.is_empty() { SAMPLES } else { &owned };
+    run_queries(&index, queries)
+}
+
+#[cfg(not(have_onnx_model))]
+fn build(_dir: &str) -> anyhow::Result<()> {
+    eprintln!("no model: see crates/man-embed/models/README.md");
+    Ok(())
+}
+
+#[cfg(have_onnx_model)]
+fn build(dir: &str) -> anyhow::Result<()> {
+    use man_embed::{BgeSmall, Embedder, VectorStore};
+    use man_index::ManIndex;
+
+    let dir = std::path::Path::new(dir);
+    let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("models/bge-small-en-v1.5/tokenizer.json");
+    let embedder = BgeSmall::new(&tokenizer)?;
+    eprintln!("model {}", embedder.model_id());
+
+    let store = VectorStore::open(&dir.join("vectors"), embedder)?;
+    let mut index = ManIndex::open(dir.join("index"))?.with_semantic(Box::new(store));
+
+    let started = Instant::now();
+    let report = index.reindex(&[], false, &mut |done, total| {
+        if done % 2000 == 0 || done == total {
+            eprintln!("  {done}/{total}  {:.0}s", started.elapsed().as_secs_f64());
+        }
+    })?;
+    println!("\n=== reindex in {:?}", started.elapsed());
+    println!(
+        "indexed {} updated {} skipped {} shadowed {} removed {} failed {}",
+        report.indexed,
+        report.updated,
+        report.skipped,
+        report.shadowed,
+        report.removed,
+        report.failed
+    );
+    let stats = index.stats()?;
+    println!(
+        "pages {} chunks {} flag entries {} model {:?}",
+        stats.pages, stats.chunks, stats.flag_entries, stats.embedding_model
+    );
+
+    run_queries(&index, SAMPLES)
+}
+
+/// Queries worth asking of a real corpus, and why each one is here.
+#[cfg(have_onnx_model)]
+const SAMPLES: &[&str] = &[
+    // Intent with none of the page's own words in it: curl spells this
+    // `--limit-rate`, rsync `--bwlimit`, and neither says "throttle".
+    "throttle bandwidth during transfer",
+    "set file permissions recursively",
+    "extract archive strip leading directories",
+    // A token, not a sentence. The lexical half must own this one outright.
+    "--strip-components",
+    "what does exit status 2 mean",
+    "watch a file for changes",
+    "generate an ssh key",
+];
+
+#[cfg(have_onnx_model)]
+fn run_queries(index: &man_index::ManIndex, queries: &[&str]) -> anyhow::Result<()> {
+    use man_index::query::SearchRequest;
+
+    for query in queries {
+        let started = Instant::now();
+        let hits = index.search(&SearchRequest::new(*query))?;
+        println!(
+            "\n=== {query:?}  ({:?}, {} hits)",
+            started.elapsed(),
+            hits.len()
+        );
+        for hit in hits {
+            println!(
+                "  {:.4}  {}({})  {}",
+                hit.score, hit.page_name, hit.section, hit.heading
+            );
+            println!("          {}", hit.snippet.replace('\n', " "));
+        }
+    }
+    Ok(())
+}

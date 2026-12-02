@@ -5,9 +5,13 @@
 //! crate still compiles and [`BgeSmall`] is absent, so a checkout that has
 //! never downloaded weights still builds and tests the rest of the workspace.
 
+mod passage;
 mod pool;
+mod store;
 
+pub use passage::{Passage, passages};
 pub use pool::{cls_pool, mean_pool, normalize};
+pub use store::VectorStore;
 
 /// Turns text into vectors.
 ///
@@ -16,7 +20,7 @@ pub use pool::{cls_pool, mean_pool, normalize};
 /// query here is a statement of intent ("throttle bandwidth during transfer")
 /// and a passage is documentation. Encoding them as the same kind of text
 /// throws away the one hint the model is trained to use.
-pub trait Embedder {
+pub trait Embedder: Send + Sync {
     /// Embed documentation. Order of the output matches the input.
     fn embed_passages(&self, texts: &[String]) -> Result<Vec<Vec<f32>>>;
 
@@ -40,6 +44,19 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
+    #[error("vector store: {0}")]
+    Arroy(#[from] arroy::Error),
+    #[error("vector database: {0}")]
+    Lmdb(#[from] heed::Error),
+    /// Vectors from two models share a coordinate space only by coincidence.
+    /// Searching one model's index with another's query vector returns
+    /// plausible nonsense, so it is refused rather than reported as empty.
+    #[error(
+        "this index was built with {stored}, but was opened with {opened_with}; delete it to rebuild"
+    )]
+    ModelMismatch { stored: String, opened_with: String },
+    #[error("the vector store is full: more than u32::MAX passages")]
+    Full,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

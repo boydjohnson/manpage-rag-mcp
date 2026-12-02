@@ -51,6 +51,12 @@ pub enum Error {
     Parse(#[from] man_parser::Error),
     #[error("the query has no searchable terms")]
     EmptyQuery,
+    /// Whatever the semantic retriever failed at. Boxed because this crate
+    /// deliberately knows nothing about embeddings: a vector store lives
+    /// behind [`semantic::SemanticIndex`] and brings its own error type, and
+    /// naming it here would drag the whole model stack into the lexical path.
+    #[error("semantic index: {0}")]
+    Semantic(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
 /// How many extra candidates each retriever contributes to fusion.
@@ -165,6 +171,9 @@ impl ManIndex {
         for chunk_id in &stale_chunks {
             self.lexical.delete_chunk(&writer, chunk_id);
         }
+        // The same list, so the two indexes cannot come to disagree about
+        // which chunks exist.
+        self.semantic.forget_chunks(&stale_chunks)?;
 
         let total = todo.len();
         let indexed_at = now_secs();
@@ -182,6 +191,7 @@ impl ManIndex {
         }
 
         for batch in todo.chunks(BATCH) {
+            let mut parsed = Vec::with_capacity(batch.len());
             let transaction = self.meta.transaction()?;
             for (file, path) in batch {
                 MetaStore::remove_path(&transaction, path)?;
@@ -189,6 +199,7 @@ impl ManIndex {
                     Ok(page) => {
                         MetaStore::insert_page(&transaction, file, &page, indexed_at)?;
                         self.lexical.add_page(&writer, &page)?;
+                        parsed.push(page);
                     }
                     Err(error) => {
                         report.failed += 1;
@@ -201,11 +212,17 @@ impl ManIndex {
                 }
             }
             transaction.commit()?;
+            // After the metadata is committed, so a store that buffers is
+            // never holding vectors for pages this index does not have.
+            self.semantic.index_pages(&parsed)?;
         }
         progress(total, total);
 
         writer.commit()?;
         self.lexical.refresh()?;
+        // Builds the approximate-search trees, which for a first index is by
+        // far the longest step in this function.
+        self.semantic.commit()?;
         self.meta.set_meta("updated_at", &indexed_at.to_string())?;
         if let Some(model) = self.semantic.model_id() {
             self.meta.set_meta("embedding_model", &model)?;
@@ -223,7 +240,27 @@ impl ManIndex {
             .iter()
             .map(|hit| hit.chunk_id.clone())
             .collect();
-        let semantic_ids = self.semantic.search(&request.query, limit * OVER_FETCH)?;
+        // Snippets are centred on the query's own words; flag tokens count
+        // too, since a flag query should land on the flag.
+        let (text, flags) = lexical::split_query(&request.query);
+
+        // A query that is nothing but flag tokens gets no semantic list.
+        //
+        // `--strip-components` is a token to match, not a sentence to
+        // understand. Embedding it anyway produces a vector for the words
+        // "strip components", whose nearest neighbours on this host are
+        // glTexImage2D(3G) and friends — texture *components*. That list is
+        // not weak, it is unrelated, and RRF cannot tell the difference: its
+        // rank 1 scores 1/(60+1), exactly what the lexical rank 1 scores, so
+        // the tie fell to whichever chunk id sorted first and OpenGL won a
+        // query about tar. The retriever's own prompt gives the rule away —
+        // bge prefixes queries with "Represent this sentence for searching
+        // relevant passages", and here there is no sentence.
+        let semantic_ids = if text.is_empty() && !flags.is_empty() {
+            Vec::new()
+        } else {
+            self.semantic.search(&request.query, limit * OVER_FETCH)?
+        };
 
         let fused = rrf::fuse(
             &[
@@ -242,9 +279,6 @@ impl ManIndex {
             .collect();
         let rows = self.meta.chunks_by_id(&candidates)?;
 
-        // Snippets are centred on the query's own words; flag tokens count
-        // too, since a flag query should land on the flag.
-        let (text, flags) = lexical::split_query(&request.query);
         let mut terms: Vec<String> = text.split_whitespace().map(str::to_string).collect();
         terms.extend(flags);
 

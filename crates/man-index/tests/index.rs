@@ -153,6 +153,110 @@ impl Fixture {
             .map(|hit| format!("{}({})/{}", hit.page_name, hit.section, hit.heading))
             .collect()
     }
+
+    fn chunk_ids(&self, request: SearchRequest) -> Vec<String> {
+        self.index
+            .search(&request)
+            .expect("search succeeds")
+            .into_iter()
+            .map(|hit| hit.chunk_id)
+            .collect()
+    }
+
+    fn index_dir(&self) -> PathBuf {
+        self._temp.path().join("index")
+    }
+}
+
+/// A semantic retriever that is confidently wrong about everything.
+///
+/// A real embedder's failures are not weak, they are *confident*: asked to
+/// represent `--strip-components` as a sentence, bge-small returns a vector
+/// whose nearest neighbours on this host are glTexImage2D(3G) and its
+/// siblings, because texture images have *components*. RRF cannot tell a
+/// confident irrelevance from a confident answer — both lists' rank 1 score
+/// `1/(60+1)` — so the tie fell to whichever chunk id sorted first.
+///
+/// Testing that with real vectors needs the whole corpus, since the fixture
+/// has no OpenGL in it to be wrong about. Testing it with a retriever that is
+/// wrong on purpose needs six pages, and gates the behaviour at any scale.
+struct Hostile {
+    junk: Vec<String>,
+    asked: std::sync::Mutex<Vec<String>>,
+}
+
+impl Hostile {
+    fn new(junk: Vec<String>) -> Self {
+        assert!(!junk.is_empty(), "a hostile retriever needs junk to serve");
+        Self {
+            junk,
+            asked: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn queries(&self) -> Vec<String> {
+        self.asked.lock().expect("not poisoned").clone()
+    }
+}
+
+/// The index owns its retriever, so the test keeps a handle through this.
+struct Shared(std::sync::Arc<Hostile>);
+
+impl man_index::semantic::SemanticIndex for Shared {
+    fn search(&self, query: &str, limit: usize) -> man_index::Result<Vec<String>> {
+        self.0
+            .asked
+            .lock()
+            .expect("not poisoned")
+            .push(query.to_string());
+        Ok(self.0.junk.iter().take(limit).cloned().collect())
+    }
+
+    fn model_id(&self) -> Option<String> {
+        Some("hostile".to_string())
+    }
+
+    fn is_ready(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_flag_query_is_never_handed_to_the_embedder() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    // Chunks of a page that answers nothing anyone would ask tar about.
+    let junk = fixture.chunk_ids(SearchRequest::new("DBI").with_limit(4));
+    assert!(!junk.is_empty(), "the fixture should have DBI chunks");
+
+    let hostile = std::sync::Arc::new(Hostile::new(junk));
+    let index = ManIndex::open(fixture.index_dir())?
+        .with_semantic(Box::new(Shared(std::sync::Arc::clone(&hostile))));
+
+    let hits: Vec<String> = index
+        .search(&SearchRequest::new("--strip-components"))?
+        .into_iter()
+        .map(|hit| format!("{}({})/{}", hit.page_name, hit.section, hit.heading))
+        .collect();
+    assert_eq!(hits[0], "tar(1)/OPTIONS", "{hits:?}");
+    assert!(
+        !hits.iter().any(|hit| hit.starts_with("DBI")),
+        "junk reached a flag query's results: {hits:?}"
+    );
+    assert!(
+        hostile.queries().is_empty(),
+        "a query with no prose in it should never be embedded: {:?}",
+        hostile.queries()
+    );
+
+    // The gate is about flag tokens, not about switching semantics off: a
+    // query with prose in it still consults the retriever.
+    index.search(&SearchRequest::new("extract an archive"))?;
+    assert_eq!(hostile.queries(), vec!["extract an archive".to_string()]);
+
+    // And a query that mixes the two is prose enough to be worth embedding.
+    index.search(&SearchRequest::new("what does --strip-components do"))?;
+    assert_eq!(hostile.queries().len(), 2, "{:?}", hostile.queries());
+    Ok(())
 }
 
 #[test]
