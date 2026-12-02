@@ -1,0 +1,20 @@
+[package]
+name = "man-parser"
+description = "Parse roff/mdoc man pages into structured, chunked records"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+blake3.workspace = true
+regex.workspace = true
+walkdir.workspace = true
+libmandoc-rs.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
