@@ -358,6 +358,51 @@ constant-score clause on exact name matches, by analogy with the flag
 clauses. Obvious is what the labelled set is for, so it is measured next
 rather than asserted here.
 
+### 3.7.3 The semantic half, and the set's noise floor
+
+The alias corpus rebuilt with embeddings — 24,077 pages, 170,192 chunks,
+96,467 flag entries, 7,447s on `metal`, `index/` 343 MB and `vectors/` 1.2 GB,
+the same footprint as §9.5.3's build. (That build took 6,573s for the same
+page and chunk count; this one shared the machine with other work for part of
+the run, so the difference is contention, not the alias table.)
+
+| | scored | found | recall@6 | MRR@6 |
+| --- | --- | --- | --- | --- |
+| lexical | 74 | 34 | 45.9% | 0.314 |
+| **hybrid** | **74** | **44** | **59.5%** | **0.422** |
+| delta | | +10 | +13.5pp | +0.108 |
+
+Fusion earns its keep again: 13 cases found only with the semantic half, 3
+lost to it, 15 re-ranked. Query cost is 4 ms lexical against 47 ms hybrid.
+
+Against §10.1's pre-alias hybrid — 65.2% and 0.453 — this reads as a
+regression, and the denominator is only part of it. Of the five cases the
+buggy corpus could not answer, hybrid now finds two (`forward a local port
+over ssh`, `compare two strings ignoring case`). So on the 69 cases both
+corpora can answer it finds 42 where it found 45: four lost against one
+gained.
+
+The four are not a ranking change. `create a pipe between two processes`,
+`follow the redirect instead of getting the 301`, `make a file readable by
+everyone` and `pick up a download where it left off` each had the right page
+sitting at a fused score of 1/(60+1), tied with two to four other
+candidates, and the tie moved. Two mechanisms moved it, both bookkeeping:
+
+- 4,896 of 170,192 chunk ids changed (2.9%) — the groups whose canonical
+  name is not the first filename walked — and ties in fusion fall to
+  whichever chunk id sorts first.
+- `page_name` gained 6,813 alias tokens, which changes that field's average
+  length and so every page's BM25 name score, `chmod(1)`'s included.
+
+The real finding is the tie itself. In a 170,192-chunk corpus the two lists
+barely overlap, so nearly every hit carries 1/(60+rank) from exactly one of
+them: `create a pipe between two processes` returns six hits holding four
+distinct scores, and `make a file readable by everyone` four hits at 0.0164
+or 0.0161. The top six is settled by tie-breaks more than by either
+retriever. That makes ±4 cases the set's noise floor on this corpus, and it
+says the next move is not fusion weights or `k` but making fused scores
+discriminative at all.
+
 ## 4. Data model
 
 ```rust
@@ -984,7 +1029,13 @@ is a more likely answer than `gh-search-repos(1)`.
 
 ### 10.3 Next, in order
 
-1. **Section authority.** Now the most valuable thing on this list, and
+1. **Break the ties.** §3.7.3 measured the top six being settled by chunk
+   id as often as by either retriever: in a 170,192-chunk corpus the two
+   lists barely overlap, so most hits carry 1/(60+rank) from exactly one of
+   them and arrive tied. Until that is fixed no other item on this list can
+   be measured to better than ±4 cases, which is why it is first — it is a
+   precondition for the rest, not a ranking improvement in itself.
+2. **Section authority.** The most valuable ranking change on this list, and
    §3.7.2 is the sharpest statement of it: a bare `tar` does not return
    `tar(1)` at all, losing to Tcl's `tar(n)` and perl's `Archive::Tar(3pm)`
    on field-length normalization. Two thirds of the corpus is section 3 and
@@ -994,11 +1045,11 @@ is a more likely answer than `gh-search-repos(1)`.
    already populated and never queried. Both are measurable against this set,
    which is the point — the analogous flag fix (§5.2) was right but was
    argued, not measured.
-2. **Fusion weights and `k`.** Decidable now. Not against
-   `examples/index.rs`.
-3. **Quantization** (§9.4.1), a recall question that now has a recall number
+3. **Fusion weights and `k`.** Decidable once 1 lands; weights over a
+   mostly-tied list tune noise. Not against `examples/index.rs`.
+4. **Quantization** (§9.4.1), a recall question that now has a recall number
    to be judged against.
-4. **The `.so` alias mechanism**, the other way the manual aliases a page:
+5. **The `.so` alias mechanism**, the other way the manual aliases a page:
    `ncdestroy.1` containing `.so man1/ncctl.1` rather than being a symlink.
    79 pages on this host are `.so` aliases whose target could not be
    resolved, and they sit in the index as real pages with no chunks. They
@@ -1010,7 +1061,10 @@ is a more likely answer than `gh-search-repos(1)`.
 These labels are hand-written: one person's judgment of what answers a
 question, not a sample of anything. Nobody has collected the questions agents
 really ask of a manual. 74 cases over a 30,000-page corpus also means a single
-case is 1.4 points of recall, so small differences are noise.
+case is 1.4 points of recall, so small differences are noise. §3.7.3 put a
+measured figure on that: rebuilding the same corpus with 2.9% of its chunk
+ids changed moved four cases, none of them by a ranking change, so ±4 cases
+is the floor until fusion stops returning ties.
 
 So the set can catch a regression and settle an argument between two
 rankings. It cannot say the system is good, and a number from it should never
