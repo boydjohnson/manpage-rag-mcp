@@ -39,7 +39,127 @@
 //! ```
 
 fn main() -> anyhow::Result<()> {
+    if std::env::args().any(|arg| arg == "--recall") {
+        return recall();
+    }
     run()
+}
+
+#[cfg(not(have_onnx_model))]
+fn recall() -> anyhow::Result<()> {
+    eprintln!("no model: see crates/man-embed/models/README.md");
+    Ok(())
+}
+
+/// How much of the true candidate window arroy actually returns, against
+/// `search_k`.
+///
+/// §3.7.9 measured 87% on ten queries at a window of 96 and left the knob
+/// alone. This asks the same question over all 74 intents at the window
+/// actually shipped, and asks the one that matters next to it: of the
+/// candidates lost, how many were near the *top* of the true window, where
+/// losing one costs an answer, rather than at its bottom, where losing one
+/// costs nothing.
+#[cfg(have_onnx_model)]
+fn recall() -> anyhow::Result<()> {
+    use man_embed::{BgeSmall, VectorStore};
+    use man_index::ManIndex;
+    use std::num::NonZeroUsize;
+    use std::time::Instant;
+
+    let dir = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "target/man-rag".to_string());
+    let dir = std::path::Path::new(&dir);
+    let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("models/bge-small-en-v1.5/tokenizer.json");
+    let store = VectorStore::open(&dir.join("vectors"), BgeSmall::new(&tokenizer)?)?;
+    let index = ManIndex::open(dir.join("index"))?;
+    let window = LIMIT * index.fusion().over_fetch;
+    let cases = man_index::eval::cases();
+    let trees = store.trees()?;
+
+    // arroy asks for `limit * 4` neighbours and defaults `search_k` to
+    // `n_trees * count`, so the default is this multiplier at 1.
+    let asked = window * 4;
+    eprintln!(
+        "{} intents, window {window}, {trees} trees, default search_k {} ({asked} asked x {trees})",
+        cases.len(),
+        asked * trees
+    );
+
+    // The exact window is the denominator and does not depend on search_k,
+    // so it is computed once per query however many settings are scanned.
+    eprintln!("scoring every vector for each intent, once...");
+    let truth: Vec<Vec<String>> = cases
+        .iter()
+        .map(|case| {
+            store
+                .exact_hits(&case.intent, window)
+                .map(|hits| hits.into_iter().map(|hit| hit.chunk_id).collect())
+        })
+        .collect::<Result<_, _>>()?;
+
+    println!(
+        "{:>10} {:>9} {:>9} {:>9} {:>9} {:>10}  worst intent",
+        "search_k", "recall", "worst", "top 6", "top 32", "ms/query"
+    );
+    for multiplier in [1, 2, 4, 8, 16] {
+        let search_k = NonZeroUsize::new(asked * trees * multiplier);
+        let started = Instant::now();
+        let mut returned = 0usize;
+        let mut total = 0usize;
+        let mut worst = 1.0f32;
+        let mut worst_intent = String::new();
+        // Lost candidates, split by where they sat in the true window: the
+        // first six are the answer, the rest are the pool the prior reorders.
+        let mut top_six = 0usize;
+        let mut top_thirty_two = 0usize;
+        for (case, exact) in cases.iter().zip(&truth) {
+            let hits = store.hits_with(&case.intent, window, search_k)?;
+            let got: std::collections::HashSet<&str> =
+                hits.iter().map(|hit| hit.chunk_id.as_str()).collect();
+            let found = exact
+                .iter()
+                .filter(|chunk_id| got.contains(chunk_id.as_str()))
+                .count();
+            returned += found;
+            total += exact.len();
+            if !exact.is_empty() {
+                let rate = found as f32 / exact.len() as f32;
+                if rate < worst {
+                    worst = rate;
+                    worst_intent = case.intent.clone();
+                }
+            }
+            top_six += exact
+                .iter()
+                .take(6)
+                .filter(|chunk_id| !got.contains(chunk_id.as_str()))
+                .count();
+            top_thirty_two += exact
+                .iter()
+                .take(32)
+                .filter(|chunk_id| !got.contains(chunk_id.as_str()))
+                .count();
+        }
+        let per_query = started.elapsed().as_secs_f64() * 1000.0 / cases.len() as f64;
+        println!(
+            "{:>9}x {:>8.1}% {:>8.1}% {:>9} {:>9} {:>10.0}  {worst_intent}",
+            multiplier,
+            100.0 * returned as f32 / total as f32,
+            100.0 * worst,
+            top_six,
+            top_thirty_two,
+            per_query
+        );
+    }
+    println!(
+        "
+`top 6` and `top 32` count candidates lost from the head of the true"
+    );
+    println!("window, summed over all intents: the ones whose loss can cost an answer.");
+    Ok(())
 }
 
 #[cfg(not(have_onnx_model))]

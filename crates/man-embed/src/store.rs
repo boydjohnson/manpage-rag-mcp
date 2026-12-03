@@ -42,6 +42,15 @@ pub struct VectorStore<E> {
     /// Small scalars: the next passage id, the model that wrote the vectors.
     state: Database<'static, Str, Str>,
     embedder: E,
+    /// Multiplies arroy's `search_k`, which decides how much of the corpus a
+    /// query actually scores. See [`Self::with_oversampling`].
+    oversampling: Option<std::num::NonZeroUsize>,
+    /// How many trees to build. `None` leaves it to arroy, which sized this
+    /// corpus at 110. See [`Self::with_tree_count`].
+    tree_count: Option<usize>,
+    /// An absolute node budget, which [`Self::with_oversampling`] cannot
+    /// express because its default moves with the tree count.
+    search_k: Option<std::num::NonZeroUsize>,
     next_id: u32,
     /// Buffered `(chunk_id, text)` awaiting a batch embed.
     pending: Vec<passage::Passage>,
@@ -112,10 +121,63 @@ impl<E: Embedder> VectorStore<E> {
             passages,
             state,
             embedder,
+            oversampling: None,
+            tree_count: None,
+            search_k: None,
             next_id,
             pending: Vec::new(),
             dirty: false,
         })
+    }
+
+    /// Scale how much of the corpus a query scores.
+    ///
+    /// arroy inspects `search_k` nodes and defaults it to `n_trees × count`,
+    /// which on this corpus returns 84.9% of the true candidate window and
+    /// as little as 36% on the worst query — losing 28 of the chunks that
+    /// belong in a window's first six, summed over the labelled set. This
+    /// multiplies that budget. DESIGN.md §3.7.12.
+    #[must_use]
+    pub fn with_oversampling(mut self, oversampling: std::num::NonZeroUsize) -> Self {
+        self.oversampling = Some(oversampling);
+        self
+    }
+
+    /// Fix the node budget outright.
+    ///
+    /// Needed to compare tree counts honestly: arroy's default `search_k` is
+    /// `n_trees × count`, so doubling the trees doubles the work per query
+    /// and any recall gain is confounded with simply looking harder. Pinning
+    /// the budget asks the real question — whether more trees find more with
+    /// the *same* effort.
+    #[must_use]
+    pub fn with_search_k(mut self, search_k: std::num::NonZeroUsize) -> Self {
+        self.search_k = Some(search_k);
+        self
+    }
+
+    /// Build this many trees instead of letting arroy choose.
+    ///
+    /// The other side of [`Self::with_oversampling`]: recall can be bought
+    /// at query time by scoring more nodes, or at build time by having more
+    /// trees to score. The second is paid once, and the vectors are
+    /// untouched by it — rebuilding trees needs no encoder and no re-embed,
+    /// which makes it the cheap experiment. DESIGN.md §3.7.12.
+    #[must_use]
+    pub fn with_tree_count(mut self, trees: usize) -> Self {
+        self.tree_count = Some(trees);
+        self
+    }
+
+    /// Rebuild the trees over the vectors already stored.
+    ///
+    /// [`SemanticIndex::commit`] skips a build it judges unnecessary, which
+    /// is right on the indexing path and wrong here: changing
+    /// [`Self::with_tree_count`] changes nothing arroy tracks, so the
+    /// rebuild has to be asked for.
+    pub fn rebuild_trees(&mut self) -> Result<()> {
+        self.dirty = true;
+        self.build()
     }
 
     /// Embed everything buffered and write it to LMDB.
@@ -234,7 +296,11 @@ impl<E: Embedder> VectorStore<E> {
             return Ok(());
         }
         let mut rng = rand::rngs::StdRng::seed_from_u64(SEED);
-        writer.builder(&mut rng).build(&mut wtxn)?;
+        let mut builder = writer.builder(&mut rng);
+        if let Some(trees) = self.tree_count {
+            builder.n_trees(trees);
+        }
+        builder.build(&mut wtxn)?;
         wtxn.commit()?;
         self.dirty = false;
         Ok(())
@@ -271,8 +337,10 @@ impl<E: Embedder> VectorStore<E> {
         // they collapse to one result. A page documenting twenty flags would
         // otherwise fill the whole list with itself.
         let mut query_builder = reader.nns(limit.saturating_mul(4).max(limit));
-        if let Some(search_k) = search_k {
+        if let Some(search_k) = search_k.or(self.search_k) {
             query_builder.search_k(search_k);
+        } else if let Some(oversampling) = self.oversampling {
+            query_builder.oversampling(oversampling);
         }
         let hits = query_builder.by_vector(&rtxn, &vector)?;
 

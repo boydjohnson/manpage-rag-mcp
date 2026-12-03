@@ -1149,6 +1149,73 @@ every one after. For an MCP server that is the first tool call of a session,
 and it is worth knowing before anybody measures the server by timing one
 query from a cold start.
 
+### 3.7.12 The approximate index is 85% accurate and it costs nothing
+
+§3.7.9 measured arroy returning 87% of the true candidate window on ten
+queries and left the knob alone. Asked properly — all 74 intents, at the
+window now shipped, with the exhaustive scan as the denominator — the figure
+is worse:
+
+| `search_k` | recall | worst query | lost from top 6 | lost from top 32 | ms/query |
+| --- | --- | --- | --- | --- | --- |
+| ×1 (default) | 84.9% | 35.9% | 28 | 213 | 62 |
+| ×2 | 88.9% | 35.9% | 19 | 157 | 66 |
+| ×4 | 92.8% | 38.0% | 9 | 95 | 90 |
+| ×8 | 95.9% | 45.3% | 5 | 52 | 128 |
+| ×16 | 97.9% | 46.4% | 3 | 31 | 176 |
+
+`search_k` is the node budget a query may inspect, and arroy defaults it to
+`n_trees × count` — 110 × 768 here, which nobody chose. The last two columns
+are the ones that matter: *where* the lost candidates sat in the true window.
+At the default, 28 chunks that belong in a window's first six are not
+returned at all, summed over the set, and 213 from the first thirty-two. The
+worst single query keeps barely a third of its window.
+
+**And none of it costs an answer.**
+
+| | found | recall@6 | MRR@6 | ms/query | store |
+| --- | --- | --- | --- | --- | --- |
+| **shipped** | **58** | **78.4%** | **0.600** | **67** | **1.2 GB** |
+| oversample ×2 | 58 | 78.4% | 0.600 | 83 | 1.2 GB |
+| oversample ×4 | 58 | 78.4% | 0.625 | 107 | 1.2 GB |
+| oversample ×8 | 58 | 78.4% | 0.618 | 138 | 1.2 GB |
+| 400 trees | 58 | 78.4% | 0.609 | 107 | 2.5 GB |
+| 400 trees, budget pinned | 57 | 77.0% | 0.606 | 139 | 2.5 GB |
+
+Recall@6 does not move at all. MRR gains 0.025 at ×4, which is just outside
+the noise floor, and then falls again at ×8 — and the case-level diff says
+what that is: at ×4 `dyld(1)` becomes a hit, `otool(1)` stops being one, and
+the plutil case gets one rank worse. Churn, not improvement.
+
+Recall can also be bought at build time, and that is the cheaper experiment
+than it sounds: rebuilding the forest needs no encoder and does not touch a
+vector, so 400 trees over the existing 321,757 took **86 seconds** against
+two hours for a re-embed. It raises default recall to 94.7% and the worst
+query to 58.9%, with only 5 chunks lost from any top six. It is still not
+worth it. arroy's default `search_k` is a multiple of the tree count, so
+quadrupling the trees quadruples the work per query by itself — 107 ms, the
+same as oversampling ×4, for less MRR and 1.3 GB more on disk. Pinning the
+budget to the 110-tree default to ask the question honestly makes it *slower*
+still, at 139 ms: a query descends every tree before the budget binds, so
+more trees cost more however little they are allowed to look.
+
+So nothing changes. `with_oversampling`, `with_search_k` and
+`with_tree_count` exist, are tested, and are left at their defaults, which is
+the same outcome as the `qualified` prior at 0.5 (§3.7.7) and for a better
+reason: there the set preferred a setting that was wrong, here the set
+is indifferent to a setting that is genuinely better by its own measure. 85%
+of the window is a real deficiency of this index. It is not a deficiency of
+its answers, because the 15% it loses is the part of the window that was
+never going to be returned.
+
+One connection worth recording, since it looked like a lead and was not. The
+worst-recall query of all 74 is "convert a property list between formats" at
+35.9% — the same case §3.7.10's best-rank bonus cost, falling from rank 1 to
+rank 7. Two independent measurements pointing at one case is suggestive, and
+raising `search_k` is the obvious test of it: at ×4 the case goes to rank
+**8**. Whatever is wrong with `plutil(1)` here, poor approximate recall is
+not it.
+
 ## 4. Data model
 
 ```rust
@@ -1585,6 +1652,14 @@ question is now worth asking against, and it is a stronger argument for
 Vectors are normalized at embedding time, so the store can use an inner
 product and every score lands in a comparable range. A test asserts it.
 
+**The 110 trees that doubled the file are also what the search's accuracy is
+a multiple of** (§3.7.12): arroy defaults `search_k` to `n_trees × count`, so
+the forest size sets both the storage and the per-query budget. 400 trees
+take the store to 2.5 GB and the default query to 107 ms, and win no cases.
+That tightens the quantization question rather than loosening it — a smaller
+vector means a cheaper forest as well as a cheaper store, and the recall
+measurement to judge it by now exists in `VectorStore::exact_hits`.
+
 ### 9.5 How the two halves are wired
 
 `man-embed` depends on `man-index`, not the other way around. The vector
@@ -1870,11 +1945,15 @@ is a more likely answer than `gh-search-repos(1)`.
    climbing to ×128, so a wider window is still buying rank quality at a
    linear cost in latency, and where to stop is a judgment rather than a
    measurement.
-7. **Approximate-search recall**, now that there is a number: arroy returns
-   87% of the true best 96 chunks, 59% at worst, and `search_k` has been
-   left at its default of `n_trees × count` by nobody's decision
-   (§3.7.9). `VectorStore::hits_with` takes the knob; what it is worth is
-   unmeasured.
+7. **~~Approximate-search recall~~** — measured and declined, §3.7.12. The
+   default returns 84.9% of the true window and 35.9% on its worst query,
+   losing 28 chunks that belong in a window's first six. Buying it back
+   costs ~40 ms a query either way — a larger node budget or a bigger forest
+   — and wins no cases at all. The knobs exist and stay at their defaults.
+   What remains open is the thing this made visible: **nothing in the server
+   reports its own recall**, so a corpus whose trees split badly would
+   degrade silently. `exact_hits` is the measurement; whether something like
+   it belongs in `reindex` as a one-off check is undecided.
 4. **Quantization** (§9.4.1), a recall question that now has a recall number
    to be judged against.
 5. **The `.so` alias mechanism**, the other way the manual aliases a page:

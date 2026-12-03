@@ -49,6 +49,45 @@ fn main() -> anyhow::Result<()> {
     run(dir, verbose)
 }
 
+/// `--oversample N` multiplies arroy's `search_k`.
+///
+/// A separate process per value rather than a loop, because LMDB refuses to
+/// open one environment twice and the setting is fixed when the store is
+/// opened. DESIGN.md §3.7.12.
+#[cfg(have_onnx_model)]
+fn flag(name: &str) -> Option<usize> {
+    let mut args = std::env::args();
+    while let Some(arg) = args.next() {
+        if arg == name {
+            return args.next().and_then(|value| value.parse().ok());
+        }
+    }
+    None
+}
+
+#[cfg(have_onnx_model)]
+fn oversampling() -> Option<std::num::NonZeroUsize> {
+    flag("--oversample").and_then(std::num::NonZeroUsize::new)
+}
+
+/// The store, with `--oversample` applied and announced.
+#[cfg(have_onnx_model)]
+fn open_store(
+    dir: &std::path::Path,
+    embedder: man_embed::BgeSmall,
+) -> anyhow::Result<man_embed::VectorStore<man_embed::BgeSmall>> {
+    let mut store = man_embed::VectorStore::open(&dir.join("vectors"), embedder)?;
+    if let Some(factor) = oversampling() {
+        eprintln!("oversampling search_k x{factor}");
+        store = store.with_oversampling(factor);
+    }
+    if let Some(budget) = flag("--search-k").and_then(std::num::NonZeroUsize::new) {
+        eprintln!("search_k pinned at {budget}");
+        store = store.with_search_k(budget);
+    }
+    Ok(store)
+}
+
 /// Which family of configurations to score against each other.
 #[derive(Clone, Copy, PartialEq)]
 enum Scan {
@@ -210,7 +249,7 @@ fn depth(_dir: &str) -> anyhow::Result<()> {
 /// nothing that fixes one will touch the other.
 #[cfg(have_onnx_model)]
 fn depth(dir: &str) -> anyhow::Result<()> {
-    use man_embed::{BgeSmall, VectorStore};
+    use man_embed::BgeSmall;
     use man_index::ManIndex;
     use man_index::query::{DEFAULT_SEARCH_LIMIT, SearchRequest};
     use man_index::{eval, rrf};
@@ -221,7 +260,7 @@ fn depth(dir: &str) -> anyhow::Result<()> {
     let cases = eval::cases();
     let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("models/bge-small-en-v1.5/tokenizer.json");
-    let store = VectorStore::open(&dir.join("vectors"), BgeSmall::new(&tokenizer)?)?;
+    let store = open_store(dir, BgeSmall::new(&tokenizer)?)?;
     let mut index = ManIndex::open(dir.join("index"))?.with_semantic(Box::new(store));
 
     let shipped = eval::score(&index, &cases, DEFAULT_SEARCH_LIMIT)?;
@@ -575,7 +614,7 @@ fn grid() -> Vec<(String, Setting)> {
 
 #[cfg(have_onnx_model)]
 fn sweep(dir: &str, scan: Scan) -> anyhow::Result<()> {
-    use man_embed::{BgeSmall, VectorStore};
+    use man_embed::BgeSmall;
     use man_index::ManIndex;
     use man_index::eval;
     use man_index::query::DEFAULT_SEARCH_LIMIT;
@@ -584,7 +623,7 @@ fn sweep(dir: &str, scan: Scan) -> anyhow::Result<()> {
     let cases = eval::cases();
     let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("models/bge-small-en-v1.5/tokenizer.json");
-    let store = VectorStore::open(&dir.join("vectors"), BgeSmall::new(&tokenizer)?)?;
+    let store = open_store(dir, BgeSmall::new(&tokenizer)?)?;
     let mut index = ManIndex::open(dir.join("index"))?.with_semantic(Box::new(store));
     let stats = index.stats()?;
     println!(
@@ -691,7 +730,7 @@ fn run(_dir: &str, _verbose: bool) -> anyhow::Result<()> {
 
 #[cfg(have_onnx_model)]
 fn run(dir: &str, verbose: bool) -> anyhow::Result<()> {
-    use man_embed::{BgeSmall, VectorStore};
+    use man_embed::BgeSmall;
     use man_index::ManIndex;
     use man_index::eval;
     use man_index::query::DEFAULT_SEARCH_LIMIT;
@@ -718,7 +757,7 @@ fn run(dir: &str, verbose: bool) -> anyhow::Result<()> {
     let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("models/bge-small-en-v1.5/tokenizer.json");
     let embedder = BgeSmall::new(&tokenizer)?;
-    let store = VectorStore::open(&dir.join("vectors"), embedder)?;
+    let store = open_store(dir, embedder)?;
     let hybrid_index = ManIndex::open(dir.join("index"))?.with_semantic(Box::new(store));
     let started = Instant::now();
     let hyb = eval::score(&hybrid_index, &cases, DEFAULT_SEARCH_LIMIT)?;

@@ -15,6 +15,15 @@ fn main() -> anyhow::Result<()> {
     if args.first().is_some_and(|a| a == "--count") {
         return count();
     }
+    if args.first().is_some_and(|a| a == "--trees") {
+        // Rebuild the trees over the vectors already stored, at a chosen
+        // count. No encoder, no re-embed: recall bought at build time
+        // instead of at query time (DESIGN.md §3.7.12).
+        return rebuild_trees(
+            args.get(1).map_or("target/man-rag", String::as_str),
+            args.get(2).and_then(|n| n.parse().ok()).unwrap_or(110),
+        );
+    }
     if args.first().is_some_and(|a| a == "--query") {
         return query(
             args.get(1).map_or("target/man-rag", String::as_str),
@@ -64,6 +73,33 @@ fn count() -> anyhow::Result<()> {
     println!(
         "vectors       {:.0} MiB at 384 f32",
         (passages * 384 * 4) as f64 / 1048576.0
+    );
+    Ok(())
+}
+
+#[cfg(not(have_onnx_model))]
+fn rebuild_trees(_dir: &str, _trees: usize) -> anyhow::Result<()> {
+    eprintln!("no model: see crates/man-embed/models/README.md");
+    Ok(())
+}
+
+#[cfg(have_onnx_model)]
+fn rebuild_trees(dir: &str, trees: usize) -> anyhow::Result<()> {
+    use man_embed::{BgeSmall, VectorStore};
+    use man_index::semantic::SemanticIndex;
+
+    let dir = std::path::Path::new(dir);
+    let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("models/bge-small-en-v1.5/tokenizer.json");
+    let mut store =
+        VectorStore::open(&dir.join("vectors"), BgeSmall::new(&tokenizer)?)?.with_tree_count(trees);
+    println!("{} vectors, {} trees", store.len(), store.trees()?);
+    let started = Instant::now();
+    store.rebuild_trees()?;
+    println!(
+        "{trees} trees asked, {} built, in {:?}",
+        store.trees()?,
+        started.elapsed()
     );
     Ok(())
 }
