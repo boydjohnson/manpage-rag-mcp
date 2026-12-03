@@ -323,7 +323,8 @@ impl MetaStore {
             if out.contains_key(&key) {
                 continue;
             }
-            let count: u32 = statement.query_row(params![name, section.as_str()], |row| row.get(0))?;
+            let count: u32 =
+                statement.query_row(params![name, section.as_str()], |row| row.get(0))?;
             out.insert(key, count);
         }
         Ok(out)

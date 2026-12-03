@@ -233,9 +233,18 @@ mod tests {
         };
         // The caller lowercases the query; page names keep their own case,
         // so DBI(3pm) has to match a query word "dbi".
-        assert_eq!(prior.weight("DBI", &Section::new("3pm"), &terms(&["dbi"]), 0), 3.0);
-        assert_eq!(prior.weight("tar", &Section::new("1"), &terms(&["tar"]), 0), 3.0);
-        assert_eq!(prior.weight("tar", &Section::new("1"), &terms(&["untar"]), 0), 1.0);
+        assert_eq!(
+            prior.weight("DBI", &Section::new("3pm"), &terms(&["dbi"]), 0),
+            3.0
+        );
+        assert_eq!(
+            prior.weight("tar", &Section::new("1"), &terms(&["tar"]), 0),
+            3.0
+        );
+        assert_eq!(
+            prior.weight("tar", &Section::new("1"), &terms(&["untar"]), 0),
+            1.0
+        );
     }
 
     #[test]
@@ -263,7 +272,10 @@ mod tests {
         let window = (fusion.over_fetch * crate::query::DEFAULT_SEARCH_LIMIT) as f32;
         let k = fusion.k;
         let penalised_best = prior.qualified / (k + 1.0);
-        assert!(penalised_best > 1.0 / (k + window), "saturated into a tier sort");
+        assert!(
+            penalised_best > 1.0 / (k + window),
+            "saturated into a tier sort"
+        );
         assert!(penalised_best < 1.0 / (k + 1.0), "not a penalty at all");
         // No opinion about commands or names: both were measured and lost.
         assert_eq!(prior.command, 1.0);
@@ -286,7 +298,10 @@ mod tests {
             .iter()
             .map(|section| prior.weight("x", &Section::new(*section), &[], 0))
             .collect();
-        assert!(weights.windows(2).all(|pair| pair[0] == pair[1]), "{weights:?}");
+        assert!(
+            weights.windows(2).all(|pair| pair[0] == pair[1]),
+            "{weights:?}"
+        );
     }
 
     #[test]

@@ -324,8 +324,7 @@ mod tests {
         // page as a symlink into the Cellar, reachable from two roots.
         let second = temp.path().join("also");
         std::fs::create_dir_all(second.join("man1")).expect("mkdir");
-        std::os::unix::fs::symlink(man1.join("ssh.1"), second.join("man1/ssh.1"))
-            .expect("symlink");
+        std::os::unix::fs::symlink(man1.join("ssh.1"), second.join("man1/ssh.1")).expect("symlink");
         let found = super::discover(&[root, second]);
         let sshs = found.iter().filter(|file| file.name == "ssh").count();
         assert_eq!(sshs, 1, "one name, one real file, one page: {found:?}");
@@ -364,7 +363,11 @@ mod tests {
 
         let roots = vec![temp.path().join("first"), temp.path().join("second")];
         let groups = super::resolve(super::discover(&roots));
-        assert_eq!(groups.len(), 1, "one page, not three and not four: {groups:?}");
+        assert_eq!(
+            groups.len(),
+            1,
+            "one page, not three and not four: {groups:?}"
+        );
         let mut names: Vec<&str> = groups[0]
             .names
             .iter()

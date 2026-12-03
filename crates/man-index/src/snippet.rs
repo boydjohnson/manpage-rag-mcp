@@ -172,7 +172,11 @@ mod tests {
 
     #[test]
     fn a_term_is_found_regardless_of_either_sides_case() {
-        let body = format!("{}SIGTERM terminates it{}", "x ".repeat(200), " y".repeat(200));
+        let body = format!(
+            "{}SIGTERM terminates it{}",
+            "x ".repeat(200),
+            " y".repeat(200)
+        );
         let snippet = extract(&body, &["sigterm".to_string()], 80);
         assert!(snippet.contains("SIGTERM"), "{snippet}");
     }

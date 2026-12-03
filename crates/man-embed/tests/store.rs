@@ -203,9 +203,10 @@ fn deleting_a_page_takes_its_vectors_with_it() -> anyhow::Result<()> {
     );
 
     std::fs::remove_file(fixture.root.join("man1").join("rsync.1"))?;
-    let report = fixture
-        .index
-        .reindex(std::slice::from_ref(&fixture.root), false, &mut |_, _| {})?;
+    let report =
+        fixture
+            .index
+            .reindex(std::slice::from_ref(&fixture.root), false, &mut |_, _| {})?;
     assert_eq!(report.removed, 1, "{report:?}");
 
     // A vector that outlives its chunk keeps answering for text that is no

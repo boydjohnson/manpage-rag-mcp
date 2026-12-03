@@ -122,7 +122,13 @@ impl<'a> RankedList<'a> {
         Some(
             scores
                 .iter()
-                .map(|score| if span > 0.0 { (score - worst) / span } else { 1.0 })
+                .map(|score| {
+                    if span > 0.0 {
+                        (score - worst) / span
+                    } else {
+                        1.0
+                    }
+                })
                 .collect(),
         )
     }
@@ -229,7 +235,9 @@ pub fn fuse(lists: &[RankedList<'_>], k: f32, tie_break: TieBreak) -> Vec<(Strin
             .then_with(|| {
                 let left = confidence.get(a.0.as_str()).copied().unwrap_or(0.0);
                 let right = confidence.get(b.0.as_str()).copied().unwrap_or(0.0);
-                right.partial_cmp(&left).unwrap_or(std::cmp::Ordering::Equal)
+                right
+                    .partial_cmp(&left)
+                    .unwrap_or(std::cmp::Ordering::Equal)
             })
             .then_with(|| a.0.cmp(&b.0))
     });

@@ -88,7 +88,10 @@ fn depth(dir: &str) -> anyhow::Result<()> {
         .iter()
         .filter_map(|outcome| cases.iter().find(|case| case.intent == outcome.intent))
         .collect();
-    println!("{} misses at {DEFAULT_SEARCH_LIMIT}, looked for at {DEEP}\n", missed.len());
+    println!(
+        "{} misses at {DEFAULT_SEARCH_LIMIT}, looked for at {DEEP}\n",
+        missed.len()
+    );
 
     // Deep search widens the window as well as the result, so a page the
     // shipped window cannot hold may still be found here; that is the
@@ -102,11 +105,11 @@ fn depth(dir: &str) -> anyhow::Result<()> {
     let mut retrieval = 0;
     for case in &missed {
         let hits = index.search(&SearchRequest::new(&case.intent).with_limit(DEEP))?;
-        let found = hits
-            .iter()
-            .position(|hit| case.accept.iter().any(|(name, section)| {
-                name == &hit.page_name && section == &hit.section
-            }));
+        let found = hits.iter().position(|hit| {
+            case.accept
+                .iter()
+                .any(|(name, section)| name == &hit.page_name && section == &hit.section)
+        });
         let wanted: Vec<String> = case
             .accept
             .iter()
@@ -115,7 +118,12 @@ fn depth(dir: &str) -> anyhow::Result<()> {
         match found {
             Some(at) => {
                 ranking += 1;
-                println!("  rank {:>3}  {}  -> {}", at + 1, case.intent, wanted.join(" "));
+                println!(
+                    "  rank {:>3}  {}  -> {}",
+                    at + 1,
+                    case.intent,
+                    wanted.join(" ")
+                );
             }
             None => {
                 retrieval += 1;
@@ -238,13 +246,7 @@ fn candidates() -> Vec<(&'static str, man_index::rrf::Fusion)> {
         ),
         // k decides how much the top of each list is damped; it cannot
         // break a cross-list collision, and this row is here to show that.
-        (
-            "k 10, tie->id",
-            Fusion {
-                k: 10.0,
-                ..base
-            },
-        ),
+        ("k 10, tie->id", Fusion { k: 10.0, ..base }),
         (
             "k 10, ties->lexical",
             Fusion {
@@ -546,7 +548,10 @@ fn run(dir: &str, verbose: bool) -> anyhow::Result<()> {
 
     let dir = std::path::Path::new(dir);
     let cases = eval::cases();
-    println!("{} cases, recall and MRR at {DEFAULT_SEARCH_LIMIT}", cases.len());
+    println!(
+        "{} cases, recall and MRR at {DEFAULT_SEARCH_LIMIT}",
+        cases.len()
+    );
 
     // Lexical first, so a host with no weights still gets half the answer.
     let lexical = ManIndex::open(dir.join("index"))?;
@@ -608,9 +613,7 @@ fn run(dir: &str, verbose: bool) -> anyhow::Result<()> {
         match (before.rank, after.rank) {
             (None, Some(rank)) => gained.push((after.intent.as_str(), rank)),
             (Some(rank), None) => lost.push((after.intent.as_str(), rank)),
-            (Some(was), Some(now)) if was != now => {
-                moved.push((after.intent.as_str(), was, now))
-            }
+            (Some(was), Some(now)) if was != now => moved.push((after.intent.as_str(), was, now)),
             _ => {}
         }
     }
