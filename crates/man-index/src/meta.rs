@@ -175,6 +175,28 @@ impl MetaStore {
         Ok(found)
     }
 
+    /// Every name recorded for `path`, canonical one included.
+    ///
+    /// A page's file can be byte-for-byte what it was while the set of names
+    /// that reaches it changes underneath: a new symlink appears beside it, or
+    /// a `.so` stub that now folds into it (DESIGN.md §3.3). The fingerprint
+    /// cannot see either, because neither touches the file, so the names are
+    /// compared separately and a page whose names moved is reindexed.
+    pub fn names_for_path(&self, path: &str) -> Result<Vec<(String, Section)>> {
+        let mut statement = self.conn.prepare(
+            "SELECT n.name, n.section FROM page_names n
+             JOIN pages p ON p.page_id = n.page_id
+             WHERE p.path = ?1",
+        )?;
+        let rows = statement.query_map(params![path], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                Section::new(&row.get::<_, String>(1)?),
+            ))
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
     /// Every indexed path, for detecting files that have gone away.
     pub fn indexed_paths(&self) -> Result<Vec<String>> {
         let mut statement = self.conn.prepare("SELECT path FROM files")?;

@@ -565,7 +565,7 @@ fn prior_scan() -> Vec<(String, man_index::prior::Prior)> {
     // The two that survived, jointly: they interact, and the citation ridge
     // is too bumpy on 74 cases to read one knob at a time.
     for qualified in [0.8, 0.65, 0.5] {
-        for importance in [0.2, 0.3, 0.4, 0.6] {
+        for importance in [0.2, 0.3, 0.4, 0.6, 0.8, 1.0, 1.25] {
             rows.push((
                 format!("qual {qualified:.2} cited {importance:.1}"),
                 Prior {

@@ -244,7 +244,152 @@ pub fn resolve(files: Vec<ManFile>) -> Vec<PageGroup> {
             }
         }
     }
-    groups
+    fold_includes(groups, by_file)
+}
+
+/// Fold `.so` stub pages into the page they include.
+///
+/// A stub is a page whose whole content is `.so man5/passwd.5`, and it is the
+/// other way the manual aliases a page — the first being a symlink, which
+/// §3.7 already folds by inode. Left alone, the two mechanisms behave
+/// completely differently: a symlinked name costs nothing, while a `.so`
+/// name is parsed as a page of its own and comes out holding a **copy** of
+/// its target's text. On this host that was 3,665 pages, 26,870 chunks and
+/// 8,120 flag entries — 15.8% of the corpus — and `dirent(5)` carried
+/// `dir(5)`'s five chunks byte for byte, under a different name, where they
+/// compete with the original for the same query.
+///
+/// Two shapes come out of it:
+///
+/// - the target is a page this walk already found, so the stub's name joins
+///   that group and the stub stops being a page;
+/// - the target is a real file *outside* every manual root — 79 pages on this
+///   host point into `/System/Library/Filesystems/acfs.fs/...` with four
+///   `..` — so the group keeps the stub's name and parses the target instead.
+///   Those pages were empty before, and they are 19 KB each.
+///
+/// A stub whose target cannot be found is left exactly as it was, to be
+/// recorded as an [`crate::ManPage::alias_target`] edge.
+fn fold_includes(
+    mut groups: Vec<PageGroup>,
+    mut by_file: std::collections::HashMap<PathBuf, usize>,
+) -> Vec<PageGroup> {
+    // Resolve first and mutate after, because a stub may point at a group
+    // this loop has not reached and `by_file` grows as out-of-tree targets
+    // are adopted.
+    // `moved[at]` is where a folded group's names went, so a stub that
+    // sources another stub lands on the page at the end of the chain rather
+    // than on a group that is itself about to be dropped. Whether that
+    // happens at all depends only on the order this loop reaches them in,
+    // which is the kind of bug that would show up as one missing alias on
+    // one host.
+    let mut moved: Vec<Option<usize>> = vec![None; groups.len()];
+    for at in 0..groups.len() {
+        let Some(target) = so_target(&groups[at].file.path) else {
+            continue;
+        };
+        let Some(target) = resolve_include(&groups[at].file, &target) else {
+            continue;
+        };
+        match by_file.get(&target).copied() {
+            Some(owner) if owner == at => {}
+            Some(owner) => {
+                let mut owner = owner;
+                while let Some(next) = moved[owner] {
+                    owner = next;
+                }
+                if owner == at {
+                    // A cycle of stubs. Nothing sources a page here, so
+                    // leave this one as the page the cycle resolves to.
+                    continue;
+                }
+                // The names move; the stub's own group goes away. Taking the
+                // names rather than cloning keeps manpath order and leaves
+                // nothing behind to index twice.
+                let names = std::mem::take(&mut groups[at].names);
+                groups[owner].names.extend(names);
+                moved[at] = Some(owner);
+            }
+            None => {
+                // Out of tree. Parse the target under the stub's names, and
+                // claim it, so a second stub pointing at the same file joins
+                // this group rather than parsing it again.
+                if let Ok(meta) = std::fs::metadata(&target) {
+                    groups[at].file.size = meta.len();
+                    groups[at].file.mtime = mtime_secs(&meta);
+                    groups[at].file.path = target.clone();
+                    by_file.insert(target, at);
+                }
+            }
+        }
+    }
+
+    let mut kept = Vec::with_capacity(groups.len());
+    for (group, moved) in groups.into_iter().zip(moved) {
+        if moved.is_none() {
+            kept.push(group);
+        }
+    }
+    kept
+}
+
+/// Where a `.so` argument points, or `None` when nothing is there.
+///
+/// `man(1)` runs with the manual root as its working directory, so a `.so`
+/// path is written relative to that root — `man5/passwd.5`. The root is tried
+/// first for that reason, and the page's own directory second, because the
+/// stubs that point outside the tree count their `..` from where the stub
+/// sits.
+fn resolve_include(file: &ManFile, target: &str) -> Option<PathBuf> {
+    let target = Path::new(target);
+    if target.is_absolute() {
+        return target.canonicalize().ok().filter(|path| path.is_file());
+    }
+    let dir = file.path.parent();
+    [Some(file.root.as_path()), dir]
+        .into_iter()
+        .flatten()
+        .map(|base| base.join(target))
+        .find_map(|candidate| {
+            candidate
+                .canonicalize()
+                .ok()
+                .filter(|path| path.is_file() && path != &file.path)
+        })
+}
+
+/// Whether a roff line is a comment.
+///
+/// The syntax is `.\"` — a control character, an escaped quote — and `'\"`
+/// in its apostrophe form. Matching on `."` instead quietly misses the 88
+/// pages here that carry an SPDX header above their `.so` line, every one of
+/// them a stub that would then have been indexed as an empty page.
+fn is_comment(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix(['.', '\'']) else {
+        return false;
+    };
+    rest.starts_with("\\\"") || rest.starts_with('"')
+}
+
+/// The `.so` target of a page that is nothing but a `.so` line.
+///
+/// Reads at most 4 KiB: a stub is a line or two, and anything larger is a
+/// page that includes something as well as saying something, which is not an
+/// alias and must not be folded into its target.
+pub(crate) fn so_target(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > 4096 {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !is_comment(line));
+    let target = lines.next()?.strip_prefix(".so ")?.trim().to_string();
+    // Exactly one directive. A page with a `.so` and then its own prose is
+    // not a stub, and folding it would lose whatever it says.
+    lines.next().is_none().then_some(target)
 }
 
 fn mtime_secs(meta: &std::fs::Metadata) -> i64 {
@@ -488,5 +633,210 @@ mod tests {
         let roots = man_roots(&explicit);
         assert_eq!(roots.len(), 1);
         assert!(roots[0].ends_with("man"));
+    }
+
+    #[test]
+    fn a_dot_so_stub_is_a_name_for_its_target_not_a_page() {
+        // `dirent.5` is one line: `.so man5/dir.5`. Parsed as a page of its
+        // own it comes out holding dir(5)'s text word for word, under another
+        // name, competing with the original for every query that matches it.
+        // 3,665 pages of this host were that, 15.8% of its chunks.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("man");
+        let man5 = root.join("man5");
+        std::fs::create_dir_all(&man5).expect("mkdir");
+        std::fs::write(
+            man5.join("dir.5"),
+            ".Dd now\n.Dt DIR 5\n.Sh NAME\n.Nm dir\n",
+        )
+        .expect("write");
+        std::fs::write(man5.join("dirent.5"), ".so man5/dir.5\n").expect("write");
+
+        let groups = super::resolve(super::discover(std::slice::from_ref(&root)));
+        assert_eq!(groups.len(), 1, "one page, two names: {groups:?}");
+        let mut names: Vec<&str> = groups[0].names.iter().map(|(n, _)| n.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["dir", "dirent"]);
+        assert!(
+            groups[0].file.path.ends_with("dir.5"),
+            "the file parsed is the target: {:?}",
+            groups[0].file.path
+        );
+    }
+
+    #[test]
+    fn a_stub_pointing_outside_every_root_is_parsed_from_where_it_points() {
+        // 79 pages on this host are a `.so` into
+        // `/System/Library/Filesystems/acfs.fs/...`, four `..` up and out of
+        // the manual tree. The target is a real 19 KB page; the stub was
+        // indexed as an empty one. Two stubs onto the same target must also
+        // become one page, or the file would be parsed and stored twice.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let elsewhere = temp.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).expect("mkdir");
+        std::fs::write(
+            elsewhere.join("snfs.cfg.5"),
+            ".Dd now\n.Dt SNFS.CFG 5\n.Sh NAME\n.Nm snfs.cfg\n",
+        )
+        .expect("write");
+
+        let root = temp.path().join("man");
+        let man5 = root.join("man5");
+        std::fs::create_dir_all(&man5).expect("mkdir");
+        std::fs::write(man5.join("snfs.cfg.5"), ".so ../elsewhere/snfs.cfg.5\n").expect("write");
+        std::fs::write(man5.join("snfs_config.5"), ".so ../elsewhere/snfs.cfg.5\n").expect("write");
+
+        let groups = super::resolve(super::discover(std::slice::from_ref(&root)));
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        assert!(
+            groups[0].file.path.ends_with("elsewhere/snfs.cfg.5"),
+            "{:?}",
+            groups[0].file.path
+        );
+        assert_eq!(groups[0].names.len(), 2, "{:?}", groups[0].names);
+        // And the size is the target's, not the stub's, or the incremental
+        // reindex would compare a fingerprint against the wrong file.
+        assert!(groups[0].file.size > 20, "{:?}", groups[0].file);
+    }
+
+    #[test]
+    fn a_page_that_includes_and_also_speaks_is_not_a_stub() {
+        // `.so` is an include directive, not only an alias mechanism. A page
+        // that pulls in a common section and then says something of its own
+        // must stay its own page: folding it into the target would publish
+        // the target under this page's name and lose every word it added.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("man");
+        let man1 = root.join("man1");
+        std::fs::create_dir_all(&man1).expect("mkdir");
+        std::fs::write(man1.join("common.1"), ".Dd now\n.Dt COMMON 1\n").expect("write");
+        std::fs::write(
+            man1.join("speaks.1"),
+            ".so man1/common.1\n.Sh DESCRIPTION\nIts own words.\n",
+        )
+        .expect("write");
+
+        let groups = super::resolve(super::discover(std::slice::from_ref(&root)));
+        assert_eq!(groups.len(), 2, "{groups:?}");
+    }
+
+    #[test]
+    fn a_stub_whose_target_is_missing_stays_a_page() {
+        // Left as a page so that parsing records the dangling include as an
+        // alias edge. Folding it into nothing would delete the only trace
+        // that the manual claims this name exists.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("man");
+        let man1 = root.join("man1");
+        std::fs::create_dir_all(&man1).expect("mkdir");
+        std::fs::write(man1.join("gone.1"), ".so man1/nowhere.1\n").expect("write");
+
+        let groups = super::resolve(super::discover(std::slice::from_ref(&root)));
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        assert!(groups[0].file.path.ends_with("gone.1"));
+    }
+
+    #[test]
+    fn a_stub_under_a_licence_header_is_still_a_stub() {
+        // The 88 c-ares pages here are written this way, and a comment test
+        // that matched `."` rather than roff's `.\"` read the SPDX line as
+        // content and left every one of them in the index as an empty page.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("man");
+        let man3 = root.join("man3");
+        std::fs::create_dir_all(&man3).expect("mkdir");
+        std::fs::write(
+            man3.join("ares_dns_rr.3"),
+            ".TH ARES_DNS_RR 3\n.SH NAME\nares_dns_rr \\- resource records\n",
+        )
+        .expect("write");
+        std::fs::write(
+            man3.join("ares_dns_parse.3"),
+            ".\\\" Copyright (C) 2023 The c-ares project\n\
+             .\\\" SPDX-License-Identifier: MIT\n\
+             .so man3/ares_dns_rr.3\n",
+        )
+        .expect("write");
+
+        let groups = super::resolve(super::discover(std::slice::from_ref(&root)));
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        let mut names: Vec<&str> = groups[0]
+            .names
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["ares_dns_parse", "ares_dns_rr"]);
+    }
+
+    #[test]
+    fn a_chain_of_stubs_reaches_the_page_at_its_end() {
+        // `head` sources `tail`, which sources the page. Whether folding
+        // `head` lands on a group that has already moved depends on which of
+        // the two the directory walk reached first — and that order is the
+        // filesystem's, not something a test can arrange by creating the
+        // files in a chosen order. So the groups are handed to the fold
+        // directly, in the order that is hostile: `tail` has already folded
+        // into the page by the time `head` is reached, and following the
+        // chain is the only thing that keeps `head`'s name from landing on a
+        // group that is about to be dropped.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("man");
+        let man1 = root.join("man1");
+        std::fs::create_dir_all(&man1).expect("mkdir");
+        std::fs::write(
+            man1.join("page.1"),
+            ".TH PAGE 1\n.SH NAME\npage \\- a page\n",
+        )
+        .expect("write");
+        std::fs::write(man1.join("tail.1"), ".so man1/page.1\n").expect("write");
+        std::fs::write(man1.join("head.1"), ".so man1/tail.1\n").expect("write");
+
+        let group = |name: &str| {
+            let path = man1.join(format!("{name}.1"));
+            PageGroup {
+                file: ManFile {
+                    size: std::fs::metadata(&path).expect("metadata").len(),
+                    path,
+                    root: root.clone(),
+                    name: name.to_string(),
+                    section: Section::new("1"),
+                    mtime: 0,
+                },
+                names: vec![(name.to_string(), Section::new("1"))],
+            }
+        };
+        let groups = vec![group("page"), group("tail"), group("head")];
+        let by_file = groups
+            .iter()
+            .enumerate()
+            .map(|(at, group)| (group.file.path.canonicalize().expect("canonicalize"), at))
+            .collect();
+
+        let folded = super::fold_includes(groups, by_file);
+        assert_eq!(folded.len(), 1, "{folded:?}");
+        let mut names: Vec<&str> = folded[0]
+            .names
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["head", "page", "tail"], "{:?}", folded[0]);
+    }
+
+    #[test]
+    fn a_stub_that_points_at_itself_is_left_alone() {
+        // Not hypothetical in a tree assembled by a package manager, and a
+        // self-reference that folded a group into itself would take its own
+        // names away and leave a page with none.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("man");
+        let man1 = root.join("man1");
+        std::fs::create_dir_all(&man1).expect("mkdir");
+        std::fs::write(man1.join("loop.1"), ".so man1/loop.1\n").expect("write");
+
+        let groups = super::resolve(super::discover(std::slice::from_ref(&root)));
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        assert_eq!(groups[0].names.len(), 1, "{:?}", groups[0].names);
     }
 }

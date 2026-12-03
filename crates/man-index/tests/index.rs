@@ -975,3 +975,38 @@ fn a_case_naming_an_alias_is_scored_against_the_page_it_names() -> anyhow::Resul
     assert_eq!(report.skipped, 1, "no telnet(1) on this fixture");
     Ok(())
 }
+
+#[test]
+fn a_new_stub_names_its_target_without_the_target_changing() -> anyhow::Result<()> {
+    let mut fixture = Fixture::with_pages(&[("man1", "gzip.1", GZIP)])?;
+    // Nothing has changed yet, so nothing is reindexed. This is the baseline
+    // the rest of the test is measured against.
+    let report = fixture.reindex(false)?;
+    assert_eq!(report.skipped, 1, "{report:?}");
+
+    // A `.so` stub is the manual's other kind of alias: not a symlink but a
+    // one-line page that sources the real one, resolved from the manual root
+    // the way man(1) resolves it.
+    std::fs::write(
+        fixture.root.join("man1").join("gunzip.1"),
+        ".so man1/gzip.1\n",
+    )?;
+    let report = fixture.reindex(false)?;
+
+    // The stub is not a page of its own, and gzip.1 is byte-for-byte what it
+    // was — so a reindex that asked only about fingerprints would skip the
+    // one page there is, index nothing, and lose the name altogether.
+    assert_eq!(report.indexed, 0, "{report:?}");
+    assert_eq!(report.updated, 1, "{report:?}");
+    assert_eq!(report.aliases, 1, "{report:?}");
+
+    let response = fixture
+        .index
+        .get_section(&SectionRequest::new("gunzip"))?
+        .expect("the stub's name should resolve");
+    assert_eq!(response.page_name, "gzip");
+
+    // And the stub does not linger as an empty page beside it.
+    assert_eq!(fixture.index.stats()?.pages, 1);
+    Ok(())
+}

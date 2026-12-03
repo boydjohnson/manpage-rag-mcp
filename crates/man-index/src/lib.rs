@@ -186,6 +186,22 @@ impl ManIndex {
     ///
     /// `progress` is called as pages are parsed, for MCP progress
     /// notifications during a first build.
+    /// Whether the names recorded for `path` are exactly the group's.
+    ///
+    /// The fingerprint answers "has this file changed", which is not the same
+    /// question as "does this page still answer to the same names". A new
+    /// symlink beside a page, or a new `.so` stub that folds into it, changes
+    /// the second without touching the first, and the names are only written
+    /// when the page is written — so without this check an alias added to an
+    /// otherwise untouched page would never be indexed at all.
+    fn names_are_current(&self, path: &str, group: &man_parser::PageGroup) -> Result<bool> {
+        let recorded = self.meta.names_for_path(path)?;
+        if recorded.len() != group.names.len() {
+            return Ok(false);
+        }
+        Ok(group.names.iter().all(|name| recorded.contains(name)))
+    }
+
     pub fn reindex(
         &mut self,
         roots: &[PathBuf],
@@ -218,7 +234,11 @@ impl ManIndex {
             let path = group.file.path.to_string_lossy().to_string();
             live_paths.insert(path.clone());
             match self.meta.fingerprint(&path)? {
-                Some((size, mtime)) if !force && group.file.looks_unchanged(size, mtime) => {
+                Some((size, mtime))
+                    if !force
+                        && group.file.looks_unchanged(size, mtime)
+                        && self.names_are_current(&path, &group)? =>
+                {
                     report.skipped += 1;
                 }
                 Some(_) => {

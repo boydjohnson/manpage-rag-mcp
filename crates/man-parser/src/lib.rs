@@ -201,19 +201,12 @@ impl ManParser {
 
 /// Read the `.so` target out of an alias page.
 ///
-/// Used only when a page produced nothing, so the cost falls on the handful of
-/// aliases whose target could not be resolved rather than on every page.
+/// Used only when a page produced nothing, which after
+/// [`resolve`]'s folding means the target was not found on disk at all: the
+/// stubs that point at a real file are no longer pages by the time anything
+/// is parsed. So this is now the record of a dangling include rather than of
+/// an alias, and it shares its reader with the folding so the two cannot
+/// disagree about what a stub is.
 fn alias_target(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    // Aliases are a line or two; anything larger is a page that is empty for
-    // some other reason, and reading it would be wasted work.
-    if bytes.len() > 4096 {
-        return None;
-    }
-    let text = std::str::from_utf8(&bytes).ok()?;
-    text.lines()
-        .map(str::trim)
-        .rfind(|line| !line.is_empty() && !line.starts_with(r#".\""#))
-        .and_then(|line| line.strip_prefix(".so "))
-        .map(|target| target.trim().to_string())
+    discover::so_target(path)
 }

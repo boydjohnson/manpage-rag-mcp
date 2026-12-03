@@ -12,9 +12,9 @@ Target: MCP `2026-07-28` (compatible with `2025-11-25`), built on `rmcp`
 
 | Crate | State |
 | --- | --- |
-| `man-parser` | **Implemented.** 27,142 pages discovered on this host, 24,077 after resolving duplicates, 0 failures. |
+| `man-parser` | **Implemented.** 33,982 files discovered on this host, 20,491 pages after resolving duplicates and folding aliases, 0 failures. |
 | `man-index` | **Implemented.** BM25 + SQLite + rank fusion over both retrievers. |
-| `man-embed` | **Implemented.** bge-small-en-v1.5 via `burn-onnx`, 321,757 passages in `arroy`. |
+| `man-embed` | **Implemented.** bge-small-en-v1.5 via `burn-onnx`, 285,875 passages in `arroy`. |
 | `man-mcp-server` | Not started. `rmcp` stdio server, tools, resources, completions. |
 
 ## 1. Protocol and transport
@@ -35,11 +35,12 @@ corpus is not what a Linux-shaped spec assumes.
 
 | Measurement | Value |
 | --- | --- |
-| Manual roots on `manpath` | 19 |
-| Pages discovered | 27,142 |
+| Manual roots on `manpath` | 20 |
+| Files discovered | 33,982 |
+| Pages after shadowing and alias folding | 20,491, answering to 30,890 names |
 | `man(7)` macro package | 22,239 (81.9%) |
 | `mdoc(7)` macro package | 4,903 (18.1%) |
-| `.so` alias pages | ~1,000, of which ~150 point outside their own root |
+| `.so` alias pages | 3,661, of which 75 point outside every manual root (§3.3) |
 | Pages under `/usr/share/man` | ~3,000 — a small minority |
 
 Three consequences:
@@ -161,6 +162,46 @@ caller-chosen:
 Either way, an alias that cannot be resolved is recorded as an `alias_target`
 edge rather than returned as an empty page.
 
+**A stub is a name, not a page.** Resolving the include is not enough on its
+own: it makes `dir(5)` and `dirent(5)` two pages holding the same bytes, which
+is §3.4's duplicate problem arriving by another route. 3,665 of this host's
+24,077 indexed pages were such stubs — 15% of the corpus, 26,870 chunks and
+8,120 flag entries of it a second copy of something already indexed. So
+`resolve()` folds a stub into the group of the page it sources, exactly as it
+folds a symlink, and the stub contributes a name rather than a page.
+
+Three things decide what counts as a stub, and each of them is a case the
+first draft got wrong:
+
+- **One directive and nothing else.** A page that sources another *and* has
+  prose of its own is a page, not a name for the target — so the fold needs
+  exactly one `.so` in the file, not merely one at the top. The reader gives
+  up past 4 KiB, which no real stub approaches.
+- **The manual root first, then the page's own directory.** `man(1)` resolves
+  `.so man1/ncctl.1` relative to the manual root because that is the directory
+  it runs in. Resolving relative to the stub instead finds nothing, and "finds
+  nothing" is indistinguishable from a dangling include.
+- **A target outside every root is still a target.** 79 pages here point at
+  `../../../../System/Library/Filesystems/acfs.fs/...` — real 19–23 KB pages
+  that no manual root contains, and they had been indexed as pages with no
+  chunks. When no group owns the target, the stub group *becomes* the target:
+  it keeps its own names and takes the target's path, size and mtime, so the
+  content is indexed once under the name the manual publishes it as.
+
+A stub whose target genuinely does not exist, or that points at itself, keeps
+its names and stays a page, which is the pre-existing `alias_target` behaviour
+above.
+
+**The fingerprint cannot see this.** A reindex skips a file whose size and
+mtime are what was recorded, and a new stub beside an untouched page changes
+neither: the page it names is byte-for-byte what it was. The names are written
+only when the page is written, so an incremental reindex would have removed the
+stub's own row and never added its name anywhere — the alias would vanish
+rather than move. So `reindex` compares the recorded names against the group's
+as well, and a page whose names moved is reindexed even though its bytes did
+not. This was already wrong for symlinks before `.so` existed; a symlink added
+beside an unchanged page had the same fate.
+
 ### 3.4 Shadowed duplicates resolve like `man(1)`
 
 This host carries eight copies of `node(1)` and three each of `jq(1)`,
@@ -186,15 +227,16 @@ Shadowed files are reported as a count, not hidden: `ReindexReport.shadowed`.
 Over the resolved corpus, which is the population the index holds:
 
 ```
-24,077 pages in 23.0s (1.0 ms/page, release)
-discovered        27,142 — 3,065 shadowed duplicates resolved away
-parsed            24,077 (100.0%)
+20,491 pages in 15.7s (0.8 ms/page, release)
+discovered        33,982 — 3,092 shadowed, 10,399 folded into 3,661 .so stubs
+                           and symlinks (§3.3)
+parsed            20,491 (100.0%)
 failed                 0 (0.0%)
-no chunks             88 (0.4%)   — .so aliases out of their own root
-no NAME chunk        633 (2.6%)
-flag entries      96,467
-flag tokens      133,174
-see-also edges    49,467
+no chunks             13 (0.1%)
+no NAME chunk        552 (2.7%)
+flag entries      88,798
+flag tokens      123,364
+see-also edges    38,826
 ```
 
 The parser's totals and the index's agree exactly, which is the check that
@@ -509,10 +551,16 @@ one line, and it is the kind of thing recall@6 cannot see.
 
 ### 3.7.5 A prior over pages, and why it is three knobs
 
-Only 3,389 of this host's 24,077 pages — 14% — are section 1. Section 3 is
-9,321, and another 9,610 live in sections an ecosystem keeps for itself:
+Only 3,197 of this host's 20,491 pages — 16% — are section 1. Section 3 is
+6,174, and another 9,105 live in sections an ecosystem keeps for itself:
 5,712 perl pages in `3pm`, 852 in `3x`, 850 Tcl in `3tcl`, 677 OpenSSL in
-`3ssl`, 445 more Tcl in `n`, 375 OCaml in `3o`, 230 OpenGL in `3G`.
+`3ssl`, 445 more Tcl in `n`, 375 OCaml in `3o`, 194 OpenGL in `3G`. These
+counts are after §3.3's alias folding, which did move them: the `.so` stubs
+are concentrated in section 3 — c-ares, OpenSSL, the `ares_*` families — so
+section 3 fell from 9,321 to 6,174 and section 1 rose from 14% of the corpus
+to 16% without a page being added. The tables below were measured before the
+fold and are left as they were measured; §3.7.13 re-runs `--priors` on the
+folded corpus and the shipped setting survives it.
 Retrieval that knows nothing about sections answers "copy a file and keep its
 timestamps" with `File::Copy(3pm)`, because on volume alone that is where the
 words are.
@@ -1215,6 +1263,102 @@ rank 7. Two independent measurements pointing at one case is suggestive, and
 raising `search_k` is the obvious test of it: at ×4 the case goes to rank
 **8**. Whatever is wrong with `plutil(1)` here, poor approximate recall is
 not it.
+
+### 3.7.13 A seventh of the corpus was a second copy of the rest
+
+§3.3 says what a `.so` stub is and how it folds. This is what folding it did
+to the index and to the set, because the two numbers point opposite ways and
+the honest reading is the smaller one.
+
+The corpus:
+
+| | before | after | |
+| --- | --- | --- | --- |
+| pages | 24,077 | 20,491 | −3,586 (−14.9%) |
+| chunks | 170,192 | 143,868 | −26,324 (−15.5%) |
+| flag entries | 96,467 | 88,798 | −7,669 (−7.9%) |
+| SEE ALSO edges | 49,467 | 38,826 | −10,641 (−21.5%) |
+| names in `page_names` | 30,890 | 30,890 | **0** |
+
+The last row is the one that says the fold was a fold and not a deletion. Every
+name the manual publishes still reaches a page; 3,586 of them now reach it as
+an alias rather than as a page of their own. `dirent(5)` and `dir(5)` held
+identical chunks, `errno(2)` held a second copy of `intro(2)`'s seven, and
+`otool(1)` a second copy of `otool-classic(1)` — a seventh of everything
+indexed was a duplicate of something else indexed, which is §3.4's problem
+arriving by a route §3.4 did not cover.
+
+The set:
+
+| | lexical | hybrid |
+| --- | --- | --- |
+| before | 54.1% / 0.434 | **78.4% / 0.600** |
+| after | 55.4% / 0.441 | **77.0% / 0.594** |
+
+Lexical gains a case and hybrid loses one, both inside the ±1 case / 1.4pp /
+0.022 MRR floor §10.4 measures. But the interesting part is not the size of
+the change, it is which cases moved, because all three are explainable and two
+of them are the duplication itself:
+
+- **`plutil(1)` arrives**, at rank 5. "Convert a property list between
+  formats" is the case §3.7.10 cost and §3.7.12 could not buy back with any
+  amount of `search_k`; it comes back for free once a seventh of its
+  competition turns out to have been the same pages twice.
+- **"what do the error numbers in errno mean" leaves.** Its labels are
+  `errno(2)` and `intro(2)`, which before the fold were *two pages with the
+  same bytes*. Two copies are two independent chances of landing in a top
+  six, and the case was being credited for a corpus defect.
+- **"which shared libraries does this binary need" leaves**, from rank 6
+  exactly. `otool(1)` and `otool-classic(1)` were the same pair of copies,
+  and rank 6 is the boundary: it had one ticket more than it should have had
+  and it was using it.
+
+So the −1 case is not a regression that folding caused, it is a credit the
+set was drawing on duplication, now withdrawn. A ranking measured against a
+corpus holding every page twice is measured against the wrong corpus, and the
+same −1 would appear if the duplicates had been removed any other way. The
+number to quote afterwards is 77.0%, and it means more than the 78.4% did.
+
+**The prior was re-asked and did not move.** Folding took 21.5% of the SEE
+ALSO edges with it, and `importance` is a weight on in-degree — so the same
+0.4 buys less on a graph a fifth smaller, and the obvious suspicion is that
+the lost case is a prior that is now mistuned. `--priors` on the folded
+corpus says it nearly is:
+
+| qualified | `cited` 0.3 | 0.4 | 0.6 | 0.8 | 1.0 | 1.2 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **0.80** (shipped) | 57 | **57** | 58 | 56 | 56 | 54 |
+| 0.65 | 57 | 58 | 58 | 56 | 56 | 54 |
+| 0.50 | 57 | 58 | 58 | 56 | 56 | 54 |
+
+0.6 would hand the case back. It is also a single cell with 57 on one side
+and 56 on the other, which is the shape §3.7.4 measured the noise floor
+precisely in order to refuse: one case is 1.4pp, the floor is one case, and a
+setting chosen off a one-cell peak is a setting chosen off noise. The scan was
+extended to 1.25 before reading it, because §3.7.6's "knee" turned out to be
+the edge of its own scan and the same mistake was available here — 0.6 is a
+real local maximum and not a boundary. The defaults stay at 0.8 and 0.4.
+
+One thing the fold made visible that has nothing to do with `.so`: **the
+fingerprint is not the whole question.** A reindex skips a file whose size and
+mtime are what was recorded, and the names a page answers to live outside the
+file — a new symlink or a new stub beside an untouched page changes the names
+and not the bytes. Names are written only when the page is written, so the
+incremental path would have dropped the stub's own row and added its name
+nowhere: the alias would have disappeared rather than moved. `reindex` now
+compares the recorded names against the group's as well. This was already
+wrong for symlinks, years before `.so` was considered, and no test had
+reached it because every test that cared built its index from empty.
+
+And one bug worth recording because of how it hid. A stub is recognised by
+reading its first non-comment line, and the comment test matched `."` where
+roff's comment is `.\"` — a control character and an *escaped* quote. The 88
+c-ares pages here carry a two-line SPDX header above their `.so`, so every one
+of them read as a page with content and stayed in the index as a page with no
+chunks. It cost nothing to fix and would have cost nothing to leave, which is
+exactly why it would have stayed: 88 empty pages in 20,000 look like the
+manual's own untidiness rather than like a predicate that is one backslash
+wrong.
 
 ## 4. Data model
 
@@ -1956,12 +2100,16 @@ is a more likely answer than `gh-search-repos(1)`.
    it belongs in `reindex` as a one-off check is undecided.
 4. **Quantization** (§9.4.1), a recall question that now has a recall number
    to be judged against.
-5. **The `.so` alias mechanism**, the other way the manual aliases a page:
-   `ncdestroy.1` containing `.so man1/ncctl.1` rather than being a symlink.
-   79 pages on this host are `.so` aliases whose target could not be
-   resolved, and they sit in the index as real pages with no chunks. They
-   belong in `page_names` for exactly the reasons §3.7 gives, and the
-   machinery now exists.
+5. **~~The `.so` alias mechanism~~** — done, §3.3 and §3.7.13. It was not
+   79 pages, it was 3,586: a seventh of everything indexed was a second copy
+   of something else indexed, and the 79 that pointed outside every manual
+   root were only the ones visible as empty. Folding them cost hybrid one
+   case and gained lexical one, and both of the cases it cost had been
+   drawing credit from the duplication — two copies of `intro(2)` and two of
+   `otool-classic(1)`, each with two chances at a top six. Two things found
+   underneath it: `reindex` was skipping pages on a fingerprint that cannot
+   see a name being added, which was already wrong for symlinks, and the
+   stub test was matching `."` where roff writes `.\"`.
 
 ### 10.4 What the set cannot do
 
