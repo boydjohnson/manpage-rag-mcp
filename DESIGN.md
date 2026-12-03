@@ -221,6 +221,12 @@ manual root already supplied.
   stable. Resolving first is what makes the path's absence from the hash safe.
 
 Shadowed files are reported as a count, not hidden: `ReindexReport.shadowed`.
+That count is doing more work than it looks: §10.5 measures what is inside it
+and finds two different things — 2,948 files that are a byte-identical copy of
+a sibling, which this section is right to discard, and 285 that are a
+*different page under the same name*, which it is not. Re-admitting the second
+group is what withdraws the guarantee in the bullet above, and the proposal
+pays for it by hashing the passage text instead of the name.
 
 ### 3.5 Measured result
 
@@ -1379,7 +1385,10 @@ ManPage { id, title, summary, os, date, macro_set,
 
 `chunk_id` is `blake3(name, section, heading, anchor)` truncated to 24 hex
 chars, with field separators so concatenations cannot collide. Editing a page's
-prose must not change its id; moving a heading must.
+prose must not change its id; moving a heading must. This holds only because
+§3.4 resolves duplicate `(name, section)` pairs away before indexing; §10.5
+proposes re-admitting them per environment, which means hashing the passage
+text instead — a re-key of the existing vectors rather than a re-embed.
 
 Incremental reindexing uses `ManFile { size, mtime }` for the cheap check and
 `content_hash()` when mtime moved but bytes may not have.
@@ -2110,6 +2119,15 @@ is a more likely answer than `gh-search-repos(1)`.
    underneath it: `reindex` was skipping pages on a fingerprint that cannot
    see a name being added, which was already wrong for symlinks, and the
    stub test was matching `."` where roff writes `.\"`.
+8. **Environments**, proposed and measured in §10.5, not built. Shadowing
+   discards 2,948 files that are a byte-identical copy of a sibling, which is
+   free, and 285 that are a different page wearing the same name, which is
+   1.4% of the corpus no query can reach — Apple's `git` against Homebrew's,
+   and six of this host's seven `node(1)`s. It is blocked on one thing that
+   has to be got right once: `chunk_id` hashes a name, and §3.4 says
+   resolving duplicates first is what makes that safe, so re-admitting
+   duplicates means hashing the passage text instead. That is a re-key of
+   285,875 vectors rather than a re-embed.
 
 ### 10.4 What the set cannot do
 
@@ -2125,3 +2143,132 @@ than off the single best row.
 So the set can catch a regression and settle an argument between two
 rankings. It cannot say the system is good, and a number from it should never
 be quoted without the denominator.
+
+### 10.5 Environments: one corpus, many resolutions (proposed)
+
+Everything above indexes *a* manual: whichever page won a `manpath` race on
+the machine that ran the indexer. §3.4 made that deliberate — `resolve()`
+keeps the first of eight `node(1)`s because that is the page `man node` would
+show — and the argument held as long as the only alternative was eight
+near-identical hits for one question.
+
+The proposal is to stop treating the host's `manpath` as the corpus and make
+it one *environment* among several: an environment is a name and an ordered
+list of roots (n → m), every environment implicitly extends `system`
+(`/usr/share/man`), and a query is answered inside one.
+
+#### What shadowing is actually throwing away
+
+The case for this is not architectural taste, it is 2,948 + 285 files. Over
+all 34,765 files on the 20 roots this host publishes, resolving every symlink
+and every `.so` to the bytes it ends at:
+
+| | |
+| --- | --- |
+| distinct `(name, section)` pairs | 31,457 |
+| …with exactly one distinct content | 31,102 (98.9%) |
+| …with more than one | 355 (1.1%) — 354 with two, `node(1)` with **seven** |
+| files that are a byte-identical copy of a sibling | 2,948 |
+| genuinely divergent pages shadowing discards | 360, of which 75 are unresolvable `.so` stubs carrying no content — so **285** |
+
+So the duplicate problem splits cleanly in two, and §3.4 had been treating
+both halves as one. 2,948 files are the *same page reached twice* and
+discarding them is free. 285 are *different pages wearing one name*, and
+discarding them is information loss: 1.4% of the corpus that no query can
+reach however it is phrased.
+
+What those 285 are, by the environment that owns them:
+
+| environment | invisible pages | what they are |
+| --- | --- | --- |
+| Xcode `Developer/usr` | 193 | Apple's `git` against Homebrew's — `git-am(1)` is 13,528 bytes indexed and 15,774 invisible |
+| Homebrew | 87 | mostly `npm`'s pages, against the ones nvm ships |
+| nvm, 5 versions | 5 | `node(1)` itself: 22 KB at v18, 24 KB at v20, 105 KB at v26.13 |
+
+The `node(1)` row is the whole argument in one line. Seven versions are on
+this host's `manpath`; the index holds v20.18.0's because nvm's current link
+happened to sit fourth. An agent working in a repo pinned to node 26 asks
+about `node(1)` and is answered from a manual three major versions old, with
+nothing in the response to say so.
+
+And the race is not even stable. `manpath` run from this session's zsh gives
+19 roots; run from a subprocess that inherits a PATH with pyenv's shims on it,
+20 — the extra one being `~/.pyenv/versions/3.13.0/share/man`. The corpus is
+a function of the environment that started the indexer, which is a strange
+property for the thing every measurement in this document is computed over.
+
+#### The crux: `chunk_id` cannot keep hashing a name
+
+§3.4 is explicit that resolving duplicates *first* is what makes the path's
+absence from `chunk_id` safe: two copies of a page produce identical ids, and
+left to collide they silently overwrite each other on insert. Environments
+deliberately re-admit duplicate `(name, section)` pairs, so that guarantee is
+withdrawn and seven `node(1)`s become seven writes to one id.
+
+So `chunk_id = blake3(name, section, heading, anchor)` has to become
+content-derived. The better of the two options is to hash the **passage text**
+rather than the content's identity, because it then does two jobs at once:
+identical passages collapse wherever they occur — across environments, across
+pages, across reindexes — and genuinely different versions stay apart. The
+vector store becomes content-addressed, and a passage is embedded once, ever.
+The 2,948 byte-identical copies then cost nothing without `resolve()` having
+to notice them.
+
+The migration is the part worth stating precisely, because it sounds more
+expensive than it is: **it is a re-key, not a re-embed.** An embedding depends
+only on the passage text, the text is already in SQLite (`chunks.body` and the
+entry rows), so the new id of every existing passage can be computed without
+the model and the 285,875 vectors copied under their new keys. Minutes, not
+the 110 of §9.4's full build.
+
+#### Both retrievers can already filter
+
+- **arroy** takes `candidates(&RoaringBitmap)` on the query builder, and
+  below 50% of the items it stops descending the trees and sorts the
+  candidate set by hand. A small environment therefore gets *exact* search,
+  which is better than the 84.9% §3.7.12 measured, not worse — the filter
+  turns a recall problem into a latency one, and §3.7.12 already priced the
+  latency at ~40 ms.
+- **tantivy** needs a required clause on an environment field. IDF stays
+  global, which is the right choice rather than a concession: how rare a term
+  is, is a property of the manual, not of the subset being asked about, and a
+  global statistic is computed over more text.
+
+A per-environment bitmap of passage ids, built at reindex and stored beside
+the vectors, is what makes the arroy filter cheap. The store already keeps
+`chunk_id → [passage ids]` and `passage id → chunk_id`, so there is nothing
+new to derive, only somewhere to keep it.
+
+#### Shape
+
+```
+environments(env_id, name)
+env_roots(env_id, ordinal, root)            -- the n -> m mapping
+files(path, content_id, size, mtime)
+contents(content_id)                        -- what gets parsed, chunked, embedded
+chunks(chunk_id, content_id, ...)           -- chunk_id = blake3(passage text)
+claims(env_id, name, section, content_id, canonical)
+```
+
+The move is `pages` splitting into `contents` (bytes, chunked once) and
+`claims` (which environment calls it what). Resolution — §3.4's manpath order,
+§3.3's alias folding — happens per environment and lands in `claims`. Roughly
+71,000 claim rows on this host if every environment extends `system`, which is
+a few MB of SQLite and no vectors at all.
+
+`search_man` gains an optional `environment`; omitted, it means the
+environment the indexer ran in, so a caller that says nothing sees exactly
+today's behaviour. A `list_environments` tool says what the names are.
+
+#### What this cannot be scored against
+
+The labelled set has no environment dimension: all 74 cases mean "whatever
+this host resolves to". If the default environment reproduces today's
+resolution — and it should — then recall@6 is unchanged *by construction*, and
+a number from the set is not evidence for or against this change. It is
+justified by the 285 pages, not by a score.
+
+That is also the honest version of what it costs: the set would need cases
+that name an environment before any of this could be tuned, and writing those
+means deciding what a right answer is when two node versions both document
+the flag that was asked about. Nothing in §10.4's method covers that yet.
