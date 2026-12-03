@@ -116,7 +116,7 @@ fn recall() -> anyhow::Result<()> {
         let mut top_six = 0usize;
         let mut top_thirty_two = 0usize;
         for (case, exact) in cases.iter().zip(&truth) {
-            let hits = store.hits_with(&case.intent, window, search_k)?;
+            let hits = store.hits_with(&case.intent, window, search_k, None)?;
             let got: std::collections::HashSet<&str> =
                 hits.iter().map(|hit| hit.chunk_id.as_str()).collect();
             let found = exact
@@ -303,7 +303,7 @@ fn run() -> anyhow::Result<()> {
     // disagreement would invalidate every row below.
     for case in CASES.iter().take(3) {
         let question = embedder.embed_query(case.query)?;
-        let hits = store.hits_with(case.query, window, None)?;
+        let hits = store.hits_with(case.query, window, None, None)?;
         let Some(top) = hits.first() else { continue };
         let Some(row) = index
             .chunks(std::slice::from_ref(&top.chunk_id))?
@@ -352,7 +352,7 @@ fn run() -> anyhow::Result<()> {
         // The bar: the worst candidate the semantic half returns, and the
         // worst it *would* return with a perfect index. A passage that does
         // not beat these is not fetched, however well it scores alone.
-        let approximate = store.hits_with(case.query, window, None)?;
+        let approximate = store.hits_with(case.query, window, None, None)?;
         let exact = store.exact_hits(case.query, window)?;
         let bar_ann = approximate.last().map_or(0.0, |hit| cosine_of(hit.score));
         let bar_exact = exact.last().map_or(0.0, |hit| cosine_of(hit.score));

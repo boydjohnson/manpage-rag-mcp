@@ -491,6 +491,23 @@ impl MetaStore {
         Ok(out)
     }
 
+    /// Every chunk an environment can reach.
+    ///
+    /// The semantic retriever's candidate set is built from this, so it is
+    /// asked for the whole reach rather than a delta — see
+    /// [`crate::semantic::SemanticIndex::set_environment`]. Distinct because
+    /// a page claimed under several names in one environment is still one
+    /// page with one set of chunks.
+    pub fn chunks_in(&self, env_id: i64) -> Result<Vec<String>> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT c.chunk_id FROM chunks c
+              JOIN claims cl ON cl.page_id = c.page_id
+             WHERE cl.env_id = ?1",
+        )?;
+        let rows = statement.query_map(params![env_id], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
     /// Which of these chunks an environment can reach, in the same order.
     ///
     /// Applied to each retriever's own list *before* fusion, which is the

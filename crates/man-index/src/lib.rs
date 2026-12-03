@@ -177,7 +177,7 @@ impl ManIndex {
     /// owns the store, and LMDB will not open the same environment twice in
     /// one process, so a diagnostic cannot just open its own.
     pub fn semantic_search(&self, query: &str, limit: usize) -> Result<Vec<semantic::SemanticHit>> {
-        self.semantic.search(query, limit)
+        self.semantic.search(query, limit, None)
     }
 
     /// Ask the lexical half directly, bypassing fusion. The counterpart of
@@ -269,7 +269,11 @@ impl ManIndex {
     /// Drop an environment and its claims. The pages stay indexed; the next
     /// reindex notices that their claims moved and rewrites them.
     pub fn forget_environment(&mut self, name: &str) -> Result<bool> {
-        self.meta.forget_environment(name)
+        let dropped = self.meta.forget_environment(name)?;
+        // Dropped from the retriever too, so a name that no longer resolves
+        // cannot still be confining a query.
+        self.semantic.forget_environment(name)?;
+        Ok(dropped)
     }
 
     pub fn reindex(
@@ -467,6 +471,17 @@ impl ManIndex {
         }
         progress(total, total);
 
+        // Each environment's reach, handed to the semantic retriever so it
+        // can confine a query instead of being filtered afterwards. After
+        // the pages are written, because it is read back out of them, and
+        // for every environment rather than the ones that changed: a page's
+        // claims moving changes the reach of every environment that could
+        // see it, and recomputing is one query.
+        for (env, env_id) in envs.iter().zip(&env_ids) {
+            let chunks = self.meta.chunks_in(*env_id)?;
+            self.semantic.set_environment(&env.name, &chunks)?;
+        }
+
         writer.commit()?;
         self.lexical.refresh()?;
         // Builds the approximate-search trees, which for a first index is by
@@ -484,7 +499,8 @@ impl ManIndex {
     /// `search_man`: hybrid ranked search over chunks.
     pub fn search(&self, request: &SearchRequest) -> Result<Vec<SearchHit>> {
         let limit = request.effective_limit();
-        let env_id = self.env(request.environment.as_deref())?;
+        let env_name = request.environment.as_deref().unwrap_or(man_parser::HOST);
+        let env_id = self.env(Some(env_name))?;
         // Both retrievers rank over every chunk in the index and the
         // environment is applied to what they hand back, so a narrow
         // environment has to be asked for proportionally more before the
@@ -523,7 +539,10 @@ impl ManIndex {
         let semantic_hits = if text.is_empty() && !flags.is_empty() {
             Vec::new()
         } else {
-            self.semantic.search(&request.query, limit * over_fetch)?
+            // Confined inside arroy rather than filtered afterwards: see
+            // [`semantic::SemanticIndex::search`].
+            self.semantic
+                .search(&request.query, limit * over_fetch, Some(env_name))?
         };
         let (semantic_ids, semantic_scores) = self.reachable(
             env_id,

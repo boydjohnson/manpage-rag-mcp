@@ -15,6 +15,8 @@ heed = { version = "0.23", default-features = false }
 man-index = { version = "0.1.0", path = "../man-index" }
 man-parser = { version = "0.1.0", path = "../man-parser" }
 rand = "0.10"
+# The same version arroy takes its candidate bitmaps in; see store.rs.
+roaring = "0.11"
 thiserror = "2"
 tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 

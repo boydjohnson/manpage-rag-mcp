@@ -260,6 +260,7 @@ impl man_index::semantic::SemanticIndex for Shared {
         &self,
         query: &str,
         limit: usize,
+        _environment: Option<&str>,
     ) -> man_index::Result<Vec<man_index::semantic::SemanticHit>> {
         self.0
             .asked

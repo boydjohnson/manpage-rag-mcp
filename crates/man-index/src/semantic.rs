@@ -40,7 +40,42 @@ pub struct SemanticHit {
 /// needs no vector store and pays nothing for the possibility of one.
 pub trait SemanticIndex: Send + Sync {
     /// Hits for `query`, best first, at most `limit`.
-    fn search(&self, query: &str, limit: usize) -> Result<Vec<SemanticHit>>;
+    ///
+    /// `environment` confines the search to the chunks that environment can
+    /// reach, as last given to [`Self::set_environment`]. `None` searches
+    /// everything, which is what the recall diagnostics want and what a
+    /// retriever with no environments recorded does anyway.
+    ///
+    /// The confinement has to happen *here* rather than by filtering the
+    /// result, and DESIGN.md §10.5 has the measurement that says so: an
+    /// approximate retriever returns its own top-N, so a chunk the caller
+    /// cannot see consumes a slot before anything downstream exists to
+    /// remove it. Two copies of one page sit at nearly the same distance
+    /// from a query and fill that top-N together.
+    fn search(
+        &self,
+        query: &str,
+        limit: usize,
+        environment: Option<&str>,
+    ) -> Result<Vec<SemanticHit>>;
+
+    /// Record which chunks an environment can reach.
+    ///
+    /// Called once per environment at the end of a reindex, with the whole
+    /// set rather than a delta: an environment's reach changes when any
+    /// page's claims change, and recomputing it is a single query where
+    /// tracking it incrementally would be a second place for the two halves
+    /// of the index to disagree.
+    fn set_environment(&mut self, name: &str, chunk_ids: &[String]) -> Result<()> {
+        let _ = (name, chunk_ids);
+        Ok(())
+    }
+
+    /// Forget an environment's candidate set.
+    fn forget_environment(&mut self, name: &str) -> Result<()> {
+        let _ = name;
+        Ok(())
+    }
 
     /// Embed and store the passages of `pages`.
     ///
@@ -99,7 +134,7 @@ pub trait SemanticIndex: Send + Sync {
 pub struct NoSemantics;
 
 impl SemanticIndex for NoSemantics {
-    fn search(&self, _query: &str, _limit: usize) -> Result<Vec<SemanticHit>> {
+    fn search(&self, _query: &str, _limit: usize, _env: Option<&str>) -> Result<Vec<SemanticHit>> {
         Ok(Vec::new())
     }
 }
@@ -111,7 +146,7 @@ mod tests {
     #[test]
     fn the_placeholder_retriever_returns_nothing_and_is_not_ready() {
         let semantic = NoSemantics;
-        assert!(semantic.search("anything", 10).unwrap().is_empty());
+        assert!(semantic.search("anything", 10, None).unwrap().is_empty());
         assert!(!semantic.is_ready());
         assert!(semantic.model_id().is_none());
     }

@@ -1340,14 +1340,27 @@ budget to the 110-tree default to ask the question honestly makes it *slower*
 still, at 139 ms: a query descends every tree before the budget binds, so
 more trees cost more however little they are allowed to look.
 
-So nothing changes. `with_oversampling`, `with_search_k` and
-`with_tree_count` exist, are tested, and are left at their defaults, which is
-the same outcome as the `qualified` prior at 0.5 (§3.7.7) and for a better
-reason: there the set preferred a setting that was wrong, here the set
+So nothing changes — *on this corpus*. `with_oversampling`, `with_search_k`
+and `with_tree_count` exist, are tested, and are left at their defaults,
+which is the same outcome as the `qualified` prior at 0.5 (§3.7.7) and for a
+better reason: there the set preferred a setting that was wrong, here the set
 is indifferent to a setting that is genuinely better by its own measure. 85%
 of the window is a real deficiency of this index. It is not a deficiency of
 its answers, because the 15% it loses is the part of the window that was
 never going to be returned.
+
+> **Reversed in §10.5**, and the numbers above are no longer the shipped
+> configuration: `examples/probe.rs` opens the store at its defaults, which
+> now include ×4, so reproducing the 84.9% needs `--oversample 1` to ask for
+> arroy's own budget.
+> "The 15% it loses was never going to be returned"
+> was true of these trees and is not a property of the retriever. Adding
+> 8,675 vectors — the duplicate pages §10.5 re-admitted — rebuilt the forest,
+> and three labelled answers moved into the 15%. Oversampling ×4 brings them
+> back. The default is now ×4, the measurement above stands, and the lesson
+> is that a knob the set is *indifferent* to is not a knob that does nothing:
+> it was holding 85% of a window whose contents depend on a seed and a corpus
+> size, and both changed.
 
 One connection worth recording, since it looked like a lead and was not. The
 worst-recall query of all 74 is "convert a property list between formats" at
@@ -2185,15 +2198,21 @@ is a more likely answer than `gh-search-repos(1)`.
    climbing to ×128, so a wider window is still buying rank quality at a
    linear cost in latency, and where to stop is a judgment rather than a
    measurement.
-7. **~~Approximate-search recall~~** — measured and declined, §3.7.12. The
-   default returns 84.9% of the true window and 35.9% on its worst query,
-   losing 28 chunks that belong in a window's first six. Buying it back
-   costs ~40 ms a query either way — a larger node budget or a bigger forest
-   — and wins no cases at all. The knobs exist and stay at their defaults.
-   What remains open is the thing this made visible: **nothing in the server
-   reports its own recall**, so a corpus whose trees split badly would
-   degrade silently. `exact_hits` is the measurement; whether something like
-   it belongs in `reindex` as a one-off check is undecided.
+7. **~~Approximate-search recall~~** — measured and declined in §3.7.12,
+   then **reversed in §10.5**. The default returns 84.9% of the true window
+   and 35.9% on its worst query, losing 28 chunks that belong in a window's
+   first six, and buying it back won no cases *on that corpus* — so the
+   knobs were left at their defaults. Adding 8,675 vectors rebuilt the trees
+   and moved three labelled answers into the lost 15%, which is the same
+   deficiency finally costing something. Oversampling is now ×4 by default:
+   three cases and 0.031 of MRR for 26 ms a query, flat from ×4 to ×16. The
+   thing this made visible is still open and is now urgent rather than
+   tidy: **nothing in the server reports its own recall**, so a corpus whose
+   trees split badly degrades silently — which is exactly what happened
+   here, and it was caught by a labelled set that a shipped server does not
+   have. `exact_hits` is the measurement; whether something like it belongs
+   in `reindex` as a one-off check is no longer undecided so much as
+   overdue.
 4. **Quantization** (§9.4.1), a recall question that now has a recall number
    to be judged against.
 5. **~~The `.so` alias mechanism~~** — done, §3.3 and §3.7.13. It was not
@@ -2222,14 +2241,16 @@ is a more likely answer than `gh-search-repos(1)`.
    membership out of the documents and so out of the re-embed. What remains
    open is the cost of that choice — the over-fetch is scaled by the inverse
    of an environment's share and capped at ×8, so an environment narrower
-   than an eighth of the corpus can return fewer hits than it holds. The
-   measured cost is worse than that and is the next item: re-admitting the
-   355 near-duplicate pages costs `host` three cases and 0.036 of MRR,
-   because two copies of a page sit at nearly the same distance from a query
-   and fill arroy's top-N together. Lexical is unchanged. So **arroy's
-   candidate bitmap is no longer an optimization**, it is the fix for a
-   measured regression on the default environment, and it is the first thing
-   to do next.
+   than an eighth of the corpus can return fewer hits than it holds — for
+   the lexical half, which has no environment clause yet. The semantic half
+   does: per-environment candidate bitmaps are built and confine the search
+   inside arroy, which gives an environment under half the corpus exact
+   search instead of 85% of a window. They recovered nothing on `host`,
+   where there is nothing to confine, and the three cases that *did* go
+   missing turned out to be §3.7.12's approximate loss reshuffled by a
+   bigger corpus — now bought back by defaulting oversampling to ×4. Two
+   wrong explanations are recorded in §10.5 with the right one, because both
+   were plausible and each implied a different fix.
 
 ### 10.4 What the set cannot do
 
@@ -2388,28 +2409,36 @@ though it holds more — and for a tool an agent calls in a loop, bounded time
 is worth more than the tail.
 
 That scaling does nothing for the host's own environment, which is 97.8% of
-the index and scales by ×1.02. It should not have needed to, and it did:
-"What it cost" below is the measurement, and it is the reason the retriever
-filters are no longer an optimization.
+the index and scales by ×1.02. It did not need to: "What it cost" below is
+the measurement, and what went missing there was not the filter's fault.
 
-Lifting the cap is the retriever filter, and both halves are already
-affordable:
+The cap is what the retriever-level filter lifts, and the semantic half of
+that is built:
 
-- **arroy** takes `candidates(&RoaringBitmap)` on the query builder, and
-  below 50% of the items it stops descending the trees and sorts the
-  candidate set by hand. A small environment therefore gets *exact* search,
-  which is better than the 84.9% §3.7.12 measured, not worse — the filter
-  turns a recall problem into a latency one, and §3.7.12 already priced the
-  latency at ~40 ms. What it needs is a per-environment bitmap of passage
-  ids, built at reindex and stored beside the vectors; the store already
-  keeps `chunk_id → [passage ids]` and `passage id → chunk_id`, so there is
-  nothing new to derive, only somewhere to keep it.
-- **tantivy** needs a required clause on an environment field, which does put
-  membership back into the document — acceptable there, because a tantivy
-  document is cheap to rewrite and carries no embedding. IDF stays global,
-  which is the right choice rather than a concession: how rare a term is, is
-  a property of the manual, not of the subset being asked about, and a global
-  statistic is computed over more text.
+- **arroy** takes `candidates(&RoaringBitmap)` on the query builder, and it
+  is a filter inside the search rather than on its result — the descent
+  continues until `search_k` *candidates* have been collected, not
+  `search_k` nodes. Below 50% of the items it abandons the trees entirely
+  and sorts the candidate set by hand, so a small environment gets **exact**
+  search, better than the 84.9% §3.7.12 measured rather than worse. The
+  bitmaps are per-environment sets of passage ids, built at the end of every
+  reindex and stored beside the vectors in LMDB: the store already kept
+  `chunk_id → [passage ids]`, and the metadata store is the only half that
+  knows what a claim is, so the set crosses the boundary as a list of chunk
+  ids (`SemanticIndex::set_environment`). A store with no environments
+  recorded searches all of it, because filtering an index that predates
+  environments would answer nothing for every query — the same silent
+  catastrophe the `page_names` backfill was written against (§3.7). A store
+  that *has* environments and not the one asked for answers nothing, which
+  is true.
+- **tantivy** needs a required clause on an environment field, and is not
+  built. It does put membership back into the document — acceptable there,
+  because a tantivy document is cheap to rewrite and carries no embedding.
+  IDF would stay global, which is the right choice rather than a concession:
+  how rare a term is, is a property of the manual, not of the subset being
+  asked about, and a global statistic is computed over more text. Until it
+  exists, the lexical half is what the over-fetch scaling and its cap are
+  for.
 
 #### Shape
 
@@ -2568,7 +2597,7 @@ and `system` at 15.6% of the corpus is the first environment the over-fetch
 cap actually bites on: ×32 becomes ×205 before the filter, which is the
 latency the candidate bitmap is there to remove.
 
-#### What it cost, which is not nothing
+#### What it cost, and the two wrong explanations
 
 The labelled set has no environment dimension: all 74 cases mean "whatever
 this host resolves to". So the set cannot say whether environments are a good
@@ -2578,55 +2607,67 @@ unchanged "by construction", because `host` resolves the same 15,937 pages.
 
 That was wrong, and the set caught it:
 
-| | recall@6 | MRR@6 |
-| --- | --- | --- |
-| shadowing applied, 15,937 pages (§3.4) | **78.4%** | **0.598** |
-| claims, 16,292 pages, filter after fusion | 74.3% | 0.562 |
-| claims, 16,292 pages, filter before fusion | 73.0% | 0.563 |
-| …before fusion, window ×128 instead of ×32 | 75.7% | 0.584 |
-| …after fusion, window ×128 | 77.0% | 0.598 |
+| | recall@6 | MRR@6 | ms/query |
+| --- | --- | --- | --- |
+| shadowing applied, 15,937 pages (§3.4) | **78.4%** | **0.598** | — |
+| claims, 16,292 pages, filter after fusion | 74.3% | 0.562 | 74 |
+| …filter before fusion instead | 73.0% | 0.563 | 70 |
+| …plus arroy candidate bitmaps | 73.0% | 0.556 | 70 |
+| …plus oversampling ×4 | **77.0%** | **0.587** | 96 |
 
-Three cases and 0.036 of MRR, against a noise floor of one case and 0.022
-(§10.4). `host` resolving the same pages is necessary and not sufficient: the
-355 re-admitted pages are *near-duplicates of the pages being searched for* —
-Apple's `git` beside Homebrew's, two `errno(2)`s, seven `node(1)`s — so they
-do not land uniformly in the index, they land exactly on the queries. The
-misses are where you would predict from that: `errno(2)`/`intro(2)` at rank
-17, `git-rebase(1)` at 8, `grep(1)` at 17.
+`host` resolving the same pages is necessary and not sufficient. Three cases
+and 0.036 of MRR went missing, against a floor of one case and 0.022
+(§10.4), and it took three hypotheses to find out why — the first two are
+recorded because both were plausible, both suggested a different fix, and
+both were wrong.
 
-The mechanism is not the filter removing a wanted hit, and it is not rank
-displacement either — filtering each list *before* fusion, so no invisible
-chunk holds a position RRF scores, recovers nothing. It is one step further
-back: the retriever is asked for `limit × over_fetch` chunks and the wrong
-copy of a contested page consumes slots inside *its own* top-N, before
-anything downstream can have an opinion. The ×128 rows are the proof — the
-answer is in the corpus and below the window, and widening the window finds
-it.
+**Wrong once: the filter drops a wanted hit.** It does not. `host` claims
+97.8% of the index, and the misses are not pages it fails to claim.
 
-And the lexical half is untouched: 55.4% both before and after, the same
-count of cases, with MRR moving 0.439 → 0.426 inside the floor. All of the
-loss is in the semantic window, which is what the mechanism predicts — two
-copies of a page have nearly the same embedding, so they sit at nearly the
-same distance from the query and fill arroy's top-N side by side, while BM25
-has a page name, a section and a flag field to tell them apart with.
+**Wrong twice: the re-admitted pages are crowding the window.** This was the
+good hypothesis. The 355 pages are near-duplicates *of the pages being
+searched for* — Apple's `git` beside Homebrew's, two `errno(2)`s, seven
+`node(1)`s — so they land on the queries rather than across the index, and
+the misses looked exactly like that: `errno(2)`/`intro(2)` at rank 17,
+`git-rebase(1)` at 8, `grep(1)` at 17. Two copies of a page sit at nearly
+the same distance from a query, so they should fill a retriever's top-N
+together.
 
-So the post-filter's cost is not the latency on narrow environments this
-section first described. It is recall on the default environment, which is
-the one that matters, and what it buys is a specific next step rather than a
-general one: **arroy's candidate bitmap**, not the tantivy clause. A bitmap
-would make `host`'s semantic window identical to the one it had before
-environments existed, because `host` is 97.8% of the index and almost nothing
-would be filtered out of it at all. The tantivy clause is still worth having
-for narrow environments; on this host's own it would recover nothing, because
-there is nothing there to recover.
+It predicted two fixes, and neither worked. Filtering each list *before*
+fusion, so no unreachable chunk holds a rank RRF scores, recovered nothing.
+Nor did the candidate bitmaps, which confine the search inside arroy rather
+than after it — arroy keeps descending until it has `search_k` *candidates*,
+so the filter is real and not a post-filter, and it still changed no case.
 
-Both filter positions are kept, and the measurement is not what chose that.
-Before fusion is where it is enforced, because a narrow environment's fused
-window would otherwise be mostly chunks the caller cannot see — `system` is
-15.6% of the corpus, so five in six candidates would be discarded after being
-ranked. After fusion it stays as the invariant's own check. On this host's own
-environment the two are a case apart in either direction, which is the floor,
-so the set declined to settle it and the reason above had to.
+**Right: arroy's trees were rebuilt over a bigger corpus.** §3.7.12 measured
+this index as returning 84.9% of the true candidate window and declined to
+buy the rest, because the 15% it lost contained no labelled answer. That was
+a fact about one forest. The 355 pages brought 8,675 vectors, the trees were
+rebuilt, and three answers moved into the 15% — for no reason to do with
+duplicates, claims or filters. Oversampling ×4 recovers them, the scan is
+flat from ×4 to ×16, and ×4 is now the default (`store::OVERSAMPLING`).
+
+At ×4 the whole change costs one case and 0.011 of MRR against the
+pre-environment index, both inside the floor, for 26 ms a query. That is
+parity, and the honest way to describe how it was reached is that the set
+could not tell the difference between a regression and a reshuffle, and
+neither could the first two explanations of it.
+
+#### The bitmaps are still right, for a reason the set cannot show
+
+They recovered nothing on `host` and they are kept, which needs saying
+plainly rather than quietly. `host` is 97.8% of the index: there is almost
+nothing there to confine, so there was never much for a filter to win.
+Where they matter is the other fifteen environments, and the mechanism is
+arroy's own — below 50% of the items it abandons tree descent and sorts the
+candidates by hand, so `system` at 15.6% gets **exact** search rather than
+85% of a window. The approximate loss that cost `host` three cases does not
+exist for a narrow environment at all.
+
+That is a measurement nobody can take with this labelled set, because every
+case in it means `host`. It is the second thing §10.5 cannot be scored
+against, and it is why the bitmap is justified by what arroy does rather
+than by a number.
 
 #### What this cannot be scored against
 

@@ -135,8 +135,8 @@ fn the_node_budget_reaches_the_query() -> anyhow::Result<()> {
     // budget that reached nothing would return the same list as no budget at
     // all, which is how a knob wired to nothing looks.
     let query = "the 2nd way to change how padded7 reads its input";
-    let generous = store.hits_with(query, 40, None)?;
-    let miserly = store.hits_with(query, 40, std::num::NonZeroUsize::new(4))?;
+    let generous = store.hits_with(query, 40, None, None)?;
+    let miserly = store.hits_with(query, 40, std::num::NonZeroUsize::new(4), None)?;
     assert!(!generous.is_empty());
     assert!(
         miserly.len() < generous.len(),
@@ -144,5 +144,75 @@ fn the_node_budget_reaches_the_query() -> anyhow::Result<()> {
         miserly.len(),
         generous.len()
     );
+    Ok(())
+}
+
+/// The candidate bitmap is the fix DESIGN.md §10.5 measured the need for:
+/// an approximate retriever returns its own top-N, so confining a query has
+/// to happen inside the search and not after it.
+///
+/// Three states are worth separating, and the middle one is the trap. A
+/// store with no environments recorded must search all of it — filtering
+/// there would answer nothing for every query, on an index that is
+/// otherwise perfectly good. A store that has environments and not the one
+/// asked for must answer nothing, because that is true.
+#[test]
+fn an_environment_confines_the_search_to_its_own_chunks() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("man");
+    std::fs::create_dir_all(&source)?;
+    let pages = corpus(&source, 200, 3)?;
+
+    let dir = temp.path().join("vectors");
+    let mut store = VectorStore::open(&dir, Cheap)?;
+    store.index_pages(&pages)?;
+    store.commit()?;
+
+    let query = "the 2nd way to change how padded7 reads its input";
+    let whole = store.search(query, 20, None)?;
+    assert!(!whole.is_empty());
+
+    // Nothing recorded yet: a named environment is not an empty one.
+    assert_eq!(
+        store.search(query, 20, Some("host"))?,
+        whole,
+        "a store with no environments recorded searches all of it"
+    );
+    assert_eq!(store.environment_len("host")?, None);
+
+    let half: Vec<String> = pages[..100]
+        .iter()
+        .flat_map(|page| page.chunks.iter().map(|chunk| chunk.chunk_id.clone()))
+        .collect();
+    assert!(
+        whole.iter().any(|hit| !half.contains(&hit.chunk_id)),
+        "the unconfined search must reach outside the half, or this proves nothing"
+    );
+
+    store.set_environment("half", &half)?;
+    let reach = store.environment_len("half")?.expect("recorded");
+    assert!(
+        reach > 0 && reach < store.len(),
+        "{reach} of {}",
+        store.len()
+    );
+
+    let confined = store.search(query, 20, Some("half"))?;
+    assert!(!confined.is_empty());
+    for hit in &confined {
+        assert!(
+            half.contains(&hit.chunk_id),
+            "{} is outside the environment",
+            hit.chunk_id
+        );
+    }
+
+    // Now that one is recorded, an unknown environment reaches nothing.
+    assert!(store.search(query, 20, Some("elsewhere"))?.is_empty());
+
+    // And forgetting it puts the store back to searching all of it, because
+    // it was the only one.
+    store.forget_environment("half")?;
+    assert_eq!(store.search(query, 20, Some("half"))?, whole);
     Ok(())
 }

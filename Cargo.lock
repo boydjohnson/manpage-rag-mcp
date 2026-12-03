@@ -4264,6 +4264,7 @@ dependencies = [
  "man-index",
  "man-parser",
  "rand 0.10.4",
+ "roaring",
  "tempfile",
  "thiserror 2.0.21",
  "tokenizers",

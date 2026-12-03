@@ -8,6 +8,7 @@ use heed::{CommitOrAbort, Database, Env, EnvOpenOptions};
 use man_index::semantic::{SemanticHit, SemanticIndex};
 use man_parser::ManPage;
 use rand::SeedableRng;
+use roaring::RoaringBitmap;
 
 use crate::{Embedder, Error, Result, passage};
 
@@ -27,6 +28,18 @@ const FLUSH_EVERY: usize = 2_048;
 /// irreproducible is untestable.
 const SEED: u64 = 0x6d616e2d726167;
 
+/// How much of arroy's node budget to buy by default.
+///
+/// §3.7.12 measured this knob and left it off, because at the time it won no
+/// cases: the approximate search returned 84.9% of the true window and the
+/// 15% it lost happened not to be any labelled answer. That was a property
+/// of one corpus's trees, not of the retriever, and §10.5 found it out the
+/// hard way — adding 8,675 vectors reshuffled the trees, and three labelled
+/// answers fell out of the window for no other reason. At ×4 they come back
+/// and the scan is flat from there, so this is the cheapest point on a
+/// plateau rather than a peak. DESIGN.md §3.7.12, §10.5.
+const OVERSAMPLING: usize = 4;
+
 /// Passage id, big-endian so LMDB's byte order is also numeric order.
 type PassageId = U32<heed::byteorder::BigEndian>;
 
@@ -41,6 +54,10 @@ pub struct VectorStore<E> {
     passages: Database<'static, Str, Bytes>,
     /// Small scalars: the next passage id, the model that wrote the vectors.
     state: Database<'static, Str, Str>,
+    /// Environment name to the passage ids it can reach, as a serialized
+    /// roaring bitmap — arroy's own candidate type, so the query path does
+    /// no conversion. DESIGN.md §10.5.
+    candidates: Database<'static, Str, Bytes>,
     embedder: E,
     /// Multiplies arroy's `search_k`, which decides how much of the corpus a
     /// query actually scores. See [`Self::with_oversampling`].
@@ -73,14 +90,14 @@ impl<E: Embedder> VectorStore<E> {
         let env = unsafe {
             EnvOpenOptions::new()
                 .map_size(MAP_SIZE)
-                .max_dbs(4)
+                .max_dbs(5)
                 .open(dir)
         }?;
 
         // heed 0.23 hands out databases only from inside this closure, and
         // only makes them `'static` once the creating transaction commits.
         let wtxn = env.write_txn()?;
-        let (vectors, owner, passages, state) = env
+        let (vectors, owner, passages, state, candidates) = env
             .create_databases_and_commit(wtxn, |dbo, wtxn| {
                 let vectors = dbo
                     .database_options()
@@ -90,8 +107,9 @@ impl<E: Embedder> VectorStore<E> {
                 let owner = dbo.create_database::<PassageId, Str>(wtxn, Some("owner"))?;
                 let passages = dbo.create_database::<Str, Bytes>(wtxn, Some("passages"))?;
                 let state = dbo.create_database::<Str, Str>(wtxn, Some("state"))?;
+                let candidates = dbo.create_database::<Str, Bytes>(wtxn, Some("candidates"))?;
                 Ok::<_, heed::Error>(CommitOrAbort::<_, ()>::Commit((
-                    vectors, owner, passages, state,
+                    vectors, owner, passages, state, candidates,
                 )))
             })?
             .unwrap_commit();
@@ -120,8 +138,9 @@ impl<E: Embedder> VectorStore<E> {
             owner,
             passages,
             state,
+            candidates,
             embedder,
-            oversampling: None,
+            oversampling: std::num::NonZeroUsize::new(OVERSAMPLING),
             tree_count: None,
             search_k: None,
             next_id,
@@ -130,13 +149,16 @@ impl<E: Embedder> VectorStore<E> {
         })
     }
 
-    /// Scale how much of the corpus a query scores.
+    /// Scale how much of the corpus a query scores, overriding
+    /// [`OVERSAMPLING`].
     ///
     /// arroy inspects `search_k` nodes and defaults it to `n_trees × count`,
     /// which on this corpus returns 84.9% of the true candidate window and
     /// as little as 36% on the worst query — losing 28 of the chunks that
     /// belong in a window's first six, summed over the labelled set. This
-    /// multiplies that budget. DESIGN.md §3.7.12.
+    /// multiplies that budget, and passing 1 asks for arroy's own default,
+    /// which is what the recall diagnostics compare against.
+    /// DESIGN.md §3.7.12.
     #[must_use]
     pub fn with_oversampling(mut self, oversampling: std::num::NonZeroUsize) -> Self {
         self.oversampling = Some(oversampling);
@@ -220,8 +242,23 @@ impl<E: Embedder> VectorStore<E> {
 }
 
 impl<E: Embedder> SemanticIndex for VectorStore<E> {
-    fn search(&self, query: &str, limit: usize) -> man_index::Result<Vec<SemanticHit>> {
-        self.hits_for(query, limit)
+    fn search(
+        &self,
+        query: &str,
+        limit: usize,
+        environment: Option<&str>,
+    ) -> man_index::Result<Vec<SemanticHit>> {
+        self.hits_with(query, limit, None, environment)
+            .map_err(|error| man_index::Error::Semantic(Box::new(error)))
+    }
+
+    fn set_environment(&mut self, name: &str, chunk_ids: &[String]) -> man_index::Result<()> {
+        self.record_environment(name, chunk_ids)
+            .map_err(|error| man_index::Error::Semantic(Box::new(error)))
+    }
+
+    fn forget_environment(&mut self, name: &str) -> man_index::Result<()> {
+        self.drop_environment(name)
             .map_err(|error| man_index::Error::Semantic(Box::new(error)))
     }
 
@@ -306,10 +343,6 @@ impl<E: Embedder> VectorStore<E> {
         Ok(())
     }
 
-    fn hits_for(&self, query: &str, limit: usize) -> Result<Vec<SemanticHit>> {
-        self.hits_with(query, limit, None)
-    }
-
     /// [`SemanticIndex::search`] with arroy's accuracy knob exposed.
     ///
     /// `search_k` is how many nodes the query may inspect, and it defaults to
@@ -323,6 +356,7 @@ impl<E: Embedder> VectorStore<E> {
         query: &str,
         limit: usize,
         search_k: Option<std::num::NonZeroUsize>,
+        environment: Option<&str>,
     ) -> Result<Vec<SemanticHit>> {
         if limit == 0 {
             return Ok(Vec::new());
@@ -332,11 +366,20 @@ impl<E: Embedder> VectorStore<E> {
             return Ok(Vec::new());
         };
         let vector = self.embedder.embed_query(query)?;
+        // Declared before the query builder that borrows it, so it outlives
+        // the borrow.
+        let candidates = match environment {
+            Some(name) => self.candidates_for(&rtxn, name)?,
+            None => None,
+        };
 
         // Over-fetch, because several passages of one chunk may all match and
         // they collapse to one result. A page documenting twenty flags would
         // otherwise fill the whole list with itself.
         let mut query_builder = reader.nns(limit.saturating_mul(4).max(limit));
+        if let Some(candidates) = &candidates {
+            query_builder.candidates(candidates);
+        }
         if let Some(search_k) = search_k.or(self.search_k) {
             query_builder.search_k(search_k);
         } else if let Some(oversampling) = self.oversampling {
@@ -416,6 +459,73 @@ impl<E: Embedder> VectorStore<E> {
             }
         }
         Ok(out)
+    }
+
+    /// Record which passages an environment can reach, as the bitmap arroy
+    /// filters with.
+    ///
+    /// The chunk ids come from the metadata store, which is the only half of
+    /// the index that knows what a claim is; this half knows which passages
+    /// belong to a chunk. Neither could build this alone, which is why it
+    /// crosses the boundary as a chunk list rather than as a query.
+    fn record_environment(&mut self, name: &str, chunk_ids: &[String]) -> Result<()> {
+        let mut wtxn = self.env.write_txn()?;
+        let mut bitmap = RoaringBitmap::new();
+        for chunk_id in chunk_ids {
+            bitmap.extend(read_ids(self.passages.get(&wtxn, chunk_id)?));
+        }
+        let mut raw = Vec::with_capacity(bitmap.serialized_size());
+        bitmap
+            .serialize_into(&mut raw)
+            .map_err(|source| Error::Io {
+                path: name.into(),
+                source,
+            })?;
+        self.candidates.put(&mut wtxn, name, &raw)?;
+        wtxn.commit()?;
+        Ok(())
+    }
+
+    fn drop_environment(&mut self, name: &str) -> Result<()> {
+        let mut wtxn = self.env.write_txn()?;
+        self.candidates.delete(&mut wtxn, name)?;
+        wtxn.commit()?;
+        Ok(())
+    }
+
+    /// The candidate bitmap for an environment, or `None` for no filter.
+    ///
+    /// `None` means two different things on purpose, and the difference is
+    /// the one that matters. A store with *no* environments recorded at all
+    /// predates them, or belongs to an index that never ran a reindex after
+    /// gaining them: filtering there would answer nothing for every query,
+    /// which is the same silent catastrophe an empty name table would have
+    /// been, so it searches everything instead. A store that does have
+    /// environments and not this one answers nothing, because that is the
+    /// truthful answer — an environment with no recorded reach reaches
+    /// nothing, and the metadata store says the same.
+    fn candidates_for(&self, rtxn: &heed::RoTxn, name: &str) -> Result<Option<RoaringBitmap>> {
+        if self.candidates.is_empty(rtxn)? {
+            return Ok(None);
+        }
+        let Some(raw) = self.candidates.get(rtxn, name)? else {
+            return Ok(Some(RoaringBitmap::new()));
+        };
+        Ok(Some(RoaringBitmap::deserialize_from(raw).map_err(
+            |source| Error::Io {
+                path: name.into(),
+                source,
+            },
+        )?))
+    }
+
+    /// How many passages an environment can reach, for the diagnostics.
+    pub fn environment_len(&self, name: &str) -> Result<Option<u64>> {
+        let rtxn = self.env.read_txn()?;
+        if self.candidates.is_empty(&rtxn)? {
+            return Ok(None);
+        }
+        Ok(self.candidates_for(&rtxn, name)?.map(|bitmap| bitmap.len()))
     }
 
     /// How many trees the build produced, which is what `search_k` is a
