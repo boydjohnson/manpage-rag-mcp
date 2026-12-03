@@ -17,6 +17,7 @@
 //! ```
 
 pub mod discover;
+pub mod environment;
 pub mod flags;
 pub mod headings;
 pub mod model;
@@ -24,6 +25,7 @@ pub mod page;
 pub mod roff;
 
 pub use discover::{ManFile, PageGroup, discover, man_roots, parse_file_name, resolve};
+pub use environment::{Environment, HOST, Origin, SYSTEM, environments};
 pub use model::{
     FlagEntry, MacroSet, ManPage, ManPageId, ManRef, ManSectionChunk, Section, chunk_id,
 };
