@@ -299,6 +299,36 @@ impl MetaStore {
     }
 
     /// Bodies and locations for a set of chunk ids, keyed by id.
+    /// How many pages name each of `pages` in their SEE ALSO.
+    ///
+    /// The manual's own citation count, which is the only signal in the
+    /// corpus for a page mattering more than a page that uses the same
+    /// words. `nohup(1)` is cited 89 times on this host, `ls(1)` 36,
+    /// `grep(1)` 19, `tail(1)` 5, and the third-party tools that keep
+    /// beating them are cited not at all.
+    ///
+    /// Counted over `see_also` as written, so a citation of a page this host
+    /// does not carry still counts towards the cited page if it arrives
+    /// under an alias — `page_names` is not joined here, because a reference
+    /// to `slogin(1)` is a reference to that name, and resolving it would
+    /// make a page's score depend on how many of its own aliases other
+    /// pages happen to use.
+    pub fn indegree(&self, pages: &[(String, Section)]) -> Result<HashMap<(String, String), u32>> {
+        let mut out = HashMap::with_capacity(pages.len());
+        let mut statement = self.conn.prepare_cached(
+            "SELECT count(*) FROM see_also WHERE target_name = ?1 AND target_section = ?2",
+        )?;
+        for (name, section) in pages {
+            let key = (name.clone(), section.as_str().to_string());
+            if out.contains_key(&key) {
+                continue;
+            }
+            let count: u32 = statement.query_row(params![name, section.as_str()], |row| row.get(0))?;
+            out.insert(key, count);
+        }
+        Ok(out)
+    }
+
     pub fn chunks_by_id(&self, ids: &[String]) -> Result<HashMap<String, ChunkRow>> {
         let mut out = HashMap::with_capacity(ids.len());
         let mut statement = self.conn.prepare_cached(

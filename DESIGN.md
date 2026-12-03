@@ -650,6 +650,100 @@ of 74 still miss, down from 24. And:
   ...
 ```
 
+### 3.7.7 What the misses are made of, and the manual's own citations
+
+The pass/fail columns cannot say *why* a case failed, so `--depth` asks the
+one question that matters: for every miss, re-run the search 50 deep and
+report where the right answer actually was. A page at rank 9 is a ranking
+problem; a page absent from a 400-candidate search is a retrieval problem;
+nothing that fixes one will touch the other.
+
+```
+8 ranking (fetched and ordered too low), 15 retrieval (not in 50 hits at all)
+```
+
+Two thirds were **retrieval**, which reframed the work. `grep(1)` for "ignore
+case while searching" was not ranked badly — it was not fetched. The page is
+indexed, the chunk is there, and the entry reads *"-i, --ignore-case: Perform
+case insensitive matching. By default, grep is case sensitive."* — which is
+about as close to the query as text gets. It loses because several hundred
+pages on this host document an ignore-case flag in nearly identical words,
+and nothing in the corpus says `grep` is the one anybody means. Same story
+for `tail(1)`, `strings(1)` and `nohup(1)`.
+
+That is a question about a page mattering, and the corpus turns out to
+contain an answer to it: **the manual cites itself.** `see_also` holds 49,467
+references, 79% of which resolve to a page this host carries, and the
+distribution is exactly the missing signal —
+
+```
+nohup(1)  89     more(1)   0
+ls(1)     36     brew(1)   0
+grep(1)   19     typog-grep(1)  0
+tail(1)    5     mlpack_range_search(1)  0
+```
+
+— the third-party tools that keep winning are cited by nothing at all.
+
+The boost saturates: a page cited `d` times is multiplied by `1 + importance
+× d/(d+10)`. Logarithmic was the first instinct and is wrong here, because
+`xcb-requests(3)` is cited 2,220 times and `curses(3X)` 829 against
+`grep(1)`'s 19 — an unbounded term hands the ranking to whichever library
+documents itself most thoroughly, which is the bias §3.7.5 exists to undo.
+
+The two surviving knobs interact, so they were scanned jointly:
+
+| qualified | cited | found | recall@6 | MRR@6 |
+| --- | --- | --- | --- | --- |
+| 0.80 | — | 51 | 68.9% | 0.495 |
+| 0.80 | 0.2 | 52 | 70.3% | 0.527 |
+| **0.80** | **0.4** | **53** | **71.6%** | **0.520** |
+| 0.80 | 0.6 | 54 | 73.0% | 0.521 |
+| 0.65 | 0.2 | 53 | 71.6% | 0.539 |
+| 0.50 | 0.2 | 54 | 73.0% | **0.543** |
+
+The set's favourite is `qualified 0.50`, again, and it is again unusable.
+Asked `openssl function to free an x509 certificate` it returns **six gnutls
+pages and no OpenSSL page at all**; at 0.65 gnutls takes the first two
+places. The wider window did not rescue it. This is the second time the set
+has preferred a setting that breaks a query it does not contain, which is
+worth saying plainly: on this one knob the set is not a weak signal, it is a
+*biased* one, and it will keep pointing the same wrong way however much the
+rest of the system improves.
+
+So `qualified` stays 0.8 and the citation weight is chosen inside it. The
+ridge there is 51, 52, 51, 53, 54, 52, 52 cases across 0.1 → 1.5: no value
+in 0.2–0.6 is distinguishable from another at ±1 case, and 0.6 is a
+single-point peak with 0.4 and 0.8 below it. 0.4 is the middle of the band,
+and the low end is the safe end for the same reason as before — a bigger
+boost lets a famous page intrude where it was not wanted, and `ls(1)`
+already arrives at rank 4 for "list the entries of a directory from c".
+
+Shipped:
+
+| | recall@6 | MRR@6 |
+| --- | --- | --- |
+| lexical only | 52.7% | 0.429 |
+| **hybrid** | **71.6%** | **0.520** |
+
+against 45.9%/0.314 and 59.5%/0.422 before §3.7.4. Citations lift the
+lexical-only half by 0.084 of MRR on their own, which matters for a host
+with no model: it is a signal neither retriever can see.
+
+Twenty-one cases of 74 still miss, now 7 ranking and 14 retrieval. The
+retrieval fourteen are the real remainder, and they are not a ranking
+problem at all: an embedding of "copy a file and keep its timestamps" does
+not reach `cp(1)`, because `cp(1)`'s own text never says "timestamps" — it
+says `-p` preserves "modification time". That is a vocabulary gap between
+the question and the manual, and no re-weighting of a candidate list that
+does not contain `cp(1)` can close it.
+
+One oddity recorded rather than explained: `write formatted output without
+overflowing the buffer` is found at **rank 1** by the `--depth` probe, which
+searches at over-fetch 8, and missed entirely at the shipped over-fetch 16.
+That is the same non-monotonicity §3.7.6 noted at ×8 and still has no
+account.
+
 ## 4. Data model
 
 ```rust
@@ -771,7 +865,8 @@ Two stages follow fusion, both configurable and both chosen by measurement:
 each retriever contributes `limit × 16` candidates (§3.7.6 — the strongest
 single lever found, worth six cases), and a prior over pages re-weights the
 fused score before the final ordering, penalising an ecosystem's private
-sections at 0.8 (§3.7.5). The prior can only reorder the window, never reach
+sections at 0.8 and boosting a page by how often the rest of the manual
+cites it (§3.7.5, §3.7.7). The prior can only reorder the window, never reach
 outside it, which is why the two were measured together.
 
 The weights are **not** equal: lexical 0.8 against semantic 1.0, which
@@ -1311,12 +1406,15 @@ is a more likely answer than `gh-search-repos(1)`.
    `--grid` re-ask all of it on another corpus; `--grid` exists because
    these three settings were shown to interact, so one-at-a-time scans
    stopped being trustworthy.
-3. **The remaining 19 misses**, which no longer have one shape. With
-   sections and the window dealt with, what is left is mostly the wrong
-   *command* winning — `more(1)` for case-insensitive searching,
-   `git-replace(1)` for replacing a process — and that looks like a
-   question about page importance, for which this corpus carries no signal
-   yet.
+3. **The vocabulary gap**, which is what the remaining misses mostly are.
+   §3.7.7 split them: 7 of 21 are ranking, 14 are retrieval — the right
+   page is not in a 400-candidate window, because the question and the page
+   do not share the words. "copy a file and keep its timestamps" cannot
+   reach `cp(1)`, whose text says `-p` preserves "modification time". The
+   page-importance half of this item is done (the manual's own SEE ALSO
+   citations, worth two cases and 0.025 MRR); this half needs the query or
+   the passage to be expanded, not re-weighted, and that is a bigger change
+   than anything so far.
 4. **Quantization** (§9.4.1), a recall question that now has a recall number
    to be judged against.
 5. **The `.so` alias mechanism**, the other way the manual aliases a page:

@@ -122,6 +122,16 @@ fn query(dir: &str, extra: &[String]) -> anyhow::Result<()> {
             // how to tell a page the ranking demoted from one the retrievers
             // never fetched at all.
             limit = extra.next().and_then(|n| n.parse().ok()).unwrap_or(limit);
+        } else if arg == "--cited" {
+            let value = extra
+                .next()
+                .and_then(|spec| spec.parse().ok())
+                .unwrap_or(0.0);
+            eprintln!("prior importance {value}");
+            index.set_prior(man_index::prior::Prior {
+                importance: value,
+                ..index.prior()
+            });
         } else if arg == "--qualified" {
             let value = extra
                 .next()

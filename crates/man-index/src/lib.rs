@@ -349,6 +349,21 @@ impl ManIndex {
             .split_whitespace()
             .map(|word| word.to_lowercase())
             .collect();
+        // Citation counts, fetched for the candidate pages only — one query
+        // per distinct page in the window, not per chunk, and not at all
+        // unless the prior asks for them.
+        let indegree = if self.prior.needs_indegree() {
+            let mut pages: Vec<(String, Section)> = rows
+                .values()
+                .map(|row| (row.page_name.clone(), row.section.clone()))
+                .collect();
+            pages.sort();
+            pages.dedup();
+            self.meta.indegree(&pages)?
+        } else {
+            std::collections::HashMap::new()
+        };
+
         let mut ranked: Vec<(String, f32)> = Vec::with_capacity(candidates.len());
         for (chunk_id, score) in fused.into_iter().take(limit * self.fusion.over_fetch) {
             // A chunk deleted since the last commit can still be in the
@@ -359,8 +374,12 @@ impl ManIndex {
             let weight = if self.prior.is_identity() {
                 1.0
             } else {
+                let cited = indegree
+                    .get(&(row.page_name.clone(), row.section.as_str().to_string()))
+                    .copied()
+                    .unwrap_or(0);
                 self.prior
-                    .weight(&row.page_name, &row.section, &page_terms)
+                    .weight(&row.page_name, &row.section, &page_terms, cited)
             };
             ranked.push((chunk_id, score * weight));
         }

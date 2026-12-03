@@ -34,6 +34,9 @@ fn main() -> anyhow::Result<()> {
     if args.iter().any(|arg| arg == "--grid") {
         return sweep(dir, Scan::Grid);
     }
+    if args.iter().any(|arg| arg == "--depth") {
+        return depth(dir);
+    }
     run(dir, verbose)
 }
 
@@ -48,6 +51,83 @@ enum Scan {
     Priors,
     /// Weights × over-fetch × prior together, because they interact.
     Grid,
+}
+
+#[cfg(not(have_onnx_model))]
+fn depth(_dir: &str) -> anyhow::Result<()> {
+    eprintln!("no model: see crates/man-embed/models/README.md");
+    Ok(())
+}
+
+/// For every case the shipped configuration misses, where the right answer
+/// actually is.
+///
+/// The one question worth asking of a miss, and the one the pass/fail
+/// columns cannot answer: a page sitting at rank 9 is a ranking problem and
+/// a page that is nowhere in a 300-deep search is a retrieval problem, and
+/// nothing that fixes one will touch the other.
+#[cfg(have_onnx_model)]
+fn depth(dir: &str) -> anyhow::Result<()> {
+    use man_embed::{BgeSmall, VectorStore};
+    use man_index::ManIndex;
+    use man_index::query::{DEFAULT_SEARCH_LIMIT, SearchRequest};
+    use man_index::{eval, rrf};
+
+    const DEEP: usize = 50;
+
+    let dir = std::path::Path::new(dir);
+    let cases = eval::cases();
+    let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("models/bge-small-en-v1.5/tokenizer.json");
+    let store = VectorStore::open(&dir.join("vectors"), BgeSmall::new(&tokenizer)?)?;
+    let mut index = ManIndex::open(dir.join("index"))?.with_semantic(Box::new(store));
+
+    let shipped = eval::score(&index, &cases, DEFAULT_SEARCH_LIMIT)?;
+    let missed: Vec<&eval::Case> = shipped
+        .misses()
+        .iter()
+        .filter_map(|outcome| cases.iter().find(|case| case.intent == outcome.intent))
+        .collect();
+    println!("{} misses at {DEFAULT_SEARCH_LIMIT}, looked for at {DEEP}\n", missed.len());
+
+    // Deep search widens the window as well as the result, so a page the
+    // shipped window cannot hold may still be found here; that is the
+    // distinction being drawn, not a confound.
+    index.set_fusion(rrf::Fusion {
+        over_fetch: 8,
+        ..rrf::Fusion::default()
+    });
+
+    let mut ranking = 0;
+    let mut retrieval = 0;
+    for case in &missed {
+        let hits = index.search(&SearchRequest::new(&case.intent).with_limit(DEEP))?;
+        let found = hits
+            .iter()
+            .position(|hit| case.accept.iter().any(|(name, section)| {
+                name == &hit.page_name && section == &hit.section
+            }));
+        let wanted: Vec<String> = case
+            .accept
+            .iter()
+            .map(|(name, section)| format!("{name}({section})"))
+            .collect();
+        match found {
+            Some(at) => {
+                ranking += 1;
+                println!("  rank {:>3}  {}  -> {}", at + 1, case.intent, wanted.join(" "));
+            }
+            None => {
+                retrieval += 1;
+                println!("  absent    {}  -> {}", case.intent, wanted.join(" "));
+            }
+        }
+    }
+    println!(
+        "\n{ranking} ranking (the answer is fetched and ordered too low), \
+         {retrieval} retrieval (not in {DEEP} hits at all)"
+    );
+    Ok(())
 }
 
 #[cfg(not(have_onnx_model))]
@@ -249,6 +329,22 @@ fn prior_scan() -> Vec<(String, man_index::prior::Prior)> {
             },
         ));
     }
+    for importance in [0.1, 0.2, 0.4, 0.8, 1.5] {
+        rows.push((
+            format!("cited {importance:.1}"),
+            Prior {
+                importance,
+                ..Prior::none()
+            },
+        ));
+        rows.push((
+            format!("qual .8 + cited {importance:.1}"),
+            Prior {
+                importance,
+                ..Prior::default()
+            },
+        ));
+    }
     for exact_name in [1.5, 3.0] {
         rows.push((
             format!("exact name {exact_name:.1}"),
@@ -264,25 +360,39 @@ fn prior_scan() -> Vec<(String, man_index::prior::Prior)> {
         Prior {
             qualified: 0.5,
             command: 1.25,
-            exact_name: 1.0,
+            ..Prior::none()
         },
     ));
     rows.push((
         "qualified .5 + name 1.5".to_string(),
         Prior {
             qualified: 0.5,
-            command: 1.0,
             exact_name: 1.5,
+            ..Prior::none()
         },
     ));
     rows.push((
         "qualified .9 + name 1.5".to_string(),
         Prior {
             qualified: 0.9,
-            command: 1.0,
             exact_name: 1.5,
+            ..Prior::none()
         },
     ));
+    // The two that survived, jointly: they interact, and the citation ridge
+    // is too bumpy on 74 cases to read one knob at a time.
+    for qualified in [0.8, 0.65, 0.5] {
+        for importance in [0.2, 0.3, 0.4, 0.6] {
+            rows.push((
+                format!("qual {qualified:.2} cited {importance:.1}"),
+                Prior {
+                    qualified,
+                    importance,
+                    ..Prior::none()
+                },
+            ));
+        }
+    }
     rows
 }
 

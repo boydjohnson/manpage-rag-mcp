@@ -72,6 +72,16 @@ pub struct Prior {
     pub command: f32,
     /// Applied to a page whose name is one of the query's own words.
     pub exact_name: f32,
+    /// Strength of the SEE ALSO citation boost, saturating.
+    ///
+    /// A page cited by `d` others is multiplied by `1 + importance *
+    /// d/(d+10)`, so the boost approaches `1 + importance` and never runs
+    /// away. Saturating rather than logarithmic on purpose: `curses(3X)` is
+    /// cited 829 times and `xcb-requests(3)` 2,220, against `grep(1)`'s 19,
+    /// and an unbounded term would hand the corpus to whichever library
+    /// documents itself most thoroughly — which is the bias this whole
+    /// section is trying to undo, not amplify.
+    pub importance: f32,
 }
 
 impl Default for Prior {
@@ -89,10 +99,23 @@ impl Default for Prior {
     /// `perlfaq5(1)` and `perlmod(1)` above `File::Copy(3pm)`, and 0.75
     /// drops `X509_new(3ssl)` out of the six for `openssl function to free
     /// an x509 certificate` in favour of three gnutls pages. 0.8 leaves both
-    /// of those queries intact.
+    /// of those queries intact. The wider window of §3.7.6 did not change
+    /// that: at 0.65 `gnutls` takes the first two places for the OpenSSL
+    /// question, and at 0.50 there is no OpenSSL page in the six at all,
+    /// while the set goes on rewarding both.
+    ///
+    /// `importance` 0.4 is the SEE ALSO citation boost of §3.7.7, worth two
+    /// more cases on top. The ridge is bumpy — 51, 52, 51, 53, 54, 52, 52
+    /// cases across 0.1 to 1.5 — so no value in 0.2–0.6 is distinguishable
+    /// from another on 74 cases, and 0.4 is the middle of that band rather
+    /// than its best row. The low end is also the safe end for the same
+    /// reason as above: a bigger boost lets a famous page intrude on a
+    /// question that was not about it, and `ls(1)` already appears at rank 4
+    /// for "list the entries of a directory from c".
     fn default() -> Self {
         Self {
             qualified: 0.8,
+            importance: 0.4,
             ..Self::none()
         }
     }
@@ -104,12 +127,21 @@ impl Prior {
             qualified: 1.0,
             command: 1.0,
             exact_name: 1.0,
+            importance: 0.0,
         }
     }
 
     /// Whether this prior would change any ordering.
     pub fn is_identity(&self) -> bool {
-        self.qualified == 1.0 && self.command == 1.0 && self.exact_name == 1.0
+        self.qualified == 1.0
+            && self.command == 1.0
+            && self.exact_name == 1.0
+            && self.importance == 0.0
+    }
+
+    /// Whether the caller needs to supply citation counts at all.
+    pub fn needs_indegree(&self) -> bool {
+        self.importance != 0.0
     }
 
     /// The multiplier for one page.
@@ -117,7 +149,7 @@ impl Prior {
     /// `terms` are the query's text words, already lowercased by the caller
     /// — the flag tokens are not here, because a flag is matched as a flag
     /// and never looks like a page name.
-    pub fn weight(&self, name: &str, section: &Section, terms: &[String]) -> f32 {
+    pub fn weight(&self, name: &str, section: &Section, terms: &[String], indegree: u32) -> f32 {
         let mut weight = 1.0;
         if !section.suffix().is_empty() {
             weight *= self.qualified;
@@ -126,6 +158,10 @@ impl Prior {
         }
         if self.exact_name != 1.0 && terms.iter().any(|term| term == &name.to_lowercase()) {
             weight *= self.exact_name;
+        }
+        if self.importance != 0.0 {
+            let cited = indegree as f32;
+            weight *= 1.0 + self.importance * cited / (cited + 10.0);
         }
         weight
     }
@@ -144,7 +180,7 @@ mod tests {
         let prior = Prior::none();
         assert!(prior.is_identity());
         for section in ["1", "3", "3pm", "n", "8"] {
-            let weight = prior.weight("tar", &Section::new(section), &terms(&["tar"]));
+            let weight = prior.weight("tar", &Section::new(section), &terms(&["tar"]), 0);
             assert_eq!(weight, 1.0, "{section}");
         }
     }
@@ -160,14 +196,14 @@ mod tests {
         // decides.
         for section in ["3pm", "3ssl", "3tcl", "3o", "3G", "n", "1ssl", "7ssl"] {
             assert_eq!(
-                prior.weight("whatever", &Section::new(section), &[]),
+                prior.weight("whatever", &Section::new(section), &[], 0),
                 0.5,
                 "{section}"
             );
         }
         for section in ["1", "2", "3", "5", "7", "8"] {
             assert_eq!(
-                prior.weight("whatever", &Section::new(section), &[]),
+                prior.weight("whatever", &Section::new(section), &[], 0),
                 1.0,
                 "{section}"
             );
@@ -183,10 +219,10 @@ mod tests {
             command: 2.0,
             ..Prior::none()
         };
-        assert_eq!(prior.weight("x", &Section::new("1ssl"), &[]), 0.5);
-        assert_eq!(prior.weight("x", &Section::new("1"), &[]), 2.0);
-        assert_eq!(prior.weight("x", &Section::new("8"), &[]), 2.0);
-        assert_eq!(prior.weight("x", &Section::new("3"), &[]), 1.0);
+        assert_eq!(prior.weight("x", &Section::new("1ssl"), &[], 0), 0.5);
+        assert_eq!(prior.weight("x", &Section::new("1"), &[], 0), 2.0);
+        assert_eq!(prior.weight("x", &Section::new("8"), &[], 0), 2.0);
+        assert_eq!(prior.weight("x", &Section::new("3"), &[], 0), 1.0);
     }
 
     #[test]
@@ -197,9 +233,9 @@ mod tests {
         };
         // The caller lowercases the query; page names keep their own case,
         // so DBI(3pm) has to match a query word "dbi".
-        assert_eq!(prior.weight("DBI", &Section::new("3pm"), &terms(&["dbi"])), 3.0);
-        assert_eq!(prior.weight("tar", &Section::new("1"), &terms(&["tar"])), 3.0);
-        assert_eq!(prior.weight("tar", &Section::new("1"), &terms(&["untar"])), 1.0);
+        assert_eq!(prior.weight("DBI", &Section::new("3pm"), &terms(&["dbi"]), 0), 3.0);
+        assert_eq!(prior.weight("tar", &Section::new("1"), &terms(&["tar"]), 0), 3.0);
+        assert_eq!(prior.weight("tar", &Section::new("1"), &terms(&["untar"]), 0), 1.0);
     }
 
     #[test]
@@ -212,8 +248,8 @@ mod tests {
             ..Prior::none()
         };
         let query = terms(&["make", "a", "file", "readable", "by", "everyone"]);
-        assert_eq!(prior.weight("make", &Section::new("1"), &query), 3.0);
-        assert_eq!(prior.weight("file", &Section::new("1"), &query), 3.0);
+        assert_eq!(prior.weight("make", &Section::new("1"), &query, 0), 3.0);
+        assert_eq!(prior.weight("file", &Section::new("1"), &query, 0), 3.0);
     }
 
     #[test]
@@ -232,6 +268,10 @@ mod tests {
         // No opinion about commands or names: both were measured and lost.
         assert_eq!(prior.command, 1.0);
         assert_eq!(prior.exact_name, 1.0);
+        // Citations are on, and bounded well below the section penalty so
+        // that being famous cannot undo being in the wrong namespace.
+        assert!(prior.importance > 0.0);
+        assert!(1.0 + prior.importance < 1.0 / prior.qualified * 1.2);
     }
 
     #[test]
@@ -244,9 +284,26 @@ mod tests {
         let sections = ["n", "3tcl", "3tcl", "3tcl"];
         let weights: Vec<f32> = sections
             .iter()
-            .map(|section| prior.weight("x", &Section::new(*section), &[]))
+            .map(|section| prior.weight("x", &Section::new(*section), &[], 0))
             .collect();
         assert!(weights.windows(2).all(|pair| pair[0] == pair[1]), "{weights:?}");
+    }
+
+    #[test]
+    fn the_citation_boost_saturates() {
+        let prior = Prior {
+            importance: 0.5,
+            ..Prior::none()
+        };
+        let at = |cited| prior.weight("x", &Section::new("1"), &[], cited);
+        // Uncited is untouched; the boost rises and then stops.
+        assert_eq!(at(0), 1.0);
+        assert!(at(5) < at(19) && at(19) < at(89));
+        assert!(at(89) < 1.5, "{}", at(89));
+        // The point of saturating: curses(3X) is cited 829 times and
+        // xcb-requests(3) 2,220 against grep(1)'s 19, and they must not be
+        // able to buy their way to the top with citations alone.
+        assert!(at(2220) - at(89) < 0.06, "{} vs {}", at(2220), at(89));
     }
 
     #[test]
@@ -255,11 +312,12 @@ mod tests {
             qualified: 0.5,
             command: 1.0,
             exact_name: 4.0,
+            importance: 0.0,
         };
         // DBI(3pm) asked for by name: penalised for its namespace and
         // boosted for being exactly what was asked for.
         assert_eq!(
-            prior.weight("DBI", &Section::new("3pm"), &terms(&["dbi"])),
+            prior.weight("DBI", &Section::new("3pm"), &terms(&["dbi"]), 0),
             2.0
         );
     }
