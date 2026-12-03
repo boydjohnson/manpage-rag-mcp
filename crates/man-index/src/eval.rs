@@ -137,6 +137,16 @@ pub struct Report {
     /// Cases where an accepted page was in the top `limit`.
     pub found: usize,
     pub mrr: f32,
+    /// Scored cases whose returned hits were not all distinctly scored.
+    ///
+    /// Not a quality measure — a descriptive one. A tie in the returned list
+    /// means the order of those hits was settled by
+    /// [`crate::rrf::TieBreak`] rather than by either retriever, so this
+    /// counts how much of the ranking the fusion rule declined to decide.
+    pub tied: usize,
+    /// Returned hits that shared a score with another returned hit, summed
+    /// over the scored cases.
+    pub tied_hits: usize,
     pub outcomes: Vec<Outcome>,
 }
 
@@ -196,6 +206,11 @@ pub fn score(index: &ManIndex, cases: &[Case], limit: usize) -> Result<Report> {
         }
 
         report.scored += 1;
+        let shared = tied_hits(&hits);
+        if shared > 0 {
+            report.tied += 1;
+            report.tied_hits += shared;
+        }
         let rank = hits
             .iter()
             .position(|hit| case.answers(&hit.page_name, &hit.section))
@@ -220,6 +235,21 @@ pub fn score(index: &ManIndex, cases: &[Case], limit: usize) -> Result<Report> {
         reciprocal / report.scored as f32
     };
     Ok(report)
+}
+
+/// How many of these hits share their score with another hit.
+fn tied_hits(hits: &[crate::query::SearchHit]) -> usize {
+    let mut tied = 0;
+    for (index, hit) in hits.iter().enumerate() {
+        if hits
+            .iter()
+            .enumerate()
+            .any(|(other, candidate)| other != index && candidate.score == hit.score)
+        {
+            tied += 1;
+        }
+    }
+    tied
 }
 
 #[cfg(test)]

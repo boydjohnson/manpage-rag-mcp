@@ -16,6 +16,18 @@ use man_parser::ManPage;
 
 use crate::Result;
 
+/// One semantic hit: a chunk, and how well it matched.
+///
+/// `score` is higher-is-better on whatever scale the retriever uses — a
+/// negated vector distance is as good as a similarity — because fusion only
+/// ever compares it with the other scores from the *same* retriever on the
+/// *same* query, after rescaling. See [`crate::rrf::TieBreak::Confidence`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SemanticHit {
+    pub chunk_id: String,
+    pub score: f32,
+}
+
 /// A ranked semantic retriever over chunks.
 ///
 /// The write half is part of the trait rather than a separate interface
@@ -27,8 +39,8 @@ use crate::Result;
 /// Every write method defaults to doing nothing, so a lexical-only index
 /// needs no vector store and pays nothing for the possibility of one.
 pub trait SemanticIndex: Send + Sync {
-    /// Chunk ids for `query`, best first, at most `limit`.
-    fn search(&self, query: &str, limit: usize) -> Result<Vec<String>>;
+    /// Hits for `query`, best first, at most `limit`.
+    fn search(&self, query: &str, limit: usize) -> Result<Vec<SemanticHit>>;
 
     /// Embed and store the passages of `pages`.
     ///
@@ -87,7 +99,7 @@ pub trait SemanticIndex: Send + Sync {
 pub struct NoSemantics;
 
 impl SemanticIndex for NoSemantics {
-    fn search(&self, _query: &str, _limit: usize) -> Result<Vec<String>> {
+    fn search(&self, _query: &str, _limit: usize) -> Result<Vec<SemanticHit>> {
         Ok(Vec::new())
     }
 }

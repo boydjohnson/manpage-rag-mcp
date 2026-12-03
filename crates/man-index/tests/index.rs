@@ -203,13 +203,28 @@ impl Hostile {
 struct Shared(std::sync::Arc<Hostile>);
 
 impl man_index::semantic::SemanticIndex for Shared {
-    fn search(&self, query: &str, limit: usize) -> man_index::Result<Vec<String>> {
+    fn search(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> man_index::Result<Vec<man_index::semantic::SemanticHit>> {
         self.0
             .asked
             .lock()
             .expect("not poisoned")
             .push(query.to_string());
-        Ok(self.0.junk.iter().take(limit).cloned().collect())
+        // Confident about all of it, which is the hostile part: a retriever
+        // that knew it was guessing would be easy to discount.
+        Ok(self
+            .0
+            .junk
+            .iter()
+            .take(limit)
+            .map(|chunk_id| man_index::semantic::SemanticHit {
+                chunk_id: chunk_id.clone(),
+                score: 1.0,
+            })
+            .collect())
     }
 
     fn model_id(&self) -> Option<String> {

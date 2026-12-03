@@ -8,48 +8,209 @@
 //! `k` damps the top of each list: with `k = 60`, rank 1 contributes 0.0164
 //! and rank 2 contributes 0.0161, so a document both retrievers like beats one
 //! that only the stronger retriever ranked first.
+//!
+//! # Rank arithmetic ties, and what that costs
+//!
+//! Two lists of equal weight make `weight / (k + rank)` the *same number* for
+//! rank `r` in either list. On this corpus the lists barely overlap — 170,192
+//! chunks, 24 candidates fetched from each — so most candidates are found by
+//! exactly one retriever, and every one of those collides with whatever the
+//! other retriever put at the same rank. §3.7.3 measured the result: six hits
+//! holding four distinct scores, and four labelled cases moving on nothing
+//! but a change of chunk id.
+//!
+//! There are only three places to break such a tie:
+//!
+//! - **The id**, which is stable and arbitrary. [`TieBreak::Id`].
+//! - **Each retriever's own confidence**, rescaled within the query.
+//!   [`TieBreak::Confidence`]. This cannot separate the two lists' *best*
+//!   hits, since rescaling makes both 1.0, but it orders everything below.
+//! - **The weights**, which is the only thing that removes the collision
+//!   rather than arbitrating it: at unequal weights `w_l / (k + i)` and
+//!   `w_s / (k + j)` essentially never coincide for small integers.
+//!
+//! So the weights are not only a relevance knob, they decide whether there is
+//! a tie to break at all; and the gap between two runs that differ only in
+//! which list wins ties is a direct measure of how much of the ranking is
+//! being decided by neither retriever.
 
 /// The constant from the original RRF paper, and the usual default.
 pub const DEFAULT_K: f32 = 60.0;
 
+/// How to order candidates whose fused scores are equal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TieBreak {
+    /// The chunk id. Stable across calls — a search that reshuffles
+    /// equal-scoring hits between calls is no use to an agent comparing
+    /// answers — and otherwise meaningless, since the id is a hash.
+    Id,
+    /// Each list's own score, rescaled to `[0, 1]` against that list's best
+    /// and worst candidate *for this query*, summed with the list weights,
+    /// and the id after that.
+    ///
+    /// The rescaling is per query and per list, so this is not a quality
+    /// signal that can be compared between queries, and it deliberately is
+    /// not fusing by score: it only orders candidates the rank arithmetic
+    /// already declared equal. Its blind spot is the pair that matters most,
+    /// each list's rank 1, which rescales to 1.0 on both sides.
+    ///
+    /// **Measured and not chosen.** On the labelled set it moved MRR@6 by
+    /// -0.001 and no case at all (DESIGN.md §3.7.4): the ties that matter
+    /// are mostly between candidates near the top of their own list, where
+    /// the rescaled confidences are close to equal, so the blind spot above
+    /// is most of the population. It is kept because `--sweep` is how that
+    /// gets re-asked on another corpus, not because it helps on this one.
+    Confidence,
+}
+
 /// One ranked input list, best first.
 pub struct RankedList<'a> {
     pub ids: &'a [String],
+    /// The retriever's own score per id, in the same order, higher better.
+    ///
+    /// Only ever used to break ties, and only after rescaling within this
+    /// list, so the scale is the retriever's business — BM25 and a negated
+    /// vector distance are both fine, and neither is compared with the other
+    /// directly.
+    pub scores: Option<&'a [f32]>,
     pub weight: f32,
 }
 
 impl<'a> RankedList<'a> {
     pub fn new(ids: &'a [String]) -> Self {
-        Self { ids, weight: 1.0 }
+        Self {
+            ids,
+            scores: None,
+            weight: 1.0,
+        }
     }
 
     pub fn weighted(ids: &'a [String], weight: f32) -> Self {
-        Self { ids, weight }
+        Self {
+            ids,
+            scores: None,
+            weight,
+        }
+    }
+
+    /// Attach the retriever's scores, which must be one per id.
+    ///
+    /// A mismatched length drops them rather than panicking: a tie-break is
+    /// an improvement to the ordering, not a reason to fail a search.
+    pub fn with_scores(mut self, scores: &'a [f32]) -> Self {
+        debug_assert_eq!(
+            scores.len(),
+            self.ids.len(),
+            "one score per id, in the same order"
+        );
+        if scores.len() == self.ids.len() {
+            self.scores = Some(scores);
+        }
+        self
+    }
+
+    /// This list's scores rescaled to `[0, 1]`, best 1.0.
+    ///
+    /// A list whose scores are all equal — or which has one entry — is all
+    /// 1.0: it has no opinion about its own candidates, so it should not
+    /// push any of them down.
+    fn confidence(&self) -> Option<Vec<f32>> {
+        let scores = self.scores?;
+        let best = scores.iter().copied().fold(f32::MIN, f32::max);
+        let worst = scores.iter().copied().fold(f32::MAX, f32::min);
+        let span = best - worst;
+        Some(
+            scores
+                .iter()
+                .map(|score| if span > 0.0 { (score - worst) / span } else { 1.0 })
+                .collect(),
+        )
+    }
+}
+
+/// Everything that decides the fused order.
+#[derive(Clone, Copy, Debug)]
+pub struct Fusion {
+    pub k: f32,
+    pub lexical_weight: f32,
+    pub semantic_weight: f32,
+    pub tie_break: TieBreak,
+}
+
+impl Fusion {
+    /// Textbook RRF: equal weights, ties on the id.
+    ///
+    /// Every number recorded in DESIGN.md before §3.7.4 was measured here,
+    /// so the sweep keeps it as the row to beat.
+    pub const fn plain_rrf() -> Self {
+        Self {
+            k: DEFAULT_K,
+            lexical_weight: 1.0,
+            semantic_weight: 1.0,
+            tie_break: TieBreak::Id,
+        }
+    }
+}
+
+impl Default for Fusion {
+    /// The weights the labelled set chose: lexical 0.8 against semantic 1.0.
+    ///
+    /// Two things at once, and the second is the surprise. Unequal weights
+    /// dissolve the rank collisions — 53 of 74 cases came back holding tied
+    /// hits at equal weights, and none do here — and the ratio itself is
+    /// worth MRR@6 0.432 against 0.422, at the same recall. DESIGN.md §3.7.4
+    /// has the scan: everything from 0.7 to 0.9 scores identically, so this
+    /// is the middle of a plateau rather than the peak of a spike, which is
+    /// the only reason a number picked on 74 cases is defensible at all.
+    ///
+    /// It demotes the lexical list hard — its rank 1 lands between the
+    /// semantic list's ranks 16 and 17 — which is less alarming than it
+    /// sounds: a chunk both retrievers found still outranks either, flag
+    /// queries never build a semantic list to lose to (§9.5.2), and the set
+    /// says the semantic half is simply the better retriever for prose
+    /// intents. It is still a prose-weighted judgment: the set has no
+    /// bare-page-name cases, so `grep`, `chmod` and `ssh` were checked by
+    /// hand, and `chmod` improved because `chmod(2)` had been beating
+    /// `chmod(1)` on a tie.
+    fn default() -> Self {
+        Self {
+            lexical_weight: 0.8,
+            ..Self::plain_rrf()
+        }
     }
 }
 
 /// Fuse ranked lists into one ranking, best first.
-///
-/// Ties break on the id, so the same inputs always produce the same order; a
-/// search that reshuffles equal-scoring hits between calls is no use to an
-/// agent that is comparing answers.
-pub fn fuse(lists: &[RankedList<'_>], k: f32) -> Vec<(String, f32)> {
+pub fn fuse(lists: &[RankedList<'_>], k: f32, tie_break: TieBreak) -> Vec<(String, f32)> {
     let mut scores: std::collections::HashMap<&str, f32> = std::collections::HashMap::new();
+    let mut confidence: std::collections::HashMap<&str, f32> = std::collections::HashMap::new();
 
     for list in lists {
+        let rescaled = match tie_break {
+            TieBreak::Confidence => list.confidence(),
+            TieBreak::Id => None,
+        };
         for (index, id) in list.ids.iter().enumerate() {
             let rank = index as f32 + 1.0;
             *scores.entry(id.as_str()).or_insert(0.0) += list.weight / (k + rank);
+            if let Some(rescaled) = &rescaled {
+                *confidence.entry(id.as_str()).or_insert(0.0) += list.weight * rescaled[index];
+            }
         }
     }
 
     let mut fused: Vec<(String, f32)> = scores
-        .into_iter()
-        .map(|(id, score)| (id.to_string(), score))
+        .iter()
+        .map(|(id, score)| (id.to_string(), *score))
         .collect();
     fused.sort_by(|a, b| {
         b.1.partial_cmp(&a.1)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                let left = confidence.get(a.0.as_str()).copied().unwrap_or(0.0);
+                let right = confidence.get(b.0.as_str()).copied().unwrap_or(0.0);
+                right.partial_cmp(&left).unwrap_or(std::cmp::Ordering::Equal)
+            })
             .then_with(|| a.0.cmp(&b.0))
     });
     fused
@@ -66,7 +227,7 @@ mod tests {
     #[test]
     fn a_single_list_keeps_its_order() {
         let list = ids(&["a", "b", "c"]);
-        let fused = fuse(&[RankedList::new(&list)], DEFAULT_K);
+        let fused = fuse(&[RankedList::new(&list)], DEFAULT_K, TieBreak::Id);
         let order: Vec<&str> = fused.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(order, ["a", "b", "c"]);
     }
@@ -80,6 +241,7 @@ mod tests {
         let fused = fuse(
             &[RankedList::new(&lexical), RankedList::new(&semantic)],
             DEFAULT_K,
+            TieBreak::Id,
         );
         assert_eq!(fused[0].0, "b", "{fused:?}");
     }
@@ -94,6 +256,7 @@ mod tests {
                 RankedList::weighted(&semantic, 1.0),
             ],
             DEFAULT_K,
+            TieBreak::Id,
         );
         assert_eq!(fused[0].0, "a");
     }
@@ -105,6 +268,7 @@ mod tests {
         let fused = fuse(
             &[RankedList::new(&first), RankedList::new(&second)],
             DEFAULT_K,
+            TieBreak::Id,
         );
         // Both documents score identically, so the id decides — every time.
         assert_eq!(fused[0].0, "a");
@@ -119,13 +283,133 @@ mod tests {
         let with = fuse(
             &[RankedList::new(&list), RankedList::new(&empty)],
             DEFAULT_K,
+            TieBreak::Id,
         );
-        let without = fuse(&[RankedList::new(&list)], DEFAULT_K);
+        let without = fuse(&[RankedList::new(&list)], DEFAULT_K, TieBreak::Id);
         assert_eq!(with, without);
     }
 
     #[test]
     fn no_lists_yields_nothing() {
-        assert!(fuse(&[], DEFAULT_K).is_empty());
+        assert!(fuse(&[], DEFAULT_K, TieBreak::Id).is_empty());
+    }
+
+    #[test]
+    fn equal_weights_make_the_same_rank_in_either_list_an_exact_tie() {
+        // The whole reason TieBreak exists: these two scores are not close,
+        // they are identical, and no amount of tuning k changes that.
+        let lexical = ids(&["chmod"]);
+        let semantic = ids(&["Test__File"]);
+        let fused = fuse(
+            &[RankedList::new(&lexical), RankedList::new(&semantic)],
+            DEFAULT_K,
+            TieBreak::Id,
+        );
+        assert_eq!(fused[0].1, fused[1].1);
+        // And the alphabet decides a question about file permissions.
+        assert_eq!(fused[0].0, "Test__File");
+    }
+
+    #[test]
+    fn unequal_weights_remove_the_collision_rather_than_arbitrate_it() {
+        let lexical = ids(&["chmod"]);
+        let semantic = ids(&["Test__File"]);
+        let fused = fuse(
+            &[
+                RankedList::weighted(&lexical, 1.0),
+                RankedList::weighted(&semantic, 0.999),
+            ],
+            DEFAULT_K,
+            TieBreak::Id,
+        );
+        assert_ne!(fused[0].1, fused[1].1);
+        assert_eq!(fused[0].0, "chmod");
+    }
+
+    #[test]
+    fn confidence_orders_candidates_the_ranks_declared_equal() {
+        // `a` is its list's rank 2 but close behind its rank 1; `d` is the
+        // other list's rank 2 and far behind. Equal ranks, equal RRF, and a
+        // real difference the retrievers reported and RRF discarded.
+        let first = ids(&["b", "a"]);
+        let first_scores = [10.0, 9.5];
+        let second = ids(&["c", "d"]);
+        let second_scores = [10.0, 1.0];
+        let fused = fuse(
+            &[
+                RankedList::new(&first).with_scores(&first_scores),
+                RankedList::new(&second).with_scores(&second_scores),
+            ],
+            DEFAULT_K,
+            TieBreak::Confidence,
+        );
+        let order: Vec<&str> = fused.iter().map(|(id, _)| id.as_str()).collect();
+        // b and c tie at rank 1 and the id settles it; a beats d on
+        // confidence, where the id alone would have put d first.
+        assert_eq!(order, ["b", "c", "a", "d"], "{fused:?}");
+    }
+
+    #[test]
+    fn confidence_cannot_separate_two_lists_best_hits() {
+        // Stated as a test because it is the limitation, not an oversight:
+        // rescaling makes every list's best 1.0, so this pair stays tied and
+        // falls through to the id.
+        let first = ids(&["b"]);
+        let second = ids(&["a"]);
+        let fused = fuse(
+            &[
+                RankedList::new(&first).with_scores(&[1000.0]),
+                RankedList::new(&second).with_scores(&[0.001]),
+            ],
+            DEFAULT_K,
+            TieBreak::Confidence,
+        );
+        assert_eq!(fused[0].0, "a");
+    }
+
+    #[test]
+    fn the_default_weights_leave_no_cross_list_collisions() {
+        // The invariant the default exists for: across the whole over-fetch
+        // window, no rank in one list scores exactly what some rank in the
+        // other does. Equal weights fail this for every i == j, which is
+        // what the alphabet was being asked to adjudicate.
+        let fusion = Fusion::default();
+        let plain = Fusion::plain_rrf();
+        let mut collisions = Vec::new();
+        let mut plain_collisions = 0;
+        for i in 1..=24 {
+            for j in 1..=24 {
+                let lexical = |f: Fusion| f.lexical_weight / (f.k + i as f32);
+                let semantic = |f: Fusion| f.semantic_weight / (f.k + j as f32);
+                if lexical(fusion) == semantic(fusion) {
+                    collisions.push((i, j));
+                }
+                if lexical(plain) == semantic(plain) {
+                    plain_collisions += 1;
+                }
+            }
+        }
+        assert_eq!(
+            plain_collisions, 24,
+            "equal weights tie at every i == j, which is the whole problem"
+        );
+        // Not zero, and it cannot be promised to be: 0.8/(60+4) is exactly
+        // 1/(60+20), the ratio is a float, and the window is `limit *
+        // OVER_FETCH`, so a caller's limit moves it. One incidental pair is
+        // the difference between a tie-break that decides half the returned
+        // hits and one that decides none of them — the labelled set reported
+        // 0 tied hits in 74 cases at these weights. The id stays the
+        // guarantee of determinism, not of meaning.
+        assert_eq!(collisions, vec![(4, 20)], "{collisions:?}");
+    }
+
+    #[test]
+    fn a_list_with_no_opinion_pushes_nothing_down() {
+        // All scores equal: the list cannot rank its own candidates, so it
+        // must not make them lose ties to a list that can.
+        let flat = ids(&["a", "b"]);
+        let list = RankedList::new(&flat).with_scores(&[1.0, 1.0]);
+        let confidence = list.confidence().unwrap();
+        assert_eq!(confidence, vec![1.0, 1.0]);
     }
 }

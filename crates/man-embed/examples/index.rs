@@ -18,6 +18,7 @@ fn main() -> anyhow::Result<()> {
     if args.first().is_some_and(|a| a == "--query") {
         return query(args.get(1).map_or("target/man-rag", String::as_str), &args[2..]);
     }
+
     build(args.first().map_or("target/man-rag", String::as_str))
 }
 
@@ -93,8 +94,34 @@ fn query(dir: &str, extra: &[String]) -> anyhow::Result<()> {
         stats.pages, stats.chunks, stats.flag_entries, stats.embedding_model
     );
 
-    let owned: Vec<&str> = extra.iter().map(String::as_str).collect();
-    let queries: &[&str] = if owned.is_empty() { SAMPLES } else { &owned };
+    // `--fusion 0.8/1.0` overrides the lexical/semantic weights, so a bare
+    // name can be checked against a weight change without a rebuild. The
+    // labelled set has no bare-name cases (its one-word entries are all
+    // flags, which never reach the embedder), so a weight chosen on the set
+    // has to be sanity-checked by hand here.
+    let mut index = index;
+    let mut rest: Vec<&str> = Vec::new();
+    let mut extra = extra.iter();
+    while let Some(arg) = extra.next() {
+        if arg == "--fusion" {
+            let spec = extra.next().map(String::as_str).unwrap_or_default();
+            let (lexical, semantic) = spec.split_once('/').unwrap_or(("1.0", "1.0"));
+            let fusion = man_index::rrf::Fusion {
+                lexical_weight: lexical.parse().unwrap_or(1.0),
+                semantic_weight: semantic.parse().unwrap_or(1.0),
+                ..index.fusion()
+            };
+            eprintln!(
+                "fusion lexical {} semantic {}",
+                fusion.lexical_weight, fusion.semantic_weight
+            );
+            index.set_fusion(fusion);
+        } else {
+            rest.push(arg);
+        }
+    }
+
+    let queries: &[&str] = if rest.is_empty() { SAMPLES } else { &rest };
     run_queries(&index, queries)
 }
 

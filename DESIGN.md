@@ -399,9 +399,106 @@ barely overlap, so nearly every hit carries 1/(60+rank) from exactly one of
 them: `create a pipe between two processes` returns six hits holding four
 distinct scores, and `make a file readable by everyone` four hits at 0.0164
 or 0.0161. The top six is settled by tie-breaks more than by either
-retriever. That makes ±4 cases the set's noise floor on this corpus, and it
-says the next move is not fusion weights or `k` but making fused scores
-discriminative at all.
+retriever. §3.7.4 took that apart by measuring it directly, and two of the
+three sentences above turned out to be wrong: the tie-break is worth ±1 case
+of recall, not ±4 — the other three moved cases belong to the `page_name`
+field-length shift — and the fix was the fusion weights after all, since
+unequal weights are what stop the collision happening. What survives is that
+half the returned hits were being ordered by a hash, and that it cost 0.022
+of MRR.
+
+### 3.7.4 Breaking the ties: what the sweep said
+
+Ten fusion rules against the labelled set on the same corpus, `--sweep`:
+
+| fusion | found | recall@6 | MRR@6 | tied cases | tied hits |
+| --- | --- | --- | --- | --- | --- |
+| baseline, equal weights, ties on the id | 44 | 59.5% | 0.422 | 53 | 218 |
+| **default: lexical 0.8, semantic 1.0** | **44** | **59.5%** | **0.432** | **0** | **0** |
+| equal weights, ties on confidence | 44 | 59.5% | 0.421 | 53 | 218 |
+| ties to lexical (semantic 0.999) | 44 | 59.5% | 0.407 | 0 | 0 |
+| ties to semantic (lexical 0.999) | 43 | 58.1% | 0.429 | 0 | 0 |
+| `k` 10, ties on the id | 44 | 59.5% | 0.424 | 53 | 228 |
+| `k` 10, ties to lexical | 44 | 59.5% | 0.408 | 0 | 0 |
+| `k` 240, ties to lexical | 44 | 59.5% | 0.405 | 0 | 0 |
+
+Four things, and the first two correct §3.7.3.
+
+**The ties are pervasive.** 53 of the 74 cases came back holding tied hits,
+218 of the ~444 returned hits in all: close to half the ranking was being
+ordered by a hash of a chunk's identity.
+
+**They are also cheap.** The two rows that differ only in which list wins a
+collision — `ties to lexical` and `ties to semantic`, an epsilon of weight
+either way, which reorders nothing else — differ by **one case and 1.4 points
+of recall**. §3.7.3 read the alias corpus's four moved cases as a tie-break
+noise floor of ±4; measured directly it is ±1 on recall, and the other three
+belong to that section's second mechanism, the `page_name` average field
+length. The tie shows up in MRR instead, where the same two rows differ by
+0.022 — which is the expected shape: a tie *inside* the returned six changes
+the order of the window, not its membership, and recall@6 only asks about
+membership.
+
+**Confidence tie-breaking does nothing.** Rescaling each retriever's own
+scores within the query and preferring the more confident candidate moved
+MRR by -0.001 and not one case. The reason is in the mechanism: the ties
+that arise are mostly between candidates near the top of their own list, and
+rescaling puts every list's best at 1.0, so the blind spot is most of the
+population. The code is kept because `--sweep` is how this gets re-asked on a
+corpus where the lists overlap more, not because it earns its place here.
+
+**`k` is not a lever.** 10, 60 and 240 all score 44 cases. `k` damps the top
+of each list, and a cross-list collision is immune to it by construction —
+`w/(k+r)` is the same number on both sides whatever `k` is.
+
+So the weights are the only real knob, and `--weights` scans the ratio:
+
+| lexical/semantic | found | recall@6 | MRR@6 | tied hits |
+| --- | --- | --- | --- | --- |
+| 1.00 / 0.50 | 39 | 52.7% | 0.377 | 0 |
+| 1.00 / 0.70 | 39 | 52.7% | 0.384 | 0 |
+| 1.00 / 0.90 | 40 | 54.1% | 0.384 | 4 |
+| 1.00 / 0.95 | 44 | 59.5% | 0.395 | 0 |
+| 1.00 / 1.00 | 44 | 59.5% | 0.422 | 218 |
+| 0.95 / 1.00 | 43 | 58.1% | 0.432 | 0 |
+| 0.90 / 1.00 | 44 | 59.5% | **0.432** | 0 |
+| 0.85 / 1.00 | 44 | 59.5% | **0.432** | 0 |
+| **0.80 / 1.00** | **44** | **59.5%** | **0.432** | **0** |
+| 0.70 / 1.00 | 44 | 59.5% | **0.432** | 0 |
+| 0.50 / 1.00 | 44 | 59.5% | 0.429 | 0 |
+
+The scan is asymmetric, and that is the finding: taking 20% off the *semantic*
+list costs five cases, taking 20% off the *lexical* list costs none and gains
+0.010 MRR. On these intents the semantic half is simply the better retriever,
+which the lexical-versus-hybrid gap (45.9% against 59.5%) already said.
+
+**0.8 / 1.0 is now the default**, chosen for being the middle of a plateau
+rather than a peak: 0.70, 0.80, 0.85 and 0.90 all score identically. A single
+best row on 74 cases, where one case is 1.4 points, would not have been worth
+acting on; five adjacent settings agreeing is.
+
+It demotes the lexical list harder than it looks — `0.8/(60+1)` sits between
+`1/(60+16)` and `1/(60+17)`, so the semantic list's first sixteen hits
+outrank the lexical list's best. Three things make that survivable: a chunk
+both retrievers found still beats either alone, flag queries never build a
+semantic list at all (§9.5.2), and the plateau says the ratio is not
+balanced on a knife edge.
+
+The honest caveat is composition. The set's one-word cases are all flags, so
+it contains no bare-page-name intents, and those are exactly the queries
+where the lexical half should dominate. Checked by hand against both
+settings: `grep` is unchanged (`grep(1)` first either way), `ssh` improves by
+one rank, and `chmod` improves outright —
+
+```
+equal weights          0.8 / 1.0
+  0.0325 chmod(2)        0.0293 chmod(1)
+  0.0325 chmod(1)        0.0292 chmod(2)
+```
+
+— because `chmod(1)` and `chmod(2)` were *exactly* tied at equal weights and
+the id put the system call ahead of the command. That is the tie problem in
+one line, and it is the kind of thing recall@6 cannot see.
 
 ## 4. Data model
 
@@ -519,6 +616,13 @@ break on the chunk id so repeated identical queries cannot reshuffle
 equal-scoring hits. Each retriever over-fetches 4× the caller's limit, because
 fusing only as many hits as were asked for would let a chunk both retrievers
 rank seventh lose to one a single retriever ranked sixth.
+
+The weights are **not** equal: lexical 0.8 against semantic 1.0, which
+§3.7.4 measured and which is also what keeps the two lists from colliding.
+At equal weights `weight / (k + rank)` is the same number for rank `r` in
+either list, so every candidate only one retriever found tied with whatever
+the other put at the same rank, and the chunk id — a hash — decided half the
+returned hits.
 
 Fusing a single list is the identity, so the hybrid path is fully exercised
 today with [`semantic::NoSemantics`] and nothing has to change when the vector
@@ -1029,13 +1133,7 @@ is a more likely answer than `gh-search-repos(1)`.
 
 ### 10.3 Next, in order
 
-1. **Break the ties.** §3.7.3 measured the top six being settled by chunk
-   id as often as by either retriever: in a 170,192-chunk corpus the two
-   lists barely overlap, so most hits carry 1/(60+rank) from exactly one of
-   them and arrive tied. Until that is fixed no other item on this list can
-   be measured to better than ±4 cases, which is why it is first — it is a
-   precondition for the rest, not a ranking improvement in itself.
-2. **Section authority.** The most valuable ranking change on this list, and
+1. **Section authority.** The most valuable thing on this list, and
    §3.7.2 is the sharpest statement of it: a bare `tar` does not return
    `tar(1)` at all, losing to Tcl's `tar(n)` and perl's `Archive::Tar(3pm)`
    on field-length normalization. Two thirds of the corpus is section 3 and
@@ -1045,11 +1143,13 @@ is a more likely answer than `gh-search-repos(1)`.
    already populated and never queried. Both are measurable against this set,
    which is the point — the analogous flag fix (§5.2) was right but was
    argued, not measured.
-3. **Fusion weights and `k`.** Decidable once 1 lands; weights over a
-   mostly-tied list tune noise. Not against `examples/index.rs`.
-4. **Quantization** (§9.4.1), a recall question that now has a recall number
+2. **~~Fusion weights and `k`~~** — done, §3.7.4. Weights 0.8/1.0, `k`
+   unchanged at 60 because it measured as no lever at all, and the rank
+   collisions that were ordering half the returned hits by chunk id are gone
+   as a side effect. `--sweep` and `--weights` re-ask it on another corpus.
+3. **Quantization** (§9.4.1), a recall question that now has a recall number
    to be judged against.
-5. **The `.so` alias mechanism**, the other way the manual aliases a page:
+4. **The `.so` alias mechanism**, the other way the manual aliases a page:
    `ncdestroy.1` containing `.so man1/ncctl.1` rather than being a symlink.
    79 pages on this host are `.so` aliases whose target could not be
    resolved, and they sit in the index as real pages with no chunks. They
@@ -1061,10 +1161,11 @@ is a more likely answer than `gh-search-repos(1)`.
 These labels are hand-written: one person's judgment of what answers a
 question, not a sample of anything. Nobody has collected the questions agents
 really ask of a manual. 74 cases over a 30,000-page corpus also means a single
-case is 1.4 points of recall, so small differences are noise. §3.7.3 put a
-measured figure on that: rebuilding the same corpus with 2.9% of its chunk
-ids changed moved four cases, none of them by a ranking change, so ±4 cases
-is the floor until fusion stops returning ties.
+case is 1.4 points of recall, so small differences are noise. §3.7.4 put a
+measured figure on that by running two fusion rules that differ only in which
+list wins a tie: one case of recall, and 0.022 of MRR. That is the floor, and
+it is why the weight ratio was chosen off a plateau of five settings rather
+than off the single best row.
 
 So the set can catch a regression and settle an argument between two
 rankings. It cannot say the system is good, and a number from it should never

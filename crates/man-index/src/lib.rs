@@ -80,6 +80,7 @@ pub struct ManIndex {
     lexical: LexicalIndex,
     semantic: Box<dyn SemanticIndex>,
     parser: ManParser,
+    fusion: rrf::Fusion,
 }
 
 impl ManIndex {
@@ -98,6 +99,7 @@ impl ManIndex {
             lexical,
             semantic: Box::new(NoSemantics),
             parser: ManParser::new(),
+            fusion: rrf::Fusion::default(),
         })
     }
 
@@ -105,6 +107,29 @@ impl ManIndex {
     pub fn with_semantic(mut self, semantic: Box<dyn SemanticIndex>) -> Self {
         self.semantic = semantic;
         self
+    }
+
+    /// Replace the fusion rule: `k`, the per-list weights, and how ties are
+    /// settled.
+    ///
+    /// This is a knob because the choice is a measurement, not a preference —
+    /// `examples/eval.rs --sweep` scores several of these against the
+    /// labelled set, and DESIGN.md §3.7.4 records which one the numbers
+    /// chose.
+    pub fn with_fusion(mut self, fusion: rrf::Fusion) -> Self {
+        self.fusion = fusion;
+        self
+    }
+
+    /// As [`Self::with_fusion`], for a caller holding the index already — a
+    /// sweep re-scores one open index rather than reopening it per
+    /// configuration.
+    pub fn set_fusion(&mut self, fusion: rrf::Fusion) {
+        self.fusion = fusion;
+    }
+
+    pub fn fusion(&self) -> rrf::Fusion {
+        self.fusion
     }
 
     pub fn directory(&self) -> &Path {
@@ -254,6 +279,7 @@ impl ManIndex {
             .iter()
             .map(|hit| hit.chunk_id.clone())
             .collect();
+        let lexical_scores: Vec<f32> = lexical_hits.iter().map(|hit| hit.score).collect();
         // Snippets are centred on the query's own words; flag tokens count
         // too, since a flag query should land on the flag.
         let (text, flags) = lexical::split_query(&request.query);
@@ -270,18 +296,26 @@ impl ManIndex {
         // query about tar. The retriever's own prompt gives the rule away —
         // bge prefixes queries with "Represent this sentence for searching
         // relevant passages", and here there is no sentence.
-        let semantic_ids = if text.is_empty() && !flags.is_empty() {
+        let semantic_hits = if text.is_empty() && !flags.is_empty() {
             Vec::new()
         } else {
             self.semantic.search(&request.query, limit * OVER_FETCH)?
         };
+        let semantic_ids: Vec<String> = semantic_hits
+            .iter()
+            .map(|hit| hit.chunk_id.clone())
+            .collect();
+        let semantic_scores: Vec<f32> = semantic_hits.iter().map(|hit| hit.score).collect();
 
         let fused = rrf::fuse(
             &[
-                rrf::RankedList::new(&lexical_ids),
-                rrf::RankedList::new(&semantic_ids),
+                rrf::RankedList::weighted(&lexical_ids, self.fusion.lexical_weight)
+                    .with_scores(&lexical_scores),
+                rrf::RankedList::weighted(&semantic_ids, self.fusion.semantic_weight)
+                    .with_scores(&semantic_scores),
             ],
-            rrf::DEFAULT_K,
+            self.fusion.k,
+            self.fusion.tie_break,
         );
 
         // Resolve more than will be returned, because which hits survive the

@@ -5,7 +5,7 @@ use std::path::Path;
 use arroy::distances::Cosine;
 use heed::types::{Bytes, Str, U32};
 use heed::{CommitOrAbort, Database, Env, EnvOpenOptions};
-use man_index::semantic::SemanticIndex;
+use man_index::semantic::{SemanticHit, SemanticIndex};
 use man_parser::ManPage;
 use rand::SeedableRng;
 
@@ -158,8 +158,8 @@ impl<E: Embedder> VectorStore<E> {
 }
 
 impl<E: Embedder> SemanticIndex for VectorStore<E> {
-    fn search(&self, query: &str, limit: usize) -> man_index::Result<Vec<String>> {
-        self.chunk_ids_for(query, limit)
+    fn search(&self, query: &str, limit: usize) -> man_index::Result<Vec<SemanticHit>> {
+        self.hits_for(query, limit)
             .map_err(|error| man_index::Error::Semantic(Box::new(error)))
     }
 
@@ -240,7 +240,7 @@ impl<E: Embedder> VectorStore<E> {
         Ok(())
     }
 
-    fn chunk_ids_for(&self, query: &str, limit: usize) -> Result<Vec<String>> {
+    fn hits_for(&self, query: &str, limit: usize) -> Result<Vec<SemanticHit>> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -257,14 +257,22 @@ impl<E: Embedder> VectorStore<E> {
             .nns(limit.saturating_mul(4).max(limit))
             .by_vector(&rtxn, &vector)?;
 
-        let mut out = Vec::with_capacity(limit);
-        for (item, _distance) in hits {
+        let mut out: Vec<SemanticHit> = Vec::with_capacity(limit);
+        for (item, distance) in hits {
             let Some(chunk_id) = self.owner.get(&rtxn, &item)? else {
                 continue;
             };
             // Keep the best rank for each chunk and drop the rest.
-            if !out.iter().any(|seen| seen == chunk_id) {
-                out.push(chunk_id.to_string());
+            if !out.iter().any(|seen| seen.chunk_id == chunk_id) {
+                out.push(SemanticHit {
+                    chunk_id: chunk_id.to_string(),
+                    // Negated because arroy's Cosine is a *distance* — nearer
+                    // is smaller — and a `SemanticHit` score is
+                    // higher-is-better. Only the order matters: fusion
+                    // rescales this within the query before comparing it with
+                    // anything.
+                    score: -distance,
+                });
                 if out.len() == limit {
                     break;
                 }
