@@ -622,6 +622,11 @@ MRR for another 6 ms, so ×16 is the knee. The dip at ×8 (43 cases, below
 ×4's 45) is not explained and is within the ±1–2 noise floor; the trend from
 ×12 up is not.
 
+**The knee was the edge of the scan.** §3.7.11 continued this table past ×24
+and found two more cases and 0.031 of MRR at ×32, with or without the
+best-rank bonus. The lever is even stronger than this paragraph claims, and
+the reason it looked like a knee is that nothing beyond ×24 was measured.
+
 **The grid also revised §3.7.4.** With the prior in place, equal weights find
 one *more* case than 0.8/1.0 (52 against 51) — the weight ratio was chosen
 before the prior existed, and against a ranking that no longer ships. The
@@ -745,6 +750,8 @@ does not contain `cp(1)` can close it.
 One oddity recorded rather than explained: `write formatted output without
 overflowing the buffer` is found at **rank 1** by the `--depth` probe, which
 searches at over-fetch 8, and missed entirely at the shipped over-fetch 16.
+(§3.7.11 explains it: the window was too narrow in a way that showed up as
+noise. At ×32 the case is a hit.)
 That is the same non-monotonicity §3.7.6 noted at ×8 and still has no
 account.
 
@@ -966,7 +973,8 @@ vocabulary gap is real but small — five cases of 74, one of them by 0.0023 —
 and it sits behind two cheaper things that were found by looking for it: a
 ranking that discards a 5th-nearest answer (§3.7.10: fixed, one case and
 0.027 MRR), and a window whose width changes the ranking in the wrong
-direction (still open).
+direction (§3.7.11: the same defect, and the window turned out to be simply
+too narrow — two more cases at ×32).
 
 ### 3.7.10 Paying a page for the one good rank it got
 
@@ -1063,13 +1071,83 @@ Shipped:
 against 74.3%/0.542 before, and 45.9%/0.314 lexical / 59.5%/0.422 hybrid at
 the start of §3.7.4. Eighteen cases of 74 still miss.
 
-What this does not address is the other half of §3.7.9: the window still
-moves the ranking the wrong way, and `directory(3)` is still not returned at
-×16 — it arrives at rank 6 only at `k = 30`, and at rank 7 with the alias
-fix at ×12. The bonus makes a single strong rank *count*; it does not stop a
-wider window from burying it under pages both retrievers agree on. Those are
-the same phenomenon measured from two sides, and only one of them now has a
-knob.
+`directory(3)` itself is still not returned at ×16, arriving at rank 6 only
+at `k = 30`. The other half of §3.7.9 — the window moving the ranking the
+wrong way — looked untouched by this, and §3.7.11 then found that it was the
+same defect: with a page paid for its best rank, the window is monotone
+again, and the right width is larger than anything §3.7.6 measured.
+
+### 3.7.11 The window was not non-monotone, it was too narrow
+
+§3.7.9 recorded a window that moved the ranking the wrong way: `directory(3)`
+at rank 7 with a narrow window and absent with a wide one, and §3.7.6's
+unexplained dip at ×8. The account was that a wider window admits pages
+**both** retrievers found, and RRF prefers those to anything only one
+retriever found. True as far as it went, and it was the same defect §3.7.10
+fixed from the other side — so the first thing to do after shipping the
+best-rank bonus was to re-measure the window, which no longer behaves the
+same way.
+
+| window | found | recall@6 | MRR@6 | ms/query |
+| --- | --- | --- | --- | --- |
+| ×16 | 56 | 75.7% | 0.569 | 37 |
+| ×24 | 56 | 75.7% | 0.582 | 45 |
+| **×32** | **58** | **78.4%** | **0.600** | **52** |
+| ×48 | 58 | 78.4% | 0.610 | 62 |
+| ×64 | 57 | 77.0% | 0.608 | 72 |
+| ×96 | 56 | 75.7% | 0.613 | 90 |
+| ×128 | 58 | 78.4% | 0.628 | 105 |
+
+It is not non-monotone. It was **too narrow**, and §3.7.6 did not find that
+because its scan stopped at ×24 — the knee it identified was the edge of the
+range it looked at. Two more cases and 0.031 of MRR were sitting one step
+past it. The same scan at `b = 0` says the window was too narrow quite apart
+from the bonus: 55 cases at ×16 against 59 at ×48, which means §3.7.6's
+"strongest single lever" was understated by its own measurement rather than
+superseded.
+
+Recall wanders between 56 and 58 from ×32 on — inside the noise floor — while
+MRR climbs the whole way to ×128. A wider window therefore does two different
+things: it finds a couple more answers, and it keeps re-ordering the ones
+already found, because the prior and the per-page cap have more to work with.
+Only the first saturates.
+
+×32 is taken. ×48 buys 0.010 of MRR, inside the floor, for 10 ms; the rest of
+the ridge is paying linearly in latency for MRR alone. The two cases gained
+are `grep(1)` for "search recursively for a string" and `snprintf(3)` for
+"write formatted output without overflowing the buffer" — the second being the
+case §3.7.7 recorded as an oddity, found at rank 1 by a probe searching at ×8
+and missing at the shipped ×16. That oddity is now accounted for: it was this
+same shape, and it needed a window two steps wider rather than an
+explanation.
+
+Nothing was lost. The weights and the prior were re-checked at the new width,
+since §3.7.6 established that the three interact, and the shipped pair still
+wins: 0.8/1.0 with `qualified` 0.8 gives 58 cases and 0.600 against equal
+weights' 57 and 0.582.
+
+The bare-name queries — this set's blind spot — improve. `tar(1)` now comes
+first for a bare `tar`, which §3.7.2 raised and §3.7.6 fixed only as far as
+"returns somewhere", and `ssh(1)` moves to rank 2 from rank 3. `chmod(2)`
+still precedes `chmod(1)`, which is §5.2's field-length problem and untouched
+by any of this.
+
+Shipped:
+
+| | recall@6 | MRR@6 |
+| --- | --- | --- |
+| lexical only | 54.1% | 0.434 |
+| **hybrid** | **78.4%** | **0.600** |
+
+Sixteen cases of 74 still miss, 6 ranking and 10 retrieval.
+
+**A latency note, since every table in this document quotes ms/query from
+the evaluation harness.** That figure is a steady-state average over 74
+queries. A cold process pays ~540 ms for its first search — the encoder's
+weights reaching the GPU, LMDB's mmap, tantivy's segments — and ~50 ms for
+every one after. For an MCP server that is the first tool call of a session,
+and it is worth knowing before anybody measures the server by timing one
+query from a cold start.
 
 ## 4. Data model
 
@@ -1201,8 +1279,9 @@ fusing only as many hits as were asked for would let a chunk both retrievers
 rank seventh lose to one a single retriever ranked sixth.
 
 Two stages follow fusion, both configurable and both chosen by measurement:
-each retriever contributes `limit × 16` candidates (§3.7.6 — the strongest
-single lever found, worth six cases), and a prior over pages re-weights the
+each retriever contributes `limit × 32` candidates (§3.7.6 and §3.7.11 — the
+strongest single lever found, worth eight cases, and the one whose first scan
+stopped short of its own optimum), and a prior over pages re-weights the
 fused score before the final ordering, penalising an ecosystem's private
 sections at 0.8 and boosting a page by how often the rest of the manual
 cites it (§3.7.5, §3.7.7). The prior can only reorder the window, never reach
@@ -1782,13 +1861,15 @@ is a more likely answer than `gh-search-repos(1)`.
    `limit = 12` and absent at `limit = 50`, because a wider window admits
    pages both retrievers found and RRF prefers those to anything only one
    retriever found.
-6. **The window's direction.** Half of §3.7.9's finding has a fix (§3.7.10)
-   and this half does not: a wider candidate window admits pages both
-   retrievers found, RRF prefers those, and so widening it demotes exactly
-   the single-retriever answers the semantic half exists to supply.
-   `directory(3)` is rank 7 at ×12 and absent at ×50. The best-rank bonus
-   makes one strong rank count but does not stop a wider window from burying
-   it, and the two settings are now measured together or not at all.
+6. **~~The window's direction~~** — done, §3.7.11, and it was not a
+   direction problem. Once a strong single rank is paid for (§3.7.10), the
+   window is monotone again, and continuing §3.7.6's scan past the ×24 it
+   stopped at found two more cases and 0.031 of MRR at ×32. The ×8 oddity
+   §3.7.7 recorded is the same shape and is now a hit. What remains of this
+   item is the honest version of it: recall saturates at ×32 while MRR keeps
+   climbing to ×128, so a wider window is still buying rank quality at a
+   linear cost in latency, and where to stop is a judgment rather than a
+   measurement.
 7. **Approximate-search recall**, now that there is a number: arroy returns
    87% of the true best 96 chunks, 59% at worst, and `search_k` has been
    left at its default of `n_trees × count` by nobody's decision

@@ -225,7 +225,7 @@ impl Default for Fusion {
     fn default() -> Self {
         Self {
             lexical_weight: 0.8,
-            over_fetch: 16,
+            over_fetch: 32,
             best_bonus: 0.8,
             ..Self::plain_rrf()
         }

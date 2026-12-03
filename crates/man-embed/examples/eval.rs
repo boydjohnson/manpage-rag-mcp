@@ -40,6 +40,9 @@ fn main() -> anyhow::Result<()> {
     if args.iter().any(|arg| arg == "--bonus") {
         return sweep(dir, Scan::Bonus);
     }
+    if args.iter().any(|arg| arg == "--window") {
+        return sweep(dir, Scan::Window);
+    }
     if args.iter().any(|arg| arg == "--depth") {
         return depth(dir);
     }
@@ -59,6 +62,8 @@ enum Scan {
     Grid,
     /// The best-rank bonus × `k` × over-fetch (DESIGN.md §3.7.10).
     Bonus,
+    /// The candidate window alone (DESIGN.md §3.7.11).
+    Window,
     /// `k` × over-fetch (DESIGN.md §3.7.10).
     ///
     /// §3.7.4 found `k` to be no lever and that finding is now suspect: it
@@ -131,6 +136,35 @@ fn bonus_scan() -> Vec<(String, Setting)> {
                     },
                 ));
             }
+        }
+    }
+    rows
+}
+
+/// The window alone, at everything else as shipped.
+///
+/// §3.7.9 found that widening it demotes the answers only the embedder
+/// found, and §3.7.10 gave those answers a term of their own. Whether the
+/// first finding survives the second is this scan.
+#[cfg(have_onnx_model)]
+fn window_scan() -> Vec<(String, Setting)> {
+    use man_index::prior::Prior;
+    use man_index::rrf::Fusion;
+
+    let mut rows = Vec::new();
+    for best_bonus in [0.0, 0.8] {
+        for over_fetch in [16, 24, 32, 48, 64, 96, 128] {
+            rows.push((
+                format!("x{over_fetch} b{best_bonus:.1}"),
+                Setting {
+                    fusion: Fusion {
+                        over_fetch,
+                        best_bonus,
+                        ..Fusion::default()
+                    },
+                    prior: Prior::default(),
+                },
+            ));
         }
     }
     rows
@@ -515,7 +549,7 @@ fn grid() -> Vec<(String, Setting)> {
 
     let mut rows = Vec::new();
     for (label, lexical) in [("equal", 1.0), ("0.8/1.0", 0.8)] {
-        for over_fetch in [4, 8, 12, 16, 24] {
+        for over_fetch in [16, 32, 48] {
             for (prior_label, prior) in [("no prior", Prior::none()), ("qual .8", Prior::default())]
             {
                 rows.push((
@@ -524,6 +558,10 @@ fn grid() -> Vec<(String, Setting)> {
                         fusion: Fusion {
                             lexical_weight: lexical,
                             over_fetch,
+                            // The bonus is part of the baseline now, so the
+                            // grid asks about weights and prior at the rule
+                            // actually shipped rather than at plain RRF.
+                            best_bonus: Fusion::default().best_bonus,
                             ..Fusion::plain_rrf()
                         },
                         prior,
@@ -601,6 +639,7 @@ fn sweep(dir: &str, scan: Scan) -> anyhow::Result<()> {
         Scan::Grid => grid(),
         Scan::Sharpness => sharpness_scan(),
         Scan::Bonus => bonus_scan(),
+        Scan::Window => window_scan(),
     };
     let mut rows = Vec::new();
     for (name, setting) in listed {
