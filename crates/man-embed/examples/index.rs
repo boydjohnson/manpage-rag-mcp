@@ -100,6 +100,7 @@ fn query(dir: &str, extra: &[String]) -> anyhow::Result<()> {
     // flags, which never reach the embedder), so a weight chosen on the set
     // has to be sanity-checked by hand here.
     let mut index = index;
+    let mut limit = man_index::query::DEFAULT_SEARCH_LIMIT;
     let mut rest: Vec<&str> = Vec::new();
     let mut extra = extra.iter();
     while let Some(arg) = extra.next() {
@@ -116,13 +117,28 @@ fn query(dir: &str, extra: &[String]) -> anyhow::Result<()> {
                 fusion.lexical_weight, fusion.semantic_weight
             );
             index.set_fusion(fusion);
+        } else if arg == "--limit" {
+            // Raising the limit also widens the over-fetch window, which is
+            // how to tell a page the ranking demoted from one the retrievers
+            // never fetched at all.
+            limit = extra.next().and_then(|n| n.parse().ok()).unwrap_or(limit);
+        } else if arg == "--qualified" {
+            let value = extra
+                .next()
+                .and_then(|spec| spec.parse().ok())
+                .unwrap_or(1.0);
+            eprintln!("prior qualified {value}");
+            index.set_prior(man_index::prior::Prior {
+                qualified: value,
+                ..index.prior()
+            });
         } else {
             rest.push(arg);
         }
     }
 
     let queries: &[&str] = if rest.is_empty() { SAMPLES } else { &rest };
-    run_queries(&index, queries)
+    run_queries(&index, queries, limit)
 }
 
 #[cfg(not(have_onnx_model))]
@@ -167,7 +183,7 @@ fn build(dir: &str) -> anyhow::Result<()> {
         stats.pages, stats.chunks, stats.flag_entries, stats.embedding_model
     );
 
-    run_queries(&index, SAMPLES)
+    run_queries(&index, SAMPLES, man_index::query::DEFAULT_SEARCH_LIMIT)
 }
 
 /// Queries worth asking of a real corpus, and why each one is here.
@@ -186,12 +202,16 @@ const SAMPLES: &[&str] = &[
 ];
 
 #[cfg(have_onnx_model)]
-fn run_queries(index: &man_index::ManIndex, queries: &[&str]) -> anyhow::Result<()> {
+fn run_queries(
+    index: &man_index::ManIndex,
+    queries: &[&str],
+    limit: usize,
+) -> anyhow::Result<()> {
     use man_index::query::SearchRequest;
 
     for query in queries {
         let started = Instant::now();
-        let hits = index.search(&SearchRequest::new(*query))?;
+        let hits = index.search(&SearchRequest::new(*query).with_limit(limit))?;
         println!(
             "\n=== {query:?}  ({:?}, {} hits)",
             started.elapsed(),

@@ -26,14 +26,32 @@ pub fn extract(body: &str, terms: &[String], width: usize) -> String {
         return collapse(body);
     }
 
-    let lowered: String = body.to_lowercase();
-    let needles: Vec<String> = terms
+    // Lowercased character by character, so `lowered[i]` is always the same
+    // character as `chars[i]`.
+    //
+    // `body.to_lowercase()` is the correct Unicode lowering and the wrong
+    // thing here: it is not length-preserving — `İ` (U+0130, two bytes)
+    // lowers to two characters and three bytes — so a match position found
+    // in the lowered copy does not address the same place in the original.
+    // Mixing the two panicked on any page carrying such a character as soon
+    // as a term matched past it: "byte index N is not a char boundary".
+    let lowered: Vec<char> = chars
         .iter()
-        .map(|term| term.trim().to_lowercase())
+        .map(|character| character.to_lowercase().next().unwrap_or(*character))
+        .collect();
+    let needles: Vec<Vec<char>> = terms
+        .iter()
+        .map(|term| {
+            term.trim()
+                .to_lowercase()
+                .chars()
+                .flat_map(|c| c.to_lowercase().next())
+                .collect::<Vec<char>>()
+        })
         .filter(|term| term.len() >= 2)
         .collect();
 
-    let Some(centre) = best_centre(&lowered, &needles, body, width) else {
+    let Some(centre) = best_centre(&lowered, &needles, width) else {
         return format!("{}…", collapse(&take(&chars, 0, width)));
     };
 
@@ -53,18 +71,20 @@ pub fn extract(body: &str, terms: &[String], width: usize) -> String {
 }
 
 /// Character offset of the window containing the most distinct terms.
-fn best_centre(lowered: &str, needles: &[String], body: &str, width: usize) -> Option<usize> {
+///
+/// Everything here is in characters: `lowered` is aligned with the caller's
+/// character vector, so no byte index is ever formed.
+fn best_centre(lowered: &[char], needles: &[Vec<char>], width: usize) -> Option<usize> {
     if needles.is_empty() {
         return None;
     }
-    // Byte positions of every match, mapped to character offsets.
     let mut hits: Vec<(usize, usize)> = Vec::new();
     for (index, needle) in needles.iter().enumerate() {
         let mut from = 0;
-        while let Some(found) = lowered[from..].find(needle.as_str()) {
-            let byte = from + found;
-            hits.push((char_offset(body, byte), index));
-            from = byte + needle.len().max(1);
+        while let Some(found) = find(&lowered[from..], needle) {
+            let at = from + found;
+            hits.push((at, index));
+            from = at + needle.len().max(1);
             if hits.len() > 512 {
                 break;
             }
@@ -94,8 +114,14 @@ fn best_centre(lowered: &str, needles: &[String], body: &str, width: usize) -> O
     Some(best.1)
 }
 
-fn char_offset(text: &str, byte: usize) -> usize {
-    text[..byte].chars().count()
+/// First character offset at which `needle` occurs in `haystack`.
+fn find(haystack: &[char], needle: &[char]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 fn take(chars: &[char], start: usize, len: usize) -> String {
@@ -127,6 +153,29 @@ fn collapse(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_character_whose_lowercase_is_longer_does_not_panic() {
+        // The regression. `İ` is two bytes and lowers to three, so a byte
+        // offset found in `body.to_lowercase()` ran ahead of the same place
+        // in `body`; far enough in, it landed inside a multi-byte character
+        // and the slice panicked. The bullet is the character it landed
+        // inside on this host's manual.
+        let mut body = String::new();
+        for _ in 0..200 {
+            body.push_str("İstanbul • ");
+        }
+        body.push_str("the needle is here, well past the drift");
+        let snippet = extract(&body, &["needle".to_string()], 120);
+        assert!(snippet.contains("needle"), "{snippet}");
+    }
+
+    #[test]
+    fn a_term_is_found_regardless_of_either_sides_case() {
+        let body = format!("{}SIGTERM terminates it{}", "x ".repeat(200), " y".repeat(200));
+        let snippet = extract(&body, &["sigterm".to_string()], 80);
+        assert!(snippet.contains("SIGTERM"), "{snippet}");
+    }
 
     fn terms(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()

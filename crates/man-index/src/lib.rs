@@ -15,6 +15,7 @@
 pub mod eval;
 pub mod lexical;
 pub mod meta;
+pub mod prior;
 pub mod query;
 pub mod rrf;
 pub mod schema;
@@ -60,13 +61,6 @@ pub enum Error {
     Semantic(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
-/// How many extra candidates each retriever contributes to fusion.
-///
-/// Fusing only as many hits as the caller asked for would let a document that
-/// both retrievers rank seventh lose to one that a single retriever ranked
-/// sixth, which is the opposite of what RRF is for.
-const OVER_FETCH: usize = 4;
-
 /// How many chunks of a single page one search may return.
 ///
 /// Two: enough for a page whose answer is split between `DESCRIPTION` and
@@ -81,6 +75,7 @@ pub struct ManIndex {
     semantic: Box<dyn SemanticIndex>,
     parser: ManParser,
     fusion: rrf::Fusion,
+    prior: prior::Prior,
 }
 
 impl ManIndex {
@@ -100,6 +95,7 @@ impl ManIndex {
             semantic: Box::new(NoSemantics),
             parser: ManParser::new(),
             fusion: rrf::Fusion::default(),
+            prior: prior::Prior::default(),
         })
     }
 
@@ -130,6 +126,24 @@ impl ManIndex {
 
     pub fn fusion(&self) -> rrf::Fusion {
         self.fusion
+    }
+
+    /// Replace the prior over pages applied to the fused ranking.
+    ///
+    /// A knob for the same reason [`Self::with_fusion`] is: `examples/eval.rs
+    /// --priors` scores these against the labelled set, and DESIGN.md §3.7.5
+    /// records what the numbers chose.
+    pub fn with_prior(mut self, prior: prior::Prior) -> Self {
+        self.prior = prior;
+        self
+    }
+
+    pub fn set_prior(&mut self, prior: prior::Prior) {
+        self.prior = prior;
+    }
+
+    pub fn prior(&self) -> prior::Prior {
+        self.prior
     }
 
     pub fn directory(&self) -> &Path {
@@ -274,7 +288,7 @@ impl ManIndex {
     /// `search_man`: hybrid ranked search over chunks.
     pub fn search(&self, request: &SearchRequest) -> Result<Vec<SearchHit>> {
         let limit = request.effective_limit();
-        let lexical_hits = self.lexical.search(request, OVER_FETCH)?;
+        let lexical_hits = self.lexical.search(request, self.fusion.over_fetch)?;
         let lexical_ids: Vec<String> = lexical_hits
             .iter()
             .map(|hit| hit.chunk_id.clone())
@@ -299,7 +313,8 @@ impl ManIndex {
         let semantic_hits = if text.is_empty() && !flags.is_empty() {
             Vec::new()
         } else {
-            self.semantic.search(&request.query, limit * OVER_FETCH)?
+            self.semantic
+                .search(&request.query, limit * self.fusion.over_fetch)?
         };
         let semantic_ids: Vec<String> = semantic_hits
             .iter()
@@ -322,10 +337,38 @@ impl ManIndex {
         // per-page cap below cannot be known without knowing their pages.
         let candidates: Vec<String> = fused
             .iter()
-            .take(limit * OVER_FETCH)
+            .take(limit * self.fusion.over_fetch)
             .map(|(id, _)| id.clone())
             .collect();
         let rows = self.meta.chunks_by_id(&candidates)?;
+
+        // The prior re-weights the fused score, so it can only reorder what
+        // the retrievers already surfaced — a page neither list fetched
+        // cannot be promoted into the answer by preferring its section.
+        let page_terms: Vec<String> = text
+            .split_whitespace()
+            .map(|word| word.to_lowercase())
+            .collect();
+        let mut ranked: Vec<(String, f32)> = Vec::with_capacity(candidates.len());
+        for (chunk_id, score) in fused.into_iter().take(limit * self.fusion.over_fetch) {
+            // A chunk deleted since the last commit can still be in the
+            // lexical index; skip rather than fail the search.
+            let Some(row) = rows.get(&chunk_id) else {
+                continue;
+            };
+            let weight = if self.prior.is_identity() {
+                1.0
+            } else {
+                self.prior
+                    .weight(&row.page_name, &row.section, &page_terms)
+            };
+            ranked.push((chunk_id, score * weight));
+        }
+        ranked.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
 
         let mut terms: Vec<String> = text.split_whitespace().map(str::to_string).collect();
         terms.extend(flags);
@@ -333,12 +376,10 @@ impl ManIndex {
         let mut hits = Vec::with_capacity(limit);
         let mut per_page: std::collections::HashMap<(String, man_parser::Section), usize> =
             std::collections::HashMap::new();
-        for (chunk_id, score) in fused {
+        for (chunk_id, score) in ranked {
             if hits.len() == limit {
                 break;
             }
-            // A chunk deleted since the last commit can still be in the
-            // lexical index; skip rather than fail the search.
             let Some(row) = rows.get(&chunk_id) else {
                 continue;
             };

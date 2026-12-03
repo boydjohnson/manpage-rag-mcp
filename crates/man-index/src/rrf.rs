@@ -135,6 +135,16 @@ pub struct Fusion {
     pub lexical_weight: f32,
     pub semantic_weight: f32,
     pub tie_break: TieBreak,
+    /// How many times the caller's limit each retriever contributes.
+    ///
+    /// Fusing only as many hits as the caller asked for would let a chunk
+    /// both retrievers rank seventh lose to one a single retriever ranked
+    /// sixth, which is the opposite of what RRF is for. It also bounds what
+    /// any re-ranking can reach: [`crate::prior::Prior`] reorders this
+    /// window and nothing outside it, so a page that does not make the
+    /// window cannot be recovered by preferring its section — which is
+    /// exactly what was happening to `tar(1)`. DESIGN.md §3.7.6.
+    pub over_fetch: usize,
 }
 
 impl Fusion {
@@ -148,6 +158,7 @@ impl Fusion {
             lexical_weight: 1.0,
             semantic_weight: 1.0,
             tie_break: TieBreak::Id,
+            over_fetch: 4,
         }
     }
 }
@@ -172,9 +183,18 @@ impl Default for Fusion {
     /// bare-page-name cases, so `grep`, `chmod` and `ssh` were checked by
     /// hand, and `chmod` improved because `chmod(2)` had been beating
     /// `chmod(1)` on a tie.
+    ///
+    /// The joint grid in §3.7.6 revisited this once the prior existed, and
+    /// the honest summary changed: with the prior in place equal weights
+    /// find *one more* case (52 against 51) while this ratio holds 0.495
+    /// MRR against 0.484 and leaves no tied hits where equal weights leave
+    /// 22 cases' worth. One case is the noise floor, so the ratio is kept
+    /// for the part that is not noise — the ranking being decided by the
+    /// retrievers rather than by a hash.
     fn default() -> Self {
         Self {
             lexical_weight: 0.8,
+            over_fetch: 16,
             ..Self::plain_rrf()
         }
     }
@@ -369,16 +389,19 @@ mod tests {
 
     #[test]
     fn the_default_weights_leave_no_cross_list_collisions() {
-        // The invariant the default exists for: across the whole over-fetch
-        // window, no rank in one list scores exactly what some rank in the
-        // other does. Equal weights fail this for every i == j, which is
-        // what the alphabet was being asked to adjudicate.
+        // Equal weights collide at every i == j, across the whole window:
+        // that is the systematic tie the alphabet was being asked to
+        // adjudicate. Unequal weights collide only where the ratio happens
+        // to land on integers — at 0.8 that is every fifth rank of the
+        // semantic list — so the collisions become incidental rather than
+        // universal, and the labelled set measured 0 tied hits in 74 cases.
         let fusion = Fusion::default();
         let plain = Fusion::plain_rrf();
+        let window = fusion.over_fetch * crate::query::DEFAULT_SEARCH_LIMIT;
         let mut collisions = Vec::new();
         let mut plain_collisions = 0;
-        for i in 1..=24 {
-            for j in 1..=24 {
+        for i in 1..=window {
+            for j in 1..=window {
                 let lexical = |f: Fusion| f.lexical_weight / (f.k + i as f32);
                 let semantic = |f: Fusion| f.semantic_weight / (f.k + j as f32);
                 if lexical(fusion) == semantic(fusion) {
@@ -390,17 +413,24 @@ mod tests {
             }
         }
         assert_eq!(
-            plain_collisions, 24,
+            plain_collisions, window,
             "equal weights tie at every i == j, which is the whole problem"
         );
-        // Not zero, and it cannot be promised to be: 0.8/(60+4) is exactly
-        // 1/(60+20), the ratio is a float, and the window is `limit *
-        // OVER_FETCH`, so a caller's limit moves it. One incidental pair is
-        // the difference between a tie-break that decides half the returned
-        // hits and one that decides none of them — the labelled set reported
-        // 0 tied hits in 74 cases at these weights. The id stays the
-        // guarantee of determinism, not of meaning.
-        assert_eq!(collisions, vec![(4, 20)], "{collisions:?}");
+        // Not zero, and it cannot be promised to be — the ratio is a float
+        // and the window moves with the caller's limit. What matters is that
+        // it is sparse and that no collision involves either list's best,
+        // which is where a tie is most expensive.
+        assert!(
+            collisions.len() * 4 < window,
+            "{} collisions in a window of {window}",
+            collisions.len()
+        );
+        assert!(
+            collisions.iter().all(|(i, j)| *i > 1 && *j > 1),
+            "a rank-1 collision is the one that costs: {collisions:?}"
+        );
+        // The id stays the guarantee of determinism, not of meaning.
+        assert_eq!(collisions.first(), Some(&(4, 20)), "{collisions:?}");
     }
 
     #[test]

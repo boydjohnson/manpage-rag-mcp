@@ -358,6 +358,13 @@ constant-score clause on exact name matches, by analogy with the flag
 clauses. Obvious is what the labelled set is for, so it is measured next
 rather than asserted here.
 
+**Resolved in §3.7.6, and not by either of those.** The section prior of
+§3.7.5 did not move `tar` at all, because `tar(1)` was not among the
+candidates to reorder: the over-fetch window was too narrow to contain it.
+Widening the window put `tar(1)` at rank 1. The `page_name_exact` hook was
+measured too (§3.7.5) and lost — it costs MRR, because half the English
+language is a page name on this host.
+
 ### 3.7.3 The semantic half, and the set's noise floor
 
 The alias corpus rebuilt with embeddings — 24,077 pages, 170,192 chunks,
@@ -500,6 +507,149 @@ equal weights          0.8 / 1.0
 the id put the system call ahead of the command. That is the tie problem in
 one line, and it is the kind of thing recall@6 cannot see.
 
+### 3.7.5 A prior over pages, and why it is three knobs
+
+Only 3,389 of this host's 24,077 pages — 14% — are section 1. Section 3 is
+9,321, and another 9,610 live in sections an ecosystem keeps for itself:
+5,712 perl pages in `3pm`, 852 in `3x`, 850 Tcl in `3tcl`, 677 OpenSSL in
+`3ssl`, 445 more Tcl in `n`, 375 OCaml in `3o`, 230 OpenGL in `3G`.
+Retrieval that knows nothing about sections answers "copy a file and keep its
+timestamps" with `File::Copy(3pm)`, because on volume alone that is where the
+words are.
+
+"Prefer section 1" is the obvious move and it is wrong. Of the 24 cases still
+missed, **10 already had a section 1 page at the top** — `git-replace(1)` for
+replacing a process, `more(1)` for searching case-insensitively, `sed(1)` for
+`snprintf(3)` — so a global tilt towards commands fixes some cases by
+breaking others. The set holds both task-shaped and library-shaped intents
+and nothing in a bare query says which it is. So three separable effects,
+each measured alone (`--priors`):
+
+| prior | found | recall@6 | MRR@6 |
+| --- | --- | --- | --- |
+| none | 44 | 59.5% | 0.432 |
+| qualified 0.95 | 44 | 59.5% | 0.441 |
+| **qualified 0.80** | **45** | **60.8%** | **0.459** |
+| qualified 0.50 | 46 | 62.2% | 0.467 |
+| qualified 0.25 | 46 | 62.2% | 0.467 |
+| command 1.10 | 45 | 60.8% | 0.423 |
+| command 1.50 | 43 | 58.1% | 0.406 |
+| command 2.00 | 40 | 54.1% | 0.356 |
+| exact name 1.5 | 45 | 60.8% | 0.418 |
+| exact name 3.0 | 45 | 60.8% | 0.394 |
+| qualified .5 + name 1.5 | 47 | 63.5% | 0.460 |
+
+**The command boost is the trap it looked like.** Every value finds a case or
+two more and ranks worse — 1.10 already costs MRR, 2.00 costs four cases. It
+fixes by breaking, exactly as the miss analysis predicted. Rejected.
+
+**The exact-name boost has the same shape**: +1 case, MRR 0.432 → 0.418. The
+mechanism is not mysterious. `make`, `file`, `test`, `read`, `write` and
+`time` are all page names on this host and all ordinary English, so "make a
+file readable by everyone" boosts `make(1)` and `file(1)` on nothing at all.
+That is pinned as a test rather than left as a worry. This is the
+`page_name_exact` hook §10.3 had been pointing at since the flag work;
+measured, it does not earn its place.
+
+**The qualified penalty works**, and it is the one that takes no side between
+commands and library calls. It says only that an ecosystem's private
+namespace is not what a question about this host usually means: `3pm` is not
+a worse section than `3`, it is a section you reach by already being in perl.
+
+#### Choosing the value, where the set cannot help
+
+The set is **structurally unable** to penalise this knob. Every accepted
+answer in all 74 cases is in a plain section — 83 in 1, 20 in 3, 19 in 2, 4
+each in 5 and 8, and not one in `3pm`, `3ssl` or `n`. A bigger penalty can
+therefore only ever score better, and the table duly says 0.50 beats 0.80.
+
+So the value was chosen against queries the set does not contain:
+
+```
+"perl module to copy a file"
+  0.80   File::Copy::Recursive(3pm), …, File::Copy(3pm) at 4
+  0.50   perlfaq5(1), perlmod(1), … File::Copy(3pm) at 6
+
+"openssl function to free an x509 certificate"
+  0.80   openssl-x509(1ssl), …, X509_new(3ssl) at 5
+  0.75   openssl-x509(1ssl), … X509_new(3ssl) gone, three gnutls(3) pages
+```
+
+0.50 puts perl's FAQ above the module that answers the question, and 0.75
+drops OpenSSL's own page out of the six for an OpenSSL question. 0.80 leaves
+both intact, so 0.80 it is — chosen from the *top* of its plateau, which is
+the opposite of how the fusion weights were chosen in §3.7.4, and for a
+stated reason: that knob's downside was visible to the set and this one's is
+not.
+
+A property worth having, and pinned: when every candidate is qualified —
+`tcl list command` returns nothing but `n` and `3tcl` — the same multiplier
+on all of them cancels and the prior changes nothing.
+
+### 3.7.6 The window was the real limit, and `tar` is fixed
+
+The prior re-weights a fused score, so it can only reorder what the
+retrievers already fetched. That bound turned out to be the binding one.
+
+`tar` had been the standing example of section authority since §3.7.2, and
+the prior did not move it at all. The reason was not ranking:
+
+```
+limit 6   (window 24)   tar(n), tar(n), Archive::Tar(3pm) …   no tar(1)
+limit 12  (window 48)   tar(5), tar(1) at 2, tar(n), tar(1) …
+```
+
+`tar(1)` was never a candidate. With 170,192 chunks competing and `tar(1)`
+spreading its words over a long page, 24 chunks is not enough of the lexical
+list to contain it — and no prior can promote a page that was never fetched.
+So the over-fetch multiplier became a knob too, and since the prior had
+already shown that these settings interact, all three were scanned together
+(`--grid`) rather than one at a time:
+
+| weights | window | prior | found | recall@6 | MRR@6 | tied cases | ms/query |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| equal | ×4 | none | 44 | 59.5% | 0.422 | 53 | 16 |
+| equal | ×12 | 0.8 | 52 | 70.3% | 0.480 | 26 | 27 |
+| equal | ×16 | 0.8 | 52 | 70.3% | 0.484 | 22 | 31 |
+| 0.8/1.0 | ×4 | 0.8 | 45 | 60.8% | 0.459 | 0 | 16 |
+| 0.8/1.0 | ×12 | 0.8 | 49 | 66.2% | 0.483 | 0 | 27 |
+| **0.8/1.0** | **×16** | **0.8** | **51** | **68.9%** | **0.495** | **0** | **32** |
+| 0.8/1.0 | ×24 | 0.8 | 51 | 68.9% | 0.497 | 0 | 38 |
+
+The window is the strongest single lever found so far: ×4 to ×16 is worth six
+cases, more than fusion weights and the prior put together. ×24 buys 0.002 of
+MRR for another 6 ms, so ×16 is the knee. The dip at ×8 (43 cases, below
+×4's 45) is not explained and is within the ±1–2 noise floor; the trend from
+×12 up is not.
+
+**The grid also revised §3.7.4.** With the prior in place, equal weights find
+one *more* case than 0.8/1.0 (52 against 51) — the weight ratio was chosen
+before the prior existed, and against a ranking that no longer ships. The
+ratio is kept anyway, and not because of the recall: one case is the noise
+floor, while 0.495 against 0.484 MRR is not, and equal weights leave 22 of
+74 cases with tied hits in the returned six against this ratio's zero. The
+part of the ×16 equal-weights row that is real is the part that says ties
+cost MRR, which is what §3.7.4 concluded.
+
+Shipped defaults, and what they score:
+
+| | recall@6 | MRR@6 |
+| --- | --- | --- |
+| lexical only | 51.4% | 0.345 |
+| **hybrid** | **68.9%** | **0.495** |
+
+against 45.9%/0.314 and 59.5%/0.422 at the start of this work. Nineteen cases
+of 74 still miss, down from 24. And:
+
+```
+=== "tar"
+  tar(1)  COMPATIBILITY
+  tar(5)  DESCRIPTION
+  tar(1)  ENVIRONMENT
+  tar(n)  SYNOPSIS
+  ...
+```
+
 ## 4. Data model
 
 ```rust
@@ -616,6 +766,13 @@ break on the chunk id so repeated identical queries cannot reshuffle
 equal-scoring hits. Each retriever over-fetches 4× the caller's limit, because
 fusing only as many hits as were asked for would let a chunk both retrievers
 rank seventh lose to one a single retriever ranked sixth.
+
+Two stages follow fusion, both configurable and both chosen by measurement:
+each retriever contributes `limit × 16` candidates (§3.7.6 — the strongest
+single lever found, worth six cases), and a prior over pages re-weights the
+fused score before the final ordering, penalising an ecosystem's private
+sections at 0.8 (§3.7.5). The prior can only reorder the window, never reach
+outside it, which is why the two were measured together.
 
 The weights are **not** equal: lexical 0.8 against semantic 1.0, which
 §3.7.4 measured and which is also what keeps the two lists from colliding.
@@ -1103,6 +1260,11 @@ trade is 14 real answers for 2 near-misses.
 Cost: 8 ms a query lexical, 82 ms hybrid, a 10× ratio that is an embedding
 plus an ANN search.
 
+This row is history now: §3.7.6 has the shipped configuration at 68.9%
+recall@6 and 0.495 MRR@6 over all 74 cases, with the lexical-only half at
+51.4%. What makes the baseline worth keeping is that it is the number every
+later decision was argued against.
+
 ### 10.2 What it found immediately
 
 Within minutes of first running, the set reported five cases as unanswerable
@@ -1133,23 +1295,31 @@ is a more likely answer than `gh-search-repos(1)`.
 
 ### 10.3 Next, in order
 
-1. **Section authority.** The most valuable thing on this list, and
-   §3.7.2 is the sharpest statement of it: a bare `tar` does not return
-   `tar(1)` at all, losing to Tcl's `tar(n)` and perl's `Archive::Tar(3pm)`
-   on field-length normalization. Two thirds of the corpus is section 3 and
-   its qualified relatives, and nothing in the ranking knows that `grep(1)`
-   is a likelier answer than `gh-search-repos(1)`. The hooks are a prior over
-   sections and a constant-score clause on `page_name_exact`, which is
-   already populated and never queried. Both are measurable against this set,
-   which is the point — the analogous flag fix (§5.2) was right but was
-   argued, not measured.
-2. **~~Fusion weights and `k`~~** — done, §3.7.4. Weights 0.8/1.0, `k`
+1. **~~Section authority~~** — done, §3.7.5 and §3.7.6. A penalty of 0.8 on
+   an ecosystem's own sections, no command boost and no exact-name boost:
+   both of those were measured and both cost MRR while adding a case. The
+   `page_name_exact` hook this list had been pointing at since the flag work
+   is therefore settled and still unqueried, now for a measured reason
+   rather than a suspected one. `tar` turned out not to be a section problem
+   at all; widening the over-fetch window fixed it, which is the item below.
+2. **~~Fusion weights, `k` and the window~~** — done, §3.7.4 and §3.7.6. Weights 0.8/1.0, `k`
    unchanged at 60 because it measured as no lever at all, and the rank
    collisions that were ordering half the returned hits by chunk id are gone
-   as a side effect. `--sweep` and `--weights` re-ask it on another corpus.
-3. **Quantization** (§9.4.1), a recall question that now has a recall number
+   as a side effect. The over-fetch multiplier went from a constant to a
+   knob and then from ×4 to ×16, worth six cases on its own — more than the
+   weights and the prior together. `--sweep`, `--weights`, `--priors` and
+   `--grid` re-ask all of it on another corpus; `--grid` exists because
+   these three settings were shown to interact, so one-at-a-time scans
+   stopped being trustworthy.
+3. **The remaining 19 misses**, which no longer have one shape. With
+   sections and the window dealt with, what is left is mostly the wrong
+   *command* winning — `more(1)` for case-insensitive searching,
+   `git-replace(1)` for replacing a process — and that looks like a
+   question about page importance, for which this corpus carries no signal
+   yet.
+4. **Quantization** (§9.4.1), a recall question that now has a recall number
    to be judged against.
-4. **The `.so` alias mechanism**, the other way the manual aliases a page:
+5. **The `.so` alias mechanism**, the other way the manual aliases a page:
    `ncdestroy.1` containing `.so man1/ncctl.1` rather than being a symlink.
    79 pages on this host are `.so` aliases whose target could not be
    resolved, and they sit in the index as real pages with no chunks. They

@@ -23,16 +23,35 @@ fn main() -> anyhow::Result<()> {
         .map_or("target/man-rag", String::as_str);
     let verbose = args.iter().any(|arg| arg == "--verbose");
     if args.iter().any(|arg| arg == "--sweep") {
-        return sweep(dir, false);
+        return sweep(dir, Scan::Rules);
     }
     if args.iter().any(|arg| arg == "--weights") {
-        return sweep(dir, true);
+        return sweep(dir, Scan::Weights);
+    }
+    if args.iter().any(|arg| arg == "--priors") {
+        return sweep(dir, Scan::Priors);
+    }
+    if args.iter().any(|arg| arg == "--grid") {
+        return sweep(dir, Scan::Grid);
     }
     run(dir, verbose)
 }
 
+/// Which family of configurations to score against each other.
+#[derive(Clone, Copy, PartialEq)]
+enum Scan {
+    /// Fusion rules: tie-breaks, `k`, the epsilon-weight pair.
+    Rules,
+    /// The lexical/semantic weight ratio.
+    Weights,
+    /// The prior over pages (DESIGN.md §3.7.5).
+    Priors,
+    /// Weights × over-fetch × prior together, because they interact.
+    Grid,
+}
+
 #[cfg(not(have_onnx_model))]
-fn sweep(_dir: &str, _weights: bool) -> anyhow::Result<()> {
+fn sweep(_dir: &str, _scan: Scan) -> anyhow::Result<()> {
     eprintln!("no model: see crates/man-embed/models/README.md");
     Ok(())
 }
@@ -162,11 +181,142 @@ fn candidates() -> Vec<(&'static str, man_index::rrf::Fusion)> {
                 ..base
             },
         ),
+        // The window, which bounds what the prior can reach at all.
+        (
+            "over-fetch 8",
+            Fusion {
+                over_fetch: 8,
+                ..Fusion::default()
+            },
+        ),
+        (
+            "over-fetch 12",
+            Fusion {
+                over_fetch: 12,
+                ..Fusion::default()
+            },
+        ),
+        (
+            "over-fetch 16",
+            Fusion {
+                over_fetch: 16,
+                ..Fusion::default()
+            },
+        ),
     ]
 }
 
+/// Priors worth scoring, each isolated before anything is combined.
+/// A fully specified configuration.
+///
+/// Both halves, always, even when a scan varies only one: a row that
+/// inherits the other half from whatever the previous row left behind is a
+/// table that cannot be read. (It bit this file once — the rule scan
+/// silently carried the prior's new default and its "baseline" row stopped
+/// meaning what it said.)
 #[cfg(have_onnx_model)]
-fn sweep(dir: &str, weights: bool) -> anyhow::Result<()> {
+#[derive(Clone, Copy)]
+struct Setting {
+    fusion: man_index::rrf::Fusion,
+    prior: man_index::prior::Prior,
+}
+
+#[cfg(have_onnx_model)]
+fn prior_scan() -> Vec<(String, man_index::prior::Prior)> {
+    use man_index::prior::Prior;
+
+    let mut rows = vec![
+        ("none".to_string(), Prior::none()),
+        ("default".to_string(), Prior::default()),
+    ];
+    // One knob at a time, because the three effects pull in different
+    // directions and a combined row cannot say which of them did the work.
+    for qualified in [0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.5, 0.25] {
+        rows.push((
+            format!("qualified {qualified:.2}"),
+            Prior {
+                qualified,
+                ..Prior::none()
+            },
+        ));
+    }
+    for command in [1.1, 1.25, 1.5, 2.0] {
+        rows.push((
+            format!("command {command:.2}"),
+            Prior {
+                command,
+                ..Prior::none()
+            },
+        ));
+    }
+    for exact_name in [1.5, 3.0] {
+        rows.push((
+            format!("exact name {exact_name:.1}"),
+            Prior {
+                exact_name,
+                ..Prior::none()
+            },
+        ));
+    }
+    // And then the pairs, to see whether they add or cancel.
+    rows.push((
+        "qualified .5 + cmd 1.25".to_string(),
+        Prior {
+            qualified: 0.5,
+            command: 1.25,
+            exact_name: 1.0,
+        },
+    ));
+    rows.push((
+        "qualified .5 + name 1.5".to_string(),
+        Prior {
+            qualified: 0.5,
+            command: 1.0,
+            exact_name: 1.5,
+        },
+    ));
+    rows.push((
+        "qualified .9 + name 1.5".to_string(),
+        Prior {
+            qualified: 0.9,
+            command: 1.0,
+            exact_name: 1.5,
+        },
+    ));
+    rows
+}
+
+/// The joint grid. One knob at a time was enough until it wasn't: the prior
+/// changed which weight ratio wins, and the window changed both.
+#[cfg(have_onnx_model)]
+fn grid() -> Vec<(String, Setting)> {
+    use man_index::prior::Prior;
+    use man_index::rrf::Fusion;
+
+    let mut rows = Vec::new();
+    for (label, lexical) in [("equal", 1.0), ("0.8/1.0", 0.8)] {
+        for over_fetch in [4, 8, 12, 16, 24] {
+            for (prior_label, prior) in [("no prior", Prior::none()), ("qual .8", Prior::default())]
+            {
+                rows.push((
+                    format!("{label} x{over_fetch} {prior_label}"),
+                    Setting {
+                        fusion: Fusion {
+                            lexical_weight: lexical,
+                            over_fetch,
+                            ..Fusion::plain_rrf()
+                        },
+                        prior,
+                    },
+                ));
+            }
+        }
+    }
+    rows
+}
+
+#[cfg(have_onnx_model)]
+fn sweep(dir: &str, scan: Scan) -> anyhow::Result<()> {
     use man_embed::{BgeSmall, VectorStore};
     use man_index::ManIndex;
     use man_index::eval;
@@ -187,30 +337,70 @@ fn sweep(dir: &str, weights: bool) -> anyhow::Result<()> {
     );
 
     println!(
-        "{:<22} {:>6} {:>8} {:>8} {:>8} {:>9}",
-        "fusion", "found", "recall", "MRR", "tied", "tied hits"
+        "{:<24} {:>6} {:>8} {:>8} {:>8} {:>9} {:>8}",
+        "configuration", "found", "recall", "MRR", "tied", "tied hits", "ms/query"
     );
-    let listed: Vec<(String, man_index::rrf::Fusion)> = if weights {
-        weight_scan()
-    } else {
-        candidates()
+    let chosen = man_index::prior::Prior::default();
+    let listed: Vec<(String, Setting)> = match scan {
+        Scan::Weights => weight_scan()
             .into_iter()
-            .map(|(name, fusion)| (name.to_string(), fusion))
-            .collect()
+            .map(|(name, fusion)| {
+                (
+                    name,
+                    Setting {
+                        fusion,
+                        prior: chosen,
+                    },
+                )
+            })
+            .collect(),
+        Scan::Rules => candidates()
+            .into_iter()
+            .map(|(name, fusion)| {
+                (
+                    name.to_string(),
+                    Setting {
+                        fusion,
+                        prior: chosen,
+                    },
+                )
+            })
+            .collect(),
+        Scan::Priors => prior_scan()
+            .into_iter()
+            .map(|(name, prior)| {
+                (
+                    name,
+                    Setting {
+                        fusion: man_index::rrf::Fusion::default(),
+                        prior,
+                    },
+                )
+            })
+            .collect(),
+        Scan::Grid => grid(),
     };
     let mut rows = Vec::new();
-    for (name, fusion) in listed {
-        index.set_fusion(fusion);
+    for (name, setting) in listed {
+        index.set_fusion(setting.fusion);
+        index.set_prior(setting.prior);
+        let started = Instant::now();
         let report = eval::score(&index, &cases, DEFAULT_SEARCH_LIMIT)?;
+        let per_query = started.elapsed().as_secs_f64() * 1000.0 / cases.len() as f64;
         println!(
-            "{name:<22} {:>6} {:>7.1}% {:>8.3} {:>8} {:>9}",
+            "{name:<24} {:>6} {:>7.1}% {:>8.3} {:>8} {:>9} {:>8.0}",
             report.found,
             report.recall() * 100.0,
             report.mrr,
             report.tied,
-            report.tied_hits
+            report.tied_hits,
+            per_query
         );
         rows.push((name.clone(), report));
+    }
+
+    if scan != Scan::Rules {
+        return Ok(());
     }
 
     // The headline, stated rather than left to be eyeballed off the table.
