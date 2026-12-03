@@ -53,6 +53,19 @@ pub enum Error {
     Parse(#[from] man_parser::Error),
     #[error("the query has no searchable terms")]
     EmptyQuery,
+    #[error("no environment named {name}")]
+    NoSuchEnvironment { name: String },
+    /// The index on disk was built with other chunk ids than this build
+    /// makes. Not a migration: every id in it is wrong, and the lexical and
+    /// semantic stores are keyed by those ids.
+    #[error(
+        "index was built with id scheme {found}, this build needs {expected}: \
+         remove the index directory and reindex"
+    )]
+    IdScheme {
+        found: String,
+        expected: &'static str,
+    },
     /// Whatever the semantic retriever failed at. Boxed because this crate
     /// deliberately knows nothing about embeddings: a vector store lives
     /// behind [`semantic::SemanticIndex`] and brings its own error type, and
@@ -60,6 +73,16 @@ pub enum Error {
     #[error("semantic index: {0}")]
     Semantic(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
+
+/// The most the over-fetch is multiplied by for a narrow environment.
+///
+/// Eight, because the inverse of a small share is a scan: the host's own
+/// manual is the whole index and scales by one, `system` holds most of it,
+/// and the tool environments that fall below an eighth are the ones the
+/// candidate bitmap is for. A cap is a wrong answer where no cap is a slow
+/// one, and a slow retriever that no longer answers in bounded time is the
+/// worse failure for a tool an agent calls in a loop.
+const MAX_REACH_SCALE: f32 = 8.0;
 
 /// How many chunks of a single page one search may return.
 ///
@@ -174,7 +197,7 @@ impl ManIndex {
         &self,
         ids: &[String],
     ) -> Result<std::collections::HashMap<String, meta::ChunkRow>> {
-        self.meta.chunks_by_id(ids)
+        self.meta.chunks_by_id(ids, None)
     }
 
     pub fn directory(&self) -> &Path {
@@ -186,20 +209,67 @@ impl ManIndex {
     ///
     /// `progress` is called as pages are parsed, for MCP progress
     /// notifications during a first build.
-    /// Whether the names recorded for `path` are exactly the group's.
+    /// One retriever's list with everything the environment cannot reach
+    /// removed, ranks closed up.
     ///
-    /// The fingerprint answers "has this file changed", which is not the same
-    /// question as "does this page still answer to the same names". A new
-    /// symlink beside a page, or a new `.so` stub that folds into it, changes
-    /// the second without touching the first, and the names are only written
-    /// when the page is written — so without this check an alias added to an
-    /// otherwise untouched page would never be indexed at all.
-    fn names_are_current(&self, path: &str, group: &man_parser::PageGroup) -> Result<bool> {
-        let recorded = self.meta.names_for_path(path)?;
-        if recorded.len() != group.names.len() {
-            return Ok(false);
-        }
-        Ok(group.names.iter().all(|name| recorded.contains(name)))
+    /// This runs before fusion, and that is the only interesting thing about
+    /// it. RRF scores a chunk's *position* in each list, so a chunk the
+    /// caller cannot see must not hold a position: leaving it in and
+    /// dropping it afterwards gives the right set of hits in an order that
+    /// charges them for pages the caller was never going to be shown.
+    /// DESIGN.md §10.5 has what that cost, measured.
+    fn reachable<'a>(
+        &self,
+        env_id: i64,
+        hits: impl Iterator<Item = (&'a String, f32)>,
+    ) -> Result<(Vec<String>, Vec<f32>)> {
+        let (ids, scores): (Vec<String>, Vec<f32>) =
+            hits.map(|(id, score)| (id.clone(), score)).unzip();
+        let visible = self.meta.visible_chunks(env_id, &ids)?;
+        Ok(ids
+            .into_iter()
+            .zip(scores)
+            .zip(visible)
+            .filter_map(|(hit, keep)| keep.then_some(hit))
+            .unzip())
+    }
+
+    /// Resolve an environment name to its id, defaulting to the host's own
+    /// manual.
+    fn env(&self, name: Option<&str>) -> Result<i64> {
+        let name = name.unwrap_or(man_parser::HOST);
+        self.meta
+            .env_id(name)?
+            .ok_or_else(|| Error::NoSuchEnvironment {
+                name: name.to_string(),
+            })
+    }
+
+    /// Every environment this index resolves against.
+    pub fn environments(&self) -> Result<Vec<man_parser::Environment>> {
+        self.meta.environments()
+    }
+
+    /// Register an environment over the roots given, replacing any of the
+    /// same name.
+    ///
+    /// The environment exists immediately and claims nothing: its roots have
+    /// not been walked. [`Self::reindex`] walks them — it discovers over the
+    /// manpath *and* every registered environment's roots — and that is when
+    /// the pages under them become findable. Registered environments inherit
+    /// nothing and are parsed as untrusted trees, which is the whole point
+    /// of the mechanism: `/tmp/host-b/man` copied off another machine is not
+    /// this host's manual and must not resolve `.so` includes into it.
+    pub fn register_environment(&mut self, name: &str, roots: Vec<PathBuf>) -> Result<()> {
+        self.meta
+            .put_environment(&man_parser::Environment::registered(name, roots))?;
+        Ok(())
+    }
+
+    /// Drop an environment and its claims. The pages stay indexed; the next
+    /// reindex notices that their claims moved and rewrites them.
+    pub fn forget_environment(&mut self, name: &str) -> Result<bool> {
+        self.meta.forget_environment(name)
     }
 
     pub fn reindex(
@@ -209,46 +279,113 @@ impl ManIndex {
         progress: &mut dyn FnMut(usize, usize),
     ) -> Result<ReindexReport> {
         let started = Instant::now();
-        let roots = man_parser::man_roots(roots);
-        self.parser = ManParser::new().with_include_roots(roots.clone());
+        let discovered_roots = man_parser::man_roots(roots);
 
-        let found = man_parser::discover(&roots);
+        // A registered environment's roots are not on the manpath — that is
+        // what makes it registered — so they have to be walked too or it
+        // would resolve nothing but what the host already had.
+        let registered: Vec<man_parser::Environment> = self
+            .meta
+            .environments()?
+            .into_iter()
+            .filter(|env| env.origin == man_parser::Origin::Registered)
+            .collect();
+        // Roots that are *only* registered, and whose environment has not
+        // been trusted explicitly. A root on the manpath is the host's own
+        // however many environments also name it, so trust follows
+        // provenance and the host wins; `Environment::trust` is the caller's
+        // override for a tree it vouches for.
+        let mut untrusted_roots = Vec::new();
+        for root in registered
+            .iter()
+            .filter(|env| !env.trusted)
+            .flat_map(|env| &env.roots)
+        {
+            if !discovered_roots.contains(root) && !untrusted_roots.contains(root) {
+                untrusted_roots.push(root.clone());
+            }
+        }
+        let mut all_roots = discovered_roots.clone();
+        all_roots.extend(untrusted_roots.iter().cloned());
+
+        // Two parsers, because trust follows provenance (§3.3, §10.5). A
+        // tree that arrived over `scp` from another machine must not resolve
+        // its `.so` includes into this host's manual, which is exactly what
+        // `untrusted()` confines: includes stay inside the page's own root
+        // and may not traverse a symlink out of it.
+        self.parser = ManParser::new().with_include_roots(discovered_roots.clone());
+        let foreign = ManParser::new()
+            .with_include_roots(untrusted_roots.clone())
+            .untrusted();
+
+        let envs =
+            man_parser::with_registered(man_parser::environments(&discovered_roots), &registered);
+        let mut env_ids = Vec::with_capacity(envs.len());
+        let mut env_names = std::collections::HashMap::new();
+        for env in &envs {
+            let id = self.meta.put_environment(env)?;
+            env_ids.push(id);
+            env_names.insert(id, env.name.clone());
+        }
+
+        let found = man_parser::discover(&all_roots);
         let discovered = found.len();
-        let groups = man_parser::resolve(found);
-        // Every non-shadowed file contributes exactly one name to exactly one
-        // group, so the names account for everything that was not shadowed.
-        let named: usize = groups.iter().map(|group| group.names.len()).sum();
+        let resolved = man_parser::resolve_within(found, &untrusted_roots);
+        let pages = resolved.groups.len();
+        // Every file contributes exactly one name to exactly one group, so
+        // the names account for every file that was not folded away.
+        let named: usize = resolved.groups.iter().map(|g| g.names.len()).sum();
         let mut report = ReindexReport {
-            shadowed: discovered - named,
-            aliases: named - groups.len(),
+            // Reported from the host's own resolution rather than applied:
+            // a page one environment shadows is another environment's only
+            // copy, so nothing is discarded any more (DESIGN.md §10.5).
+            shadowed: resolved.shadowed_in(&discovered_roots),
+            aliases: named.saturating_sub(pages),
             ..ReindexReport::default()
         };
+        tracing::info!(discovered, pages, environments = envs.len(), "resolved");
+
+        // Every environment's resolution, bucketed by the page it lands on.
+        // One pass over each environment's claims rather than one query per
+        // page per environment: sixteen environments over sixteen thousand
+        // pages is a quarter of a million lookups either way, and this way
+        // they are vector pushes.
+        let mut claims: Vec<Vec<(i64, String, Section)>> = vec![Vec::new(); pages];
+        for (env, env_id) in envs.iter().zip(&env_ids) {
+            for claim in resolved.resolve_for(&env.search_path(&envs)) {
+                claims[claim.group].push((*env_id, claim.name.clone(), claim.section.clone()));
+            }
+        }
+        let digests: Vec<String> = claims
+            .iter()
+            .map(|rows| claim_digest(rows, &env_names))
+            .collect();
 
         // Decide everything with read-only queries first, so the write
         // transactions below stay short.
         let mut todo = Vec::new();
         let mut stale_chunks: Vec<String> = Vec::new();
-        let mut live_paths = std::collections::HashSet::with_capacity(groups.len());
+        let mut live_paths = std::collections::HashSet::with_capacity(pages);
 
-        for group in groups {
+        for (at, group) in resolved.groups.into_iter().enumerate() {
             let path = group.file.path.to_string_lossy().to_string();
             live_paths.insert(path.clone());
             match self.meta.fingerprint(&path)? {
                 Some((size, mtime))
                     if !force
                         && group.file.looks_unchanged(size, mtime)
-                        && self.names_are_current(&path, &group)? =>
+                        && self.meta.claim_digest(&path)?.as_deref() == Some(&digests[at]) =>
                 {
                     report.skipped += 1;
                 }
                 Some(_) => {
                     stale_chunks.extend(self.meta.chunk_ids_for_path(&path)?);
                     report.updated += 1;
-                    todo.push((group, path));
+                    todo.push((group, path, at));
                 }
                 None => {
                     report.indexed += 1;
-                    todo.push((group, path));
+                    todo.push((group, path, at));
                 }
             }
         }
@@ -288,18 +425,26 @@ impl ManIndex {
         for batch in todo.chunks(BATCH) {
             let mut parsed = Vec::with_capacity(batch.len());
             let transaction = self.meta.transaction()?;
-            for (group, path) in batch {
+            for (group, path, at) in batch {
                 MetaStore::remove_path(&transaction, path)?;
                 // Parses the group as one page, under the name the page
                 // declares for itself rather than whichever of its names the
                 // directory walk happened to reach first.
-                match self.parser.parse_group(group) {
+                let parser = if untrusted_roots.contains(&group.file.root) {
+                    &foreign
+                } else {
+                    &self.parser
+                };
+                match parser.parse_group(group) {
                     Ok(page) => {
                         MetaStore::insert_page(
                             &transaction,
                             &group.file,
                             &page,
-                            &group.names,
+                            &meta::PageClaims {
+                                rows: &claims[*at],
+                                digest: &digests[*at],
+                            },
                             indexed_at,
                         )?;
                         self.lexical.add_page(&writer, &page, &group.names)?;
@@ -339,12 +484,26 @@ impl ManIndex {
     /// `search_man`: hybrid ranked search over chunks.
     pub fn search(&self, request: &SearchRequest) -> Result<Vec<SearchHit>> {
         let limit = request.effective_limit();
-        let lexical_hits = self.lexical.search(request, self.fusion.over_fetch)?;
-        let lexical_ids: Vec<String> = lexical_hits
-            .iter()
-            .map(|hit| hit.chunk_id.clone())
-            .collect();
-        let lexical_scores: Vec<f32> = lexical_hits.iter().map(|hit| hit.score).collect();
+        let env_id = self.env(request.environment.as_deref())?;
+        // Both retrievers rank over every chunk in the index and the
+        // environment is applied to what they hand back, so a narrow
+        // environment has to be asked for proportionally more before the
+        // filter thins it to nothing. Scaling the over-fetch is the cheap
+        // half of that; the other half is giving each retriever the
+        // environment itself — a tantivy clause and arroy's candidate
+        // bitmap — which DESIGN.md §10.5 records as the next move. It is
+        // capped, so an environment narrower than [`MAX_REACH_SCALE`] can
+        // return fewer than `limit` hits even though it holds more.
+        let over_fetch = {
+            let reach = self.meta.claim_share(env_id)?;
+            let scale = (1.0 / reach).clamp(1.0, MAX_REACH_SCALE);
+            ((self.fusion.over_fetch as f32) * scale).ceil() as usize
+        };
+        let lexical_hits = self.lexical.search(request, over_fetch)?;
+        let (lexical_ids, lexical_scores) = self.reachable(
+            env_id,
+            lexical_hits.iter().map(|hit| (&hit.chunk_id, hit.score)),
+        )?;
         // Snippets are centred on the query's own words; flag tokens count
         // too, since a flag query should land on the flag.
         let (text, flags) = lexical::split_query(&request.query);
@@ -364,14 +523,12 @@ impl ManIndex {
         let semantic_hits = if text.is_empty() && !flags.is_empty() {
             Vec::new()
         } else {
-            self.semantic
-                .search(&request.query, limit * self.fusion.over_fetch)?
+            self.semantic.search(&request.query, limit * over_fetch)?
         };
-        let semantic_ids: Vec<String> = semantic_hits
-            .iter()
-            .map(|hit| hit.chunk_id.clone())
-            .collect();
-        let semantic_scores: Vec<f32> = semantic_hits.iter().map(|hit| hit.score).collect();
+        let (semantic_ids, semantic_scores) = self.reachable(
+            env_id,
+            semantic_hits.iter().map(|hit| (&hit.chunk_id, hit.score)),
+        )?;
 
         let fused = rrf::fuse_with(
             &[
@@ -389,10 +546,13 @@ impl ManIndex {
         // per-page cap below cannot be known without knowing their pages.
         let candidates: Vec<String> = fused
             .iter()
-            .take(limit * self.fusion.over_fetch)
+            .take(limit * over_fetch)
             .map(|(id, _)| id.clone())
             .collect();
-        let rows = self.meta.chunks_by_id(&candidates)?;
+        // Both lists were filtered before fusion, so everything here is
+        // already reachable; the filter stays on as the invariant's own
+        // check rather than as the place it is enforced.
+        let rows = self.meta.chunks_by_id(&candidates, Some(env_id))?;
 
         // The prior re-weights the fused score, so it can only reorder what
         // the retrievers already surfaced — a page neither list fetched
@@ -486,9 +646,10 @@ impl ManIndex {
 
     /// `get_man_section`: bounded text for named headings of one page.
     pub fn get_section(&self, request: &SectionRequest) -> Result<Option<SectionResponse>> {
+        let env_id = self.env(request.environment.as_deref())?;
         let Some(page) = self
             .meta
-            .find_page(&request.name, request.section.as_ref())?
+            .find_page(env_id, &request.name, request.section.as_ref())?
         else {
             return Ok(None);
         };
@@ -530,7 +691,7 @@ impl ManIndex {
 
         let other_sections: Vec<Section> = self
             .meta
-            .sections_for_name(&request.name)?
+            .sections_for_name(env_id, &request.name)?
             .into_iter()
             .filter(|section| *section != page.section)
             .collect();
@@ -542,15 +703,16 @@ impl ManIndex {
             sections,
             available_headings: available,
             other_sections,
-            see_also: self.meta.see_also(page.page_id)?,
+            see_also: self.meta.see_also(env_id, page.page_id)?,
         }))
     }
 
     /// `lookup_flag`: the definition of one flag or symbol on one page.
     pub fn lookup_flag(&self, request: &FlagRequest) -> Result<FlagResponse> {
+        let env_id = self.env(request.environment.as_deref())?;
         let Some(page) = self
             .meta
-            .find_page(&request.name, request.section.as_ref())?
+            .find_page(env_id, &request.name, request.section.as_ref())?
         else {
             return Ok(FlagResponse {
                 exact: Vec::new(),
@@ -595,7 +757,7 @@ impl ManIndex {
         let filter = SectionFilter::Exact(section.clone());
         Ok(self
             .meta
-            .find_page(name, Some(&filter))?
+            .find_page(self.env(None)?, name, Some(&filter))?
             .map(|page| (page.name, page.section)))
     }
 
@@ -604,11 +766,13 @@ impl ManIndex {
         &self,
         name: &str,
         section: Option<&SectionFilter>,
+        environment: Option<&str>,
     ) -> Result<Option<Vec<ManRefOut>>> {
-        let Some(page) = self.meta.find_page(name, section)? else {
+        let env_id = self.env(environment)?;
+        let Some(page) = self.meta.find_page(env_id, name, section)? else {
             return Ok(None);
         };
-        Ok(Some(self.meta.see_also(page.page_id)?))
+        Ok(Some(self.meta.see_also(env_id, page.page_id)?))
     }
 
     /// `man://index/stats`.
@@ -639,6 +803,37 @@ fn clip(body: &str, budget: usize) -> (String, bool, usize) {
     }
     let omitted = total - kept.chars().count();
     (kept, true, omitted)
+}
+
+/// Hash of a page's whole claim set, under its environments' names.
+///
+/// Names rather than ids, so an index whose environments were renumbered
+/// does not look as though every page in it moved. Sorted, because the
+/// order claims are collected in follows the environment list and the digest
+/// must not depend on it.
+fn claim_digest(
+    rows: &[(i64, String, Section)],
+    names: &std::collections::HashMap<i64, String>,
+) -> String {
+    let mut keys: Vec<(&str, &str, &str)> = rows
+        .iter()
+        .map(|(id, name, section)| {
+            (
+                names.get(id).map(String::as_str).unwrap_or(""),
+                name.as_str(),
+                section.as_str(),
+            )
+        })
+        .collect();
+    keys.sort_unstable();
+    let mut hasher = blake3::Hasher::new();
+    for (env, name, section) in keys {
+        for part in [env, name, section] {
+            hasher.update(part.as_bytes());
+            hasher.update(&[0x1f]);
+        }
+    }
+    hasher.finalize().to_hex()[..24].to_string()
 }
 
 fn now_secs() -> i64 {

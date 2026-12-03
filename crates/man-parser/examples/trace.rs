@@ -7,7 +7,8 @@ fn main() {
     let roots = man_parser::man_roots(&[]);
     let found = man_parser::discover(&roots);
     let discovered = found.len();
-    let groups = man_parser::resolve(found);
+    let resolved = man_parser::resolve(found);
+    let groups = &resolved.groups;
     let named: usize = groups.iter().map(|group| group.names.len()).sum();
 
     if args.is_empty() {
@@ -17,7 +18,7 @@ fn main() {
             roots.len(),
             groups.len(),
             named - groups.len(),
-            discovered - named
+            resolved.shadowed_in(&roots)
         );
         let mut widest: Vec<_> = groups.iter().filter(|g| g.names.len() > 1).collect();
         widest.sort_by_key(|g| std::cmp::Reverse(g.names.len()));

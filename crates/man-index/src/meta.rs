@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use man_parser::{ManFile, ManPage, Section};
+use man_parser::{Environment, ManFile, ManPage, Origin, Section};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Result;
@@ -36,26 +36,19 @@ CREATE TABLE IF NOT EXISTS pages (
     os            TEXT,
     date          TEXT,
     macro_set     TEXT NOT NULL,
-    alias_target  TEXT
+    alias_target  TEXT,
+    -- Hash of every (environment, name, section) this page was claimed as.
+    --
+    -- A page's bytes can be identical while the set of names reaching it
+    -- changes underneath: a symlink appears beside it, a `.so` stub now
+    -- folds into it, or an environment is registered that sees it. The
+    -- fingerprint in `files` cannot see any of those, and claims are written
+    -- only when the page is written, so without this a new alias would
+    -- vanish rather than move.
+    claim_digest  TEXT
 );
 CREATE INDEX IF NOT EXISTS pages_name ON pages(name);
 CREATE INDEX IF NOT EXISTS pages_name_section ON pages(name, section);
-
--- Every name a page answers to, its canonical one included.
---
--- The manual publishes one page under several names by symlink, and both
--- `man ssh` and `man slogin` are expected to work. Holding the names here
--- rather than as separate pages is what keeps `ssh(1)` findable without
--- putting four copies of strcasecmp(3) in one six-hit response. The primary
--- key enforces what `resolve` already guarantees: a name belongs to one page.
-CREATE TABLE IF NOT EXISTS page_names (
-    name          TEXT NOT NULL,
-    section       TEXT NOT NULL,
-    page_id       INTEGER NOT NULL REFERENCES pages(page_id) ON DELETE CASCADE,
-    canonical     INTEGER NOT NULL,
-    PRIMARY KEY (name, section)
-);
-CREATE INDEX IF NOT EXISTS page_names_page ON page_names(page_id);
 
 CREATE TABLE IF NOT EXISTS chunks (
     chunk_id      TEXT PRIMARY KEY,
@@ -102,11 +95,66 @@ CREATE TABLE IF NOT EXISTS see_also (
 );
 CREATE INDEX IF NOT EXISTS see_also_target ON see_also(target_name, target_section);
 
+-- A named set of manual roots, and what it inherits (DESIGN.md §10.5).
+--
+-- `roots` is a JSON array in resolution order. It is denormalized on purpose:
+-- an environment's roots are read and written as one list, never queried
+-- across, and a second table would buy nothing but a join.
+CREATE TABLE IF NOT EXISTS environments (
+    env_id        INTEGER PRIMARY KEY,
+    name          TEXT NOT NULL UNIQUE,
+    roots         TEXT NOT NULL,
+    extends       TEXT,
+    trusted       INTEGER NOT NULL,
+    origin        TEXT NOT NULL
+);
+
+-- Which page a name resolves to, inside one environment.
+--
+-- This is the only table that maps a name to a page, and its primary key is
+-- the whole of DESIGN.md §10.5: `(name, section)` used to identify a page,
+-- and now only `(env_id, name, section)` does. Seven of this host's
+-- `node(1)`s are seven pages, and which one answers depends on who asks.
+--
+-- Every environment's resolution is materialized, inheritance already
+-- walked, rather than resolved through `extends` at query time. Walking the
+-- chain would store a third of the rows, and would be wrong: a page claimed
+-- by the parent is not reachable from a child that has its own page of that
+-- name, so membership in the chain is not visibility, and the shadowing the
+-- child applies would have to be re-derived on every lookup. Materializing
+-- costs around half a million small rows on this host and makes both the
+-- lookup and the visibility filter a single indexed probe.
+CREATE TABLE IF NOT EXISTS claims (
+    env_id        INTEGER NOT NULL REFERENCES environments(env_id) ON DELETE CASCADE,
+    name          TEXT NOT NULL,
+    section       TEXT NOT NULL,
+    page_id       INTEGER NOT NULL REFERENCES pages(page_id) ON DELETE CASCADE,
+    canonical     INTEGER NOT NULL,
+    PRIMARY KEY (env_id, name, section)
+);
+CREATE INDEX IF NOT EXISTS claims_page ON claims(page_id);
+CREATE INDEX IF NOT EXISTS claims_env_name ON claims(env_id, name);
+
 CREATE TABLE IF NOT EXISTS index_meta (
     key           TEXT PRIMARY KEY,
     value         TEXT NOT NULL
 );
 "#;
+
+/// The scheme every `chunk_id` and `entry_id` in the index was built with.
+///
+/// Bumping this invalidates every id, which is not a migration but a
+/// rebuild: [`MetaStore::open`] refuses an index written under another
+/// scheme rather than trying to adapt it. The alternative is worse than it
+/// looks — the lexical and semantic stores are keyed by chunk id and are
+/// told what to forget from this database, so an index whose rows were
+/// dropped or rewritten in place leaves orphaned documents and vectors that
+/// nothing will ever name again. Deleting the directory cannot.
+///
+/// `content-v1` is the move from hashing `(name, section, heading, anchor)`
+/// to hashing `(content, heading, anchor)`, which is what let one page in
+/// two places become one page (DESIGN.md §3.4).
+pub const ID_SCHEME: &str = "content-v1";
 
 pub struct MetaStore {
     conn: Connection,
@@ -117,38 +165,34 @@ impl MetaStore {
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
         let store = Self { conn };
-        store.backfill_names()?;
+        store.check_id_scheme()?;
         Ok(store)
     }
 
-    /// Give every page its own name in `page_names`, for an index written
-    /// before that table existed.
+    /// Refuse an index whose ids were built under another scheme.
     ///
-    /// Without this, opening an older index is silently catastrophic rather
-    /// than merely stale: `CREATE TABLE IF NOT EXISTS` leaves the table
-    /// empty, every lookup now joins through it, and so every page in a
-    /// perfectly good index becomes unfindable. Backfilling costs one query
-    /// on an index that is already current and makes the old one correct if
-    /// incomplete — it has no aliases until the next forced reindex, which
-    /// is the state it was already in.
-    fn backfill_names(&self) -> Result<()> {
-        let missing: i64 = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM pages p
-                             WHERE NOT EXISTS (SELECT 1 FROM page_names n
-                                                WHERE n.page_id = p.page_id))",
-            [],
-            |row| row.get(0),
-        )?;
-        if missing == 0 {
-            return Ok(());
+    /// A fresh database has no scheme recorded and no files indexed, and is
+    /// stamped here. One with files but no scheme predates the key, so its
+    /// ids are the name-addressed ones; one with a different scheme is
+    /// likewise unusable. Both are reported as what they are rather than
+    /// silently half-answering.
+    fn check_id_scheme(&self) -> Result<()> {
+        let found = self.get_meta("id_scheme")?;
+        match found.as_deref() {
+            Some(ID_SCHEME) => Ok(()),
+            None if self.is_empty()? => self.set_meta("id_scheme", ID_SCHEME),
+            other => Err(crate::Error::IdScheme {
+                found: other.unwrap_or("none (pre-content-addressing)").to_string(),
+                expected: ID_SCHEME,
+            }),
         }
-        tracing::info!("backfilling page_names for an index written before it existed");
-        self.conn.execute(
-            "INSERT OR IGNORE INTO page_names (name, section, page_id, canonical)
-             SELECT name, section, page_id, 1 FROM pages",
-            [],
-        )?;
-        Ok(())
+    }
+
+    fn is_empty(&self) -> Result<bool> {
+        let any: i64 = self
+            .conn
+            .query_row("SELECT EXISTS (SELECT 1 FROM files)", [], |row| row.get(0))?;
+        Ok(any == 0)
     }
 
     #[cfg(test)]
@@ -156,6 +200,100 @@ impl MetaStore {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self { conn })
+    }
+
+    /// Record an environment, replacing one of the same name.
+    ///
+    /// Upserted rather than `INSERT OR REPLACE`d, because the claims
+    /// reference `env_id` and cascade on delete: replacing the row would
+    /// throw away the environment's whole resolution as a side effect of
+    /// re-recording roots it probably still has.
+    pub fn put_environment(&self, env: &Environment) -> Result<i64> {
+        let roots = serde_json::to_string(&env.roots).expect("paths serialize");
+        self.conn.execute(
+            "INSERT INTO environments (name, roots, extends, trusted, origin)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(name) DO UPDATE SET
+                 roots = excluded.roots, extends = excluded.extends,
+                 trusted = excluded.trusted, origin = excluded.origin",
+            params![
+                env.name,
+                roots,
+                env.extends,
+                env.trusted,
+                match env.origin {
+                    Origin::Discovered => "discovered",
+                    Origin::Registered => "registered",
+                },
+            ],
+        )?;
+        self.env_id(&env.name)?
+            .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
+    }
+
+    /// Every recorded environment, in the order they were first written:
+    /// `host` and `system` first, since reindexing writes the discovered
+    /// ones before any registered one can be resolved against them.
+    pub fn environments(&self) -> Result<Vec<Environment>> {
+        let mut statement = self.conn.prepare(
+            "SELECT name, roots, extends, trusted, origin FROM environments ORDER BY env_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let roots: String = row.get(1)?;
+            Ok(Environment {
+                name: row.get(0)?,
+                roots: serde_json::from_str(&roots).unwrap_or_default(),
+                extends: row.get(2)?,
+                trusted: row.get(3)?,
+                origin: match row.get::<_, String>(4)?.as_str() {
+                    "registered" => Origin::Registered,
+                    _ => Origin::Discovered,
+                },
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn env_id(&self, name: &str) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT env_id FROM environments WHERE name = ?1",
+                params![name],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?)
+    }
+
+    /// Drop an environment and its claims. The pages stay: another
+    /// environment almost certainly claims them too, and the ones only this
+    /// environment reached are now unreachable rather than gone, which the
+    /// next reindex notices through their claim digests.
+    pub fn forget_environment(&self, name: &str) -> Result<bool> {
+        let dropped = self
+            .conn
+            .execute("DELETE FROM environments WHERE name = ?1", params![name])?;
+        Ok(dropped > 0)
+    }
+
+    /// What fraction of the indexed pages an environment can see.
+    ///
+    /// The retrievers rank over every chunk in the index and the environment
+    /// filter is applied to what they return, so a narrow environment has to
+    /// be asked for proportionally more before the filter thins it
+    /// (DESIGN.md §10.5). An empty index reports 1.0, so a first build does
+    /// not divide by zero.
+    pub fn claim_share(&self, env_id: i64) -> Result<f32> {
+        let (claimed, total): (i64, i64) = self.conn.query_row(
+            "SELECT (SELECT COUNT(DISTINCT page_id) FROM claims WHERE env_id = ?1),
+                    (SELECT COUNT(*) FROM pages)",
+            params![env_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if total == 0 || claimed == 0 {
+            return Ok(1.0);
+        }
+        Ok(claimed as f32 / total as f32)
     }
 
     pub fn transaction(&mut self) -> Result<rusqlite::Transaction<'_>> {
@@ -175,26 +313,24 @@ impl MetaStore {
         Ok(found)
     }
 
-    /// Every name recorded for `path`, canonical one included.
+    /// The claim digest recorded for `path`, if it has one.
     ///
     /// A page's file can be byte-for-byte what it was while the set of names
-    /// that reaches it changes underneath: a new symlink appears beside it, or
-    /// a `.so` stub that now folds into it (DESIGN.md §3.3). The fingerprint
-    /// cannot see either, because neither touches the file, so the names are
-    /// compared separately and a page whose names moved is reindexed.
-    pub fn names_for_path(&self, path: &str) -> Result<Vec<(String, Section)>> {
-        let mut statement = self.conn.prepare(
-            "SELECT n.name, n.section FROM page_names n
-             JOIN pages p ON p.page_id = n.page_id
-             WHERE p.path = ?1",
-        )?;
-        let rows = statement.query_map(params![path], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                Section::new(&row.get::<_, String>(1)?),
-            ))
-        })?;
-        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    /// that reaches it changes underneath: a new symlink appears beside it, a
+    /// `.so` stub now folds into it (DESIGN.md §3.3), or an environment is
+    /// registered that sees it. The fingerprint in `files` cannot see any of
+    /// those, because none of them touches the file, so the claims are
+    /// compared separately and a page whose claims moved is reindexed.
+    pub fn claim_digest(&self, path: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT claim_digest FROM pages WHERE path = ?1",
+                params![path],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
     }
 
     /// Every indexed path, for detecting files that have gone away.
@@ -222,16 +358,18 @@ impl MetaStore {
     }
 
     /// Insert a parsed page and all of its chunks, entries, flags and edges.
-    /// Insert a page and every name it answers to.
+    /// Insert a page, and every name it answers to in every environment
+    /// that can reach it.
     ///
-    /// `names` is the page's alias group; `page.id.name` must be one of them
-    /// and is recorded as canonical. A page with no aliases passes a single
-    /// name and costs one extra row.
+    /// `page.id.name` is recorded as the canonical claim wherever it is
+    /// claimed. A page no environment claims is still inserted: it is
+    /// searchable by nothing, but it is indexed, and the next reindex will
+    /// not mistake it for missing.
     pub fn insert_page(
         transaction: &rusqlite::Transaction<'_>,
         file: &ManFile,
         page: &ManPage,
-        names: &[(String, Section)],
+        claims: &PageClaims<'_>,
         indexed_at: i64,
     ) -> Result<()> {
         let path = file.path.to_string_lossy().to_string();
@@ -249,8 +387,8 @@ impl MetaStore {
         transaction.execute(
             "INSERT INTO pages
                 (path, name, section, section_group, title, summary, os, date,
-                 macro_set, alias_target)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 macro_set, alias_target, claim_digest)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 path,
                 page.id.name,
@@ -262,16 +400,17 @@ impl MetaStore {
                 page.date,
                 format!("{:?}", page.macro_set),
                 page.alias_target,
+                claims.digest,
             ],
         )?;
         let page_id = transaction.last_insert_rowid();
 
-        for (name, section) in names {
+        for (env_id, name, section) in claims.rows {
             let canonical = *name == page.id.name && *section == page.id.section;
             transaction.execute(
-                "INSERT OR REPLACE INTO page_names (name, section, page_id, canonical)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![name, section.as_str(), page_id, canonical],
+                "INSERT OR REPLACE INTO claims (env_id, name, section, page_id, canonical)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![env_id, name, section.as_str(), page_id, canonical],
             )?;
         }
 
@@ -352,12 +491,43 @@ impl MetaStore {
         Ok(out)
     }
 
-    pub fn chunks_by_id(&self, ids: &[String]) -> Result<HashMap<String, ChunkRow>> {
+    /// Which of these chunks an environment can reach, in the same order.
+    ///
+    /// Applied to each retriever's own list *before* fusion, which is the
+    /// whole point of having it separately from [`Self::chunks_by_id`]: a
+    /// chunk the environment cannot reach must not occupy a rank, because
+    /// RRF scores positions and a foreign chunk sitting at lexical rank 3
+    /// would push the page behind it down a place it never lost on merit.
+    /// Filtering after fusion gets the right set and the wrong order, and
+    /// DESIGN.md §10.5 measured what that costs.
+    pub fn visible_chunks(&self, env_id: i64, ids: &[String]) -> Result<Vec<bool>> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM chunks c
+                             JOIN claims cl ON cl.page_id = c.page_id
+                            WHERE c.chunk_id = ?1 AND cl.env_id = ?2)",
+        )?;
+        ids.iter()
+            .map(|id| Ok(statement.query_row(params![id, env_id], |row| row.get(0))?))
+            .collect()
+    }
+
+    /// `env_id` drops hits whose page no claim in that environment reaches;
+    /// `None` resolves against the whole index, which is what the retriever
+    /// diagnostics want — filtering a retriever's own list would hide
+    /// exactly what it exists to show.
+    pub fn chunks_by_id(
+        &self,
+        ids: &[String],
+        env_id: Option<i64>,
+    ) -> Result<HashMap<String, ChunkRow>> {
         let mut out = HashMap::with_capacity(ids.len());
         let mut statement = self.conn.prepare_cached(
             "SELECT c.chunk_id, p.name, p.section, c.heading, c.body
              FROM chunks c JOIN pages p ON p.page_id = c.page_id
-             WHERE c.chunk_id = ?1",
+             WHERE c.chunk_id = ?1
+               AND (?2 IS NULL OR EXISTS (SELECT 1 FROM claims cl
+                                           WHERE cl.env_id = ?2
+                                             AND cl.page_id = p.page_id))",
         )?;
         let mut flag_statement = self
             .conn
@@ -365,7 +535,7 @@ impl MetaStore {
 
         for id in ids {
             let row = statement
-                .query_row(params![id], |row| {
+                .query_row(params![id, env_id], |row| {
                     Ok(ChunkRow {
                         chunk_id: row.get(0)?,
                         page_name: row.get(1)?,
@@ -386,15 +556,15 @@ impl MetaStore {
         Ok(out)
     }
 
-    /// Sections carrying `name`, best first: lowest numeric group wins, which
-    /// puts `printf(1)` ahead of `printf(3)`.
-    pub fn sections_for_name(&self, name: &str) -> Result<Vec<Section>> {
+    /// Sections carrying `name` in one environment, best first: lowest
+    /// numeric group wins, which puts `printf(1)` ahead of `printf(3)`.
+    pub fn sections_for_name(&self, env_id: i64, name: &str) -> Result<Vec<Section>> {
         let mut statement = self.conn.prepare(
-            "SELECT p.section FROM page_names n JOIN pages p ON p.page_id = n.page_id
-             WHERE n.name = ?1
+            "SELECT p.section FROM claims n JOIN pages p ON p.page_id = n.page_id
+             WHERE n.env_id = ?1 AND n.name = ?2
              ORDER BY p.section_group IS NULL, p.section_group, p.section",
         )?;
-        let rows = statement.query_map(params![name], |row| row.get::<_, String>(0))?;
+        let rows = statement.query_map(params![env_id, name], |row| row.get::<_, String>(0))?;
         Ok(rows
             .collect::<std::result::Result<Vec<_>, _>>()?
             .into_iter()
@@ -402,18 +572,26 @@ impl MetaStore {
             .collect())
     }
 
-    /// Resolve `(name, section filter)` to one page.
-    pub fn find_page(&self, name: &str, filter: Option<&SectionFilter>) -> Result<Option<PageRow>> {
-        // Joined through page_names so an alias resolves: `man slogin` and
-        // `man ssh` reach the same page, and the row returned carries the
-        // page's canonical name rather than the name that was asked for.
+    /// Resolve `(name, section filter)` to one page, within one environment.
+    ///
+    /// Joined through `claims` so an alias resolves: `man slogin` and
+    /// `man ssh` reach the same page, and the row returned carries the
+    /// page's canonical name rather than the name that was asked for. The
+    /// environment is what decides *which* `node(1)` a name reaches, so
+    /// there is no unfiltered form of this query.
+    pub fn find_page(
+        &self,
+        env_id: i64,
+        name: &str,
+        filter: Option<&SectionFilter>,
+    ) -> Result<Option<PageRow>> {
         let mut statement = self.conn.prepare(
             "SELECT p.page_id, p.name, p.section, p.summary, p.title
-             FROM page_names n JOIN pages p ON p.page_id = n.page_id
-             WHERE n.name = ?1
+             FROM claims n JOIN pages p ON p.page_id = n.page_id
+             WHERE n.env_id = ?1 AND n.name = ?2
              ORDER BY p.section_group IS NULL, p.section_group, p.section",
         )?;
-        let rows = statement.query_map(params![name], |row| {
+        let rows = statement.query_map(params![env_id, name], |row| {
             Ok(PageRow {
                 page_id: row.get(0)?,
                 name: row.get(1)?,
@@ -544,22 +722,28 @@ impl MetaStore {
         }))
     }
 
-    /// Cross references out of a page, each resolved against the index.
-    pub fn see_also(&self, page_id: i64) -> Result<Vec<ManRefOut>> {
+    /// Cross references out of a page, each resolved within one environment.
+    ///
+    /// `exists_locally` is an environment's answer, not the index's: a page
+    /// citing `node(1)` has one on this host, and a reader inside the
+    /// `system` environment does not.
+    pub fn see_also(&self, env_id: i64, page_id: i64) -> Result<Vec<ManRefOut>> {
         let mut statement = self.conn.prepare(
             "SELECT s.target_name, s.target_section,
-                    (SELECT p.summary FROM page_names n
+                    (SELECT p.summary FROM claims n
                        JOIN pages p ON p.page_id = n.page_id
-                      WHERE n.name = s.target_name AND n.section = s.target_section
+                      WHERE n.env_id = ?1 AND n.name = s.target_name
+                        AND n.section = s.target_section
                       LIMIT 1) AS summary,
-                    EXISTS (SELECT 1 FROM page_names n
-                             WHERE n.name = s.target_name
+                    EXISTS (SELECT 1 FROM claims n
+                             WHERE n.env_id = ?1
+                               AND n.name = s.target_name
                                AND n.section = s.target_section)
              FROM see_also s
-             WHERE s.page_id = ?1
+             WHERE s.page_id = ?2
              ORDER BY s.target_section, s.target_name",
         )?;
-        let rows = statement.query_map(params![page_id], |row| {
+        let rows = statement.query_map(params![env_id, page_id], |row| {
             Ok(ManRefOut {
                 target_name: row.get(0)?,
                 target_section: Section::new(row.get::<_, String>(1)?),
@@ -607,6 +791,8 @@ impl MetaStore {
             chunks: count("SELECT COUNT(*) FROM chunks")?,
             flag_entries: count("SELECT COUNT(*) FROM entries")?,
             see_also_edges: count("SELECT COUNT(*) FROM see_also")?,
+            environments: count("SELECT COUNT(*) FROM environments")?,
+            claims: count("SELECT COUNT(*) FROM claims")?,
             per_section,
             embedding_model: self.get_meta("embedding_model")?,
             updated_at: self
@@ -614,6 +800,19 @@ impl MetaStore {
                 .and_then(|value| value.parse().ok()),
         })
     }
+}
+
+/// What a page is claimed as, flattened across environments.
+///
+/// One row per `(environment, name, section)`, which for the host's own
+/// manual is around half a million rows over sixteen environments. The
+/// digest covers the whole set under its environments' names, so an index
+/// whose environments were renumbered does not look as though every page
+/// moved.
+#[derive(Clone, Copy, Debug)]
+pub struct PageClaims<'a> {
+    pub rows: &'a [(i64, String, Section)],
+    pub digest: &'a str,
 }
 
 #[derive(Clone, Debug)]
@@ -640,55 +839,192 @@ pub struct PageRow {
 mod tests {
     use super::*;
 
-    /// An index written before `page_names` existed must still answer, not
-    /// go blind because every lookup now joins through an empty table.
-    #[test]
-    fn an_index_without_the_names_table_is_backfilled_on_open() -> Result<()> {
-        let mut store = MetaStore::open_in_memory()?;
-        let page = man_parser::ManParser::new()
+    fn page(name: &str, summary: &str) -> ManPage {
+        man_parser::ManParser::new()
             .parse_source(
-                "ssh",
+                name,
                 "1",
-                ".Dd April 1, 2024\n.Dt SSH 1\n.Os\n.Sh NAME\n.Nm ssh\n\
-                 .Nd remote login client\n.Sh DESCRIPTION\nLogs in.\n",
+                &format!(
+                    ".Dd April 1, 2024\n.Dt {} 1\n.Os\n.Sh NAME\n.Nm {name}\n\
+                     .Nd {summary}\n.Sh DESCRIPTION\nRuns.\n",
+                    name.to_uppercase()
+                ),
             )
-            .expect("fixture parses");
-        let file = ManFile {
-            path: "/m/man1/ssh.1".into(),
+            .expect("fixture parses")
+    }
+
+    fn file(path: &str) -> ManFile {
+        ManFile {
+            path: path.into(),
             root: "/m".into(),
-            name: "ssh".to_string(),
+            name: "x".to_string(),
             section: Section::new("1"),
             size: 1,
             mtime: 1,
-        };
-        {
-            let transaction = store.transaction()?;
-            transaction.execute(
-                "INSERT INTO files (path, root, size, mtime, indexed_at)
-                 VALUES ('/m/man1/ssh.1', '/m', 1, 1, 0)",
-                [],
-            )?;
-            MetaStore::insert_page(
-                &transaction,
-                &file,
-                &page,
-                &[("ssh".to_string(), Section::new("1"))],
-                0,
-            )?;
-            transaction.commit()?;
         }
-        assert!(store.find_page("ssh", None)?.is_some());
+    }
 
-        // Now make it look like an index from before the table existed.
-        store.conn.execute("DELETE FROM page_names", [])?;
-        assert!(
-            store.find_page("ssh", None)?.is_none(),
-            "the join is what makes the backfill necessary"
+    fn write(
+        store: &mut MetaStore,
+        page: &ManPage,
+        path: &str,
+        claims: &[(i64, &str)],
+    ) -> Result<()> {
+        let rows: Vec<(i64, String, Section)> = claims
+            .iter()
+            .map(|(env, name)| (*env, (*name).to_string(), Section::new("1")))
+            .collect();
+        let transaction = store.transaction()?;
+        MetaStore::insert_page(
+            &transaction,
+            &file(path),
+            page,
+            &PageClaims {
+                rows: &rows,
+                digest: "d",
+            },
+            0,
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The whole of DESIGN.md §10.5 in one assertion: one name, two pages,
+    /// and which one it is depends on who is asking. Under the old primary
+    /// key the second write would have replaced the first.
+    #[test]
+    fn one_name_resolves_to_a_different_page_in_each_environment() -> Result<()> {
+        let mut store = MetaStore::open_in_memory()?;
+        let brew = store.put_environment(&Environment::registered(
+            "homebrew",
+            vec!["/opt/homebrew/share/man".into()],
+        ))?;
+        let nvm = store.put_environment(&Environment::registered(
+            "node-v20",
+            vec!["/n/v20/share/man".into()],
+        ))?;
+
+        write(
+            &mut store,
+            &page("node", "server-side JavaScript, 23.1"),
+            "/opt/homebrew/share/man/man1/node.1",
+            &[(brew, "node")],
+        )?;
+        write(
+            &mut store,
+            &page("node", "server-side JavaScript, 20.18"),
+            "/n/v20/share/man/man1/node.1",
+            &[(nvm, "node")],
+        )?;
+
+        let from_brew = store.find_page(brew, "node", None)?.expect("brew's node");
+        let from_nvm = store.find_page(nvm, "node", None)?.expect("nvm's node");
+        assert_ne!(from_brew.page_id, from_nvm.page_id);
+        assert_eq!(
+            from_brew.summary.as_deref(),
+            Some("server-side JavaScript, 23.1")
         );
+        assert_eq!(
+            from_nvm.summary.as_deref(),
+            Some("server-side JavaScript, 20.18")
+        );
+        Ok(())
+    }
 
-        store.backfill_names()?;
-        let found = store.find_page("ssh", None)?.expect("backfilled");
-        assert_eq!(found.name, "ssh");
+    /// A page an environment cannot reach is not found there, and is still
+    /// in the index: the filter is a resolution, not a deletion.
+    #[test]
+    fn a_page_no_claim_reaches_is_invisible_but_indexed() -> Result<()> {
+        let mut store = MetaStore::open_in_memory()?;
+        let system = store.put_environment(&Environment::registered(
+            "system",
+            vec!["/usr/share/man".into()],
+        ))?;
+        let tex = store.put_environment(&Environment::registered(
+            "tex",
+            vec!["/Library/TeX/man".into()],
+        ))?;
+        let latex = page("latex", "structured document formatter");
+        write(
+            &mut store,
+            &latex,
+            "/Library/TeX/man/man1/latex.1",
+            &[(tex, "latex")],
+        )?;
+
+        assert!(store.find_page(tex, "latex", None)?.is_some());
+        assert!(store.find_page(system, "latex", None)?.is_none());
+        assert_eq!(store.stats()?.pages, 1, "indexed either way");
+
+        // And its chunks are reachable only through the environment that
+        // claims it, which is the filter the search path applies.
+        let ids: Vec<String> = latex.chunks.iter().map(|c| c.chunk_id.clone()).collect();
+        assert!(!ids.is_empty());
+        assert_eq!(store.chunks_by_id(&ids, Some(tex))?.len(), ids.len());
+        assert!(store.chunks_by_id(&ids, Some(system))?.is_empty());
+        assert_eq!(
+            store.chunks_by_id(&ids, None)?.len(),
+            ids.len(),
+            "and unfiltered for the retriever diagnostics"
+        );
+        Ok(())
+    }
+
+    /// Re-recording an environment must not take its claims with it: the
+    /// claims cascade on delete, so an `INSERT OR REPLACE` here would wipe
+    /// a whole resolution as a side effect of writing back the same roots.
+    #[test]
+    fn re_recording_an_environment_keeps_its_claims() -> Result<()> {
+        let mut store = MetaStore::open_in_memory()?;
+        let mut env = Environment::registered("host-b", vec!["/tmp/host-b/man".into()]);
+        let id = store.put_environment(&env)?;
+        write(
+            &mut store,
+            &page("ssh", "remote login client"),
+            "/tmp/host-b/man/man1/ssh.1",
+            &[(id, "ssh")],
+        )?;
+
+        env.roots.push("/tmp/host-b/local/man".into());
+        assert_eq!(store.put_environment(&env)?, id, "the same row");
+        assert!(store.find_page(id, "ssh", None)?.is_some());
+        assert_eq!(store.environments()?[0].roots.len(), 2);
+
+        assert!(store.forget_environment("host-b")?);
+        assert!(
+            store.find_page(id, "ssh", None)?.is_none(),
+            "claims cascade"
+        );
+        assert_eq!(store.stats()?.pages, 1, "the page does not");
+        Ok(())
+    }
+
+    /// An index whose ids were built another way is refused, because every
+    /// id in it is wrong and the two retrievers are keyed by those ids.
+    #[test]
+    fn an_index_of_another_id_scheme_is_refused() -> Result<()> {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("meta.db");
+        {
+            let mut store = MetaStore::open(&path)?;
+            assert_eq!(store.get_meta("id_scheme")?.as_deref(), Some(ID_SCHEME));
+            let env = store.put_environment(&Environment::registered("host", vec!["/m".into()]))?;
+            write(
+                &mut store,
+                &page("ssh", "remote login client"),
+                "/m/man1/ssh.1",
+                &[(env, "ssh")],
+            )?;
+            store.set_meta("id_scheme", "name-v0")?;
+        }
+        match MetaStore::open(&path) {
+            Err(crate::Error::IdScheme { found, expected }) => {
+                assert_eq!(found, "name-v0");
+                assert_eq!(expected, ID_SCHEME);
+            }
+            Err(other) => panic!("refused for the wrong reason: {other}"),
+            Ok(_) => panic!("an index of another id scheme was opened"),
+        }
         Ok(())
     }
 }

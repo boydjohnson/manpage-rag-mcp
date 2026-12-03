@@ -290,7 +290,7 @@ fn run() -> anyhow::Result<()> {
     // is the walk that costs, so it happens once.
     let parser = man_parser::ManParser::new();
     let roots = man_parser::man_roots(&[]);
-    let groups = man_parser::resolve(man_parser::discover(&roots));
+    let groups = man_parser::resolve(man_parser::discover(&roots)).groups;
     eprintln!(
         "{} pages, {} trees, window {window} chunks",
         groups.len(),

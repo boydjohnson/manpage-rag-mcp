@@ -38,7 +38,7 @@ fn main() -> anyhow::Result<()> {
 /// paying it.
 fn count() -> anyhow::Result<()> {
     let roots = man_parser::man_roots(&[]);
-    let groups = man_parser::resolve(man_parser::discover(&roots));
+    let groups = man_parser::resolve(man_parser::discover(&roots)).groups;
     let parser = man_parser::ManParser::new().with_include_roots(roots);
 
     let started = Instant::now();
@@ -129,8 +129,13 @@ fn query(dir: &str, extra: &[String]) -> anyhow::Result<()> {
 
     let stats = index.stats()?;
     println!(
-        "pages {} chunks {} flag entries {} model {:?}",
-        stats.pages, stats.chunks, stats.flag_entries, stats.embedding_model
+        "pages {} chunks {} flag entries {} environments {} claims {} model {:?}",
+        stats.pages,
+        stats.chunks,
+        stats.flag_entries,
+        stats.environments,
+        stats.claims,
+        stats.embedding_model
     );
 
     // `--fusion 0.8/1.0` overrides the lexical/semantic weights, so a bare
@@ -314,8 +319,13 @@ fn build(dir: &str) -> anyhow::Result<()> {
     );
     let stats = index.stats()?;
     println!(
-        "pages {} chunks {} flag entries {} model {:?}",
-        stats.pages, stats.chunks, stats.flag_entries, stats.embedding_model
+        "pages {} chunks {} flag entries {} environments {} claims {} model {:?}",
+        stats.pages,
+        stats.chunks,
+        stats.flag_entries,
+        stats.environments,
+        stats.claims,
+        stats.embedding_model
     );
 
     run_queries(&index, SAMPLES, man_index::query::DEFAULT_SEARCH_LIMIT)

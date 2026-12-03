@@ -66,6 +66,12 @@ pub struct SearchRequest {
     pub headings: Vec<String>,
     #[serde(default)]
     pub limit: Option<usize>,
+    /// Which resolution to answer in. Omitted means the host's own manual,
+    /// every root on its manpath — which is what a caller that has never
+    /// heard of environments gets, and what it would have got before they
+    /// existed.
+    #[serde(default)]
+    pub environment: Option<String>,
 }
 
 impl SearchRequest {
@@ -74,6 +80,12 @@ impl SearchRequest {
             query: query.into(),
             ..Default::default()
         }
+    }
+
+    /// Answer in a named environment rather than the host's own manual.
+    pub fn in_environment(mut self, environment: impl Into<String>) -> Self {
+        self.environment = Some(environment.into());
+        self
     }
 
     pub fn in_sections(mut self, sections: impl IntoIterator<Item = SectionFilter>) -> Self {
@@ -127,9 +139,20 @@ pub struct SectionRequest {
     pub headings: Vec<String>,
     #[serde(default)]
     pub max_chars: Option<usize>,
+    /// Which resolution to answer in. Omitted means the host's own manual,
+    /// every root on its manpath — which is what a caller that has never
+    /// heard of environments gets, and what it would have got before they
+    /// existed.
+    #[serde(default)]
+    pub environment: Option<String>,
 }
 
 impl SectionRequest {
+    /// Answer in a named environment rather than the host's own manual.
+    pub fn in_environment(mut self, environment: impl Into<String>) -> Self {
+        self.environment = Some(environment.into());
+        self
+    }
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -180,14 +203,26 @@ pub struct FlagRequest {
     #[serde(default)]
     pub section: Option<SectionFilter>,
     pub flag: String,
+    /// Which resolution to answer in. Omitted means the host's own manual,
+    /// every root on its manpath — which is what a caller that has never
+    /// heard of environments gets, and what it would have got before they
+    /// existed.
+    #[serde(default)]
+    pub environment: Option<String>,
 }
 
 impl FlagRequest {
+    /// Answer in a named environment rather than the host's own manual.
+    pub fn in_environment(mut self, environment: impl Into<String>) -> Self {
+        self.environment = Some(environment.into());
+        self
+    }
     pub fn new(name: impl Into<String>, flag: impl Into<String>) -> Self {
         Self {
             name: name.into(),
             section: None,
             flag: flag.into(),
+            environment: None,
         }
     }
 }
@@ -235,6 +270,11 @@ pub struct IndexStats {
     pub chunks: usize,
     pub flag_entries: usize,
     pub see_also_edges: usize,
+    /// Environments resolved against this index.
+    pub environments: usize,
+    /// `(environment, name, section)` rows: every name that reaches a page,
+    /// counted once per environment that can reach it.
+    pub claims: usize,
     /// Page count per section, highest first.
     pub per_section: Vec<(String, usize)>,
     pub embedding_model: Option<String>,

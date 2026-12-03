@@ -12,9 +12,9 @@ Target: MCP `2026-07-28` (compatible with `2025-11-25`), built on `rmcp`
 
 | Crate | State |
 | --- | --- |
-| `man-parser` | **Implemented.** 33,982 files discovered on this host, 20,491 pages after resolving duplicates and folding aliases, 0 failures. |
+| `man-parser` | **Implemented.** 33,982 files discovered on this host, 16,292 pages after folding the three kinds of duplicate, 0 failures. |
 | `man-index` | **Implemented.** BM25 + SQLite + rank fusion over both retrievers. |
-| `man-embed` | **Implemented.** bge-small-en-v1.5 via `burn-onnx`, 285,875 passages in `arroy`. |
+| `man-embed` | **Implemented.** bge-small-en-v1.5 via `burn-onnx`, 224,085 passages in `arroy`. |
 | `man-mcp-server` | Not started. `rmcp` stdio server, tools, resources, completions. |
 
 ## 1. Protocol and transport
@@ -252,7 +252,7 @@ something already indexed.
 | passages (vectors) | 285,875 | 215,410 | −24.6% |
 | flag entries | 88,798 | 75,747 | −14.7% |
 | SEE ALSO edges | 38,826 | 30,212 | −22.2% |
-| names in `page_names` | 30,890 | 30,890 | **0** |
+| names reaching a page | 30,890 | 30,890 | **0** |
 | of those, aliases | 10,399 | 14,953 | +4,554 |
 
 The last two rows together are the check: every name still reaches a page, and
@@ -260,6 +260,12 @@ exactly the folded pages became aliases instead. The store reports 215,410
 vectors against a parse that counts 215,410 passages, so `forget_chunks`
 dropped precisely the 70,465 that went away and no more — worth checking
 rather than assuming, which is what `examples/store.rs` is for.
+
+Both columns here were measured with shadowing still applied, which is what
+makes them a measurement *of the fold*. The corpus is now 16,292 pages,
+because §10.5 stopped discarding the 355 pages that share a `(name, section)`
+with another and do not share its bytes. Those 355 are the only difference:
+`host` still resolves to exactly these 15,937.
 
 It is how several projects document a family of functions — one page, copied
 once per member, with no link between the copies:
@@ -389,7 +395,7 @@ names**, so a naive fix puts 441 identical pages in the index.
 ### 3.7 One page, many names
 
 A page is now indexed once, under the name it declares, with its other names
-recorded in `page_names` and resolvable.
+recorded as claims (§10.5) and resolvable.
 
 `resolve` returns a [`PageGroup`](crates/man-parser/src/discover.rs) — the one
 file to parse, and every `(name, section)` it is published under. The two
@@ -452,11 +458,14 @@ strncasecmp_l      -> strcasecmp(3)
 SXNET_free         -> X509_dup(3ssl)      (one of its 441 names)
 ```
 
-Opening an index written before `page_names` existed backfills each page's
-own name. Without that, `CREATE TABLE IF NOT EXISTS` would leave the table
-empty while every lookup joined through it, and a perfectly good index would
-answer nothing — a worse failure than the one being fixed, which is why it
-has a test.
+The names live in `claims`, one row per `(environment, name, section)`, which
+§10.5 explains; until environments existed they lived in a `page_names` keyed
+by `(name, section)` alone. Opening an index written before that table
+existed used to backfill each page's own name, because `CREATE TABLE IF NOT
+EXISTS` would otherwise leave it empty while every lookup joined through it
+and a perfectly good index would answer nothing. That backfill is gone:
+content-addressed ids mean an older index is refused outright rather than
+adapted, for the reason §10.5 gives.
 
 ### 3.7.2 What this did not fix
 
@@ -1362,7 +1371,7 @@ The corpus:
 | chunks | 170,192 | 143,868 | −26,324 (−15.5%) |
 | flag entries | 96,467 | 88,798 | −7,669 (−7.9%) |
 | SEE ALSO edges | 49,467 | 38,826 | −10,641 (−21.5%) |
-| names in `page_names` | 30,890 | 30,890 | **0** |
+| names reaching a page | 30,890 | 30,890 | **0** |
 
 The last row is the one that says the fold was a fold and not a deletion. Every
 name the manual publishes still reaches a page; 3,586 of them now reach it as
@@ -2197,22 +2206,30 @@ is a more likely answer than `gh-search-repos(1)`.
    underneath it: `reindex` was skipping pages on a fingerprint that cannot
    see a name being added, which was already wrong for symlinks, and the
    stub test was matching `."` where roff writes `.\"`.
-8. **Environments**, proposed and measured in §10.5, not built. Shadowing
-   discards 2,948 files that are a byte-identical copy of a sibling, which is
-   free, and 285 that are a different page wearing the same name, which is
-   1.4% of the corpus no query can reach — Apple's `git` against Homebrew's,
-   and six of this host's seven `node(1)`s. It is blocked on one thing that
-   has to be got right once: `chunk_id` hashes a name, and §3.4 says
-   resolving duplicates first is what makes that safe, so re-admitting
-   duplicates means hashing the passage text instead — a re-key of the
-   vectors rather than a re-embed. The dedup half of that argument has
-   already been collected without it: §3.4 folds byte-identical files, which
-   took 4,554 pages and 70,465 passages out and handed back the case
-   §3.7.13 had lost. So what remains of this item is the environments
-   themselves — the per-environment claims, the `extends` chain, the arroy
-   and tantivy filters, and the tool surface — plus the id change, which is
-   needed only where two environments hold one `(name, section)` on purpose.
-   §10.5 is written; `man_parser::environment` is built and read by nothing.
+8. **~~Environments~~** — built, §10.5. Shadowing had been discarding 2,948
+   files that are a byte-identical copy of a sibling, which is free, and 285
+   that are a different page wearing the same name, which was 1.4% of the
+   corpus no query could reach — Apple's `git` against Homebrew's, and six of
+   this host's seven `node(1)`s. `resolve()` now discards nothing and reports
+   shadowing per environment instead; `claims(env_id, name, section)` replaced
+   `page_names`, with inheritance materialized rather than walked, because
+   membership in an `extends` chain is not visibility. The id change it was
+   blocked on was collected first, in §3.4. Two things it did not need turned
+   out to matter more than the two it did: the `contents`/`claims` split the
+   proposal called for is unnecessary, because the content fold already
+   guarantees one page per distinct content; and the retriever-level filters
+   are not built, because a post-filter on `claims` keeps environment
+   membership out of the documents and so out of the re-embed. What remains
+   open is the cost of that choice — the over-fetch is scaled by the inverse
+   of an environment's share and capped at ×8, so an environment narrower
+   than an eighth of the corpus can return fewer hits than it holds. The
+   measured cost is worse than that and is the next item: re-admitting the
+   355 near-duplicate pages costs `host` three cases and 0.036 of MRR,
+   because two copies of a page sit at nearly the same distance from a query
+   and fill arroy's top-N together. Lexical is unchanged. So **arroy's
+   candidate bitmap is no longer an optimization**, it is the fix for a
+   measured regression on the default environment, and it is the first thing
+   to do next.
 
 ### 10.4 What the set cannot do
 
@@ -2229,21 +2246,28 @@ So the set can catch a regression and settle an argument between two
 rankings. It cannot say the system is good, and a number from it should never
 be quoted without the denominator.
 
-### 10.5 Environments: one corpus, many resolutions (proposed)
+### 10.5 Environments: one corpus, many resolutions
 
-Everything above indexes *a* manual: whichever page won a `manpath` race on
-the machine that ran the indexer. §3.4 made that deliberate — `resolve()`
-keeps the first of eight `node(1)`s because that is the page `man node` would
-show — and the argument held as long as the only alternative was eight
-near-identical hits for one question.
+Everything above indexed *a* manual: whichever page won a `manpath` race on
+the machine that ran the indexer. §3.4 made that deliberate — `resolve()` kept
+the first of eight `node(1)`s because that is the page `man node` would show —
+and the argument held as long as the only alternative was eight near-identical
+hits for one question.
 
-The proposal is to stop treating the host's `manpath` as the corpus and make
-it one *environment* among several: an environment is a name, an ordered list
-of roots (n → m), and optionally another environment it extends — `system`
-(`/usr/share/man`) for a toolchain on this machine, nothing at all for a tree
-copied from another host. A query is answered inside one. Environments are
-discovered from `manpath` and registerable over MCP, which is the case that
-decides most of the shape and is taken up at the end of this section.
+So the host's `manpath` is no longer the corpus; it is one *environment*
+among several. An environment is a name, an ordered list of roots (n → m),
+and optionally another environment it extends — `system` (`/usr/share/man`)
+for a toolchain on this machine, nothing at all for a tree copied from
+another host. A query is answered inside one. Environments are discovered
+from `manpath` and registerable over MCP, which is the case that decided most
+of the shape and is taken up at the end of this section.
+
+This is built. `resolve()` no longer discards anything: it returns a
+`Resolution` carrying every page *and* every claim on it — `(name, section,
+root, page)` — and `resolve_for(search_path)` applies first-root-wins for one
+environment's roots. Shadowing became a question you ask rather than a thing
+that happened to the corpus, and `shadowed_in(roots)` is what the reindex
+report now prints.
 
 #### What shadowing is actually throwing away
 
@@ -2338,40 +2362,106 @@ entry rows), so the new id of every existing passage can be computed without
 the model and the 285,875 vectors copied under their new keys. Minutes, not
 the 110 of §9.4's full build.
 
-#### Both retrievers can already filter
+#### Filtering: a post-filter now, a retriever filter later
+
+Both retrievers *can* take a filter, and neither is given one yet. What ships
+is a post-filter: the two lists are fused as before, and the environment is
+applied where fused chunk ids become rows — a chunk whose page no claim in
+this environment reaches has no row, and so never becomes a hit. One
+`EXISTS` against `claims(env_id, page_id)`, which is an indexed probe per
+candidate.
+
+The reason to start there rather than at the retrievers is that it keeps
+environment membership out of the documents. Writing an environment field
+into each chunk's tantivy document and each vector's metadata would mean
+*reindexing a page because an environment was registered* — re-embedding
+passages whose text did not change, which is the expensive half of a build
+(§3.7). A claim row is a row.
+
+What it costs is over-fetch. The retrievers rank over every chunk in the
+index and know nothing of the environment, so a narrow environment must be
+asked for proportionally more before the filter thins it: the over-fetch is
+scaled by the inverse of the environment's share of the indexed pages, capped
+at ×8. The cap is a wrong answer where no cap is a slow one — an environment
+narrower than an eighth of the corpus can return fewer than `limit` hits
+though it holds more — and for a tool an agent calls in a loop, bounded time
+is worth more than the tail.
+
+That scaling does nothing for the host's own environment, which is 97.8% of
+the index and scales by ×1.02. It should not have needed to, and it did:
+"What it cost" below is the measurement, and it is the reason the retriever
+filters are no longer an optimization.
+
+Lifting the cap is the retriever filter, and both halves are already
+affordable:
 
 - **arroy** takes `candidates(&RoaringBitmap)` on the query builder, and
   below 50% of the items it stops descending the trees and sorts the
   candidate set by hand. A small environment therefore gets *exact* search,
   which is better than the 84.9% §3.7.12 measured, not worse — the filter
   turns a recall problem into a latency one, and §3.7.12 already priced the
-  latency at ~40 ms.
-- **tantivy** needs a required clause on an environment field. IDF stays
-  global, which is the right choice rather than a concession: how rare a term
-  is, is a property of the manual, not of the subset being asked about, and a
-  global statistic is computed over more text.
-
-A per-environment bitmap of passage ids, built at reindex and stored beside
-the vectors, is what makes the arroy filter cheap. The store already keeps
-`chunk_id → [passage ids]` and `passage id → chunk_id`, so there is nothing
-new to derive, only somewhere to keep it.
+  latency at ~40 ms. What it needs is a per-environment bitmap of passage
+  ids, built at reindex and stored beside the vectors; the store already
+  keeps `chunk_id → [passage ids]` and `passage id → chunk_id`, so there is
+  nothing new to derive, only somewhere to keep it.
+- **tantivy** needs a required clause on an environment field, which does put
+  membership back into the document — acceptable there, because a tantivy
+  document is cheap to rewrite and carries no embedding. IDF stays global,
+  which is the right choice rather than a concession: how rare a term is, is
+  a property of the manual, not of the subset being asked about, and a global
+  statistic is computed over more text.
 
 #### Shape
 
+The proposal above had `pages` splitting into `contents` (bytes, chunked
+once) and `claims` (which environment calls it what). The split turned out to
+be unnecessary, and finding that out is most of what this section bought: the
+content fold in §3.4 already guarantees one page per distinct content, so
+`pages` *is* the contents table, keyed by the path of the one file that
+survived the fold. What was actually added is two tables and a column:
+
 ```
-environments(env_id, name)
-env_roots(env_id, ordinal, root)            -- the n -> m mapping
-files(path, content_id, size, mtime)
-contents(content_id)                        -- what gets parsed, chunked, embedded
-chunks(chunk_id, content_id, ...)           -- chunk_id = blake3(passage text)
-claims(env_id, name, section, content_id, canonical)
+environments(env_id, name UNIQUE, roots JSON, extends, trusted, origin)
+claims(env_id, name, section, page_id, canonical)   -- PK (env_id, name, section)
+pages(..., claim_digest)
 ```
 
-The move is `pages` splitting into `contents` (bytes, chunked once) and
-`claims` (which environment calls it what). Resolution — §3.4's manpath order,
-§3.3's alias folding — happens per environment and lands in `claims`. Roughly
-71,000 claim rows on this host if every discovered environment extends
-`system`, which is a few MB of SQLite and no vectors at all.
+`page_names(name, section, page_id, canonical)` is gone, and its primary key
+is the whole change: `(name, section)` used to identify a page, and now only
+`(env_id, name, section)` does. `roots` is denormalized into a JSON array on
+purpose — an environment's roots are read and written as one list and never
+queried across, so `env_roots` would have bought a join and nothing else.
+
+**Inheritance is materialized, not walked.** Each environment's claims are
+stored after `extends` has been resolved, which is three times the rows a
+chain walk would need and is nonetheless the right answer, because
+*membership in the chain is not visibility*: a page `system` claims is not
+reachable from `node-v20.18.0` if that environment has its own `node(1)`, so
+a query that walked the chain would have to re-derive the child's shadowing on
+every lookup. Materialized, both the name lookup and the visibility filter
+are a single indexed probe.
+
+**`claim_digest` is what makes the skip safe.** Incremental reindexing skips
+a file whose size and mtime are unchanged, and a page's bytes can be
+identical while the set of names reaching it moves underneath — a new symlink
+beside it, a `.so` stub that now folds into it (§3.3), or an environment
+registered that sees it. None of those touches the file. The digest hashes
+the page's whole claim set under its environments' *names* (not ids, so
+renumbering is not a corpus-wide change) and is compared against the stored
+one, which subsumes the name-set comparison that preceded it.
+
+#### Every chunk id in the index changed, so the index is refused rather than migrated
+
+Content-addressed `chunk_id` (§3.4) invalidates every id ever written. That
+is not a migration: the lexical and semantic stores are keyed by chunk id and
+are told what to forget *by this database*, so an index whose rows were
+dropped or rewritten in place would leave orphaned tantivy documents and
+arroy vectors that nothing will ever name again — a failure that is silent,
+permanent, and worse than the twenty minutes a rebuild costs. `index_meta`
+gained an `id_scheme` key, `MetaStore::open` refuses anything but
+`content-v1`, and the error says to remove the directory. A fresh database is
+stamped; one with files indexed but no key predates content addressing and is
+reported as what it is.
 
 #### Environments are registered over MCP, not only discovered
 
@@ -2383,16 +2473,26 @@ heuristic will ever find it.
 
 So the environment set is persisted state the client can change, and §6 gains:
 
-| tool | |
-| --- | --- |
-| `list_environments` | the names, their roots, page counts, and which is the default |
-| `register_environment` | a name and an ordered list of roots |
-| `forget_environment` | drops the claims; contents shared with another environment stay |
-| `reindex_man_pages` | gains an optional `environment` — index just the new one |
+| tool | | status |
+| --- | --- | --- |
+| `list_environments` | the names, their roots, page counts, and which is the default | `ManIndex::environments` |
+| `register_environment` | a name and an ordered list of roots | `ManIndex::register_environment` |
+| `forget_environment` | drops the claims; pages shared with another environment stay | `ManIndex::forget_environment` |
+| `reindex_man_pages` | gains an optional `environment` — index just the new one | not done: reindex walks every root |
 
 and `search_man`, `get_man_section`, `lookup_flag` and `get_see_also` gain an
-optional `environment`. Omitted, it means the environment the indexer ran in,
-so a caller that says nothing sees exactly today's behaviour.
+optional `environment` — `SearchRequest`, `SectionRequest` and `FlagRequest`
+each carry one. Omitted, it is `host`: every root on the manpath, resolved in
+manpath order, which is exactly the behaviour that preceded environments.
+There is no server yet to expose any of it (§10.1), so these are the index
+API the server will call, not shipped tools.
+
+Registering an environment does not index it. The environment exists
+immediately and claims nothing, because its roots have not been walked;
+`reindex` walks them — it discovers over the manpath *and* every registered
+environment's roots — and that is when its pages become findable. A reindex
+is what the registration costs, and saying so is better than pretending a
+registration is cheap.
 
 Two corrections to what is written above, both forced by that case:
 
@@ -2418,15 +2518,119 @@ reading. Requiring the directory to contain at least one `manN` subdirectory,
 and recording every registration with its roots, is the cheap version of
 making that legible.
 
-#### What this cannot be scored against
+#### What it came to
+
+Rebuilt from scratch, since every id changed:
+
+| | shadowing applied | claims | |
+| --- | --- | --- | --- |
+| pages | 15,937 | **16,292** | +355 |
+| chunks | 112,927 | 114,814 | +1,887 |
+| flag entries | 75,747 | 79,996 | +4,249 |
+| passages (vectors) | 215,410 | 224,085 | +8,675 |
+| environments | — | 16 | |
+| claim rows | — | 101,341 | |
+
+The +355 is the number §10.5 was written for, and it is exactly the count of
+`(name, section)` pairs with more than one distinct content from the table
+above: nothing else was admitted. The claim rows came to a third of the
+half-million the materialization argument had braced for, because `system` on
+this host is small — 2,539 pages — so the inherited base every toolchain
+environment copies is small too.
+
+What the per-environment resolution looks like, and the row that matters most:
+
+| environment | extends | pages | claims |
+| --- | --- | --- | --- |
+| `host` | — | **15,937** | **30,890** |
+| `homebrew` | `system` | 9,213 | 18,127 |
+| `xcode` | `system` | 8,689 | 14,932 |
+| `opam` | `system` | 2,926 | 3,196 |
+| `texlive-2026` | `system` | 2,830 | 3,157 |
+| `node-v20.18.0` | `system` | 2,627 | 2,896 |
+| `usr-local` | `system` | 2,587 | 2,854 |
+| `java-25.0.5.0-8-tem` | `system` | 2,568 | 2,835 |
+| `node-v18.13.0` … `node-v26.13.0` (6 more) | `system` | 2,540 | 2,807 |
+| `system` | — | 2,539 | 2,806 |
+| `local` | `system` | 2,539 | 2,806 |
+
+`host` holds 15,937 pages and 30,890 names, which are the two numbers the
+index held before environments existed, to the page and to the name. That is
+not a coincidence to be pleased about, it is the only acceptable result:
+`host` is every root in manpath order, so it *is* the old resolution, and a
+discrepancy there would have meant the claims had changed what they were
+supposed to be describing. The six extra `node` environments differing from
+`system` by exactly one page is the same check from the other end — each
+holds its own `node(1)` and nothing else of its own.
+
+The seven `node(1)`s are now seven answers rather than six discarded ones,
+and `system` at 15.6% of the corpus is the first environment the over-fetch
+cap actually bites on: ×32 becomes ×205 before the filter, which is the
+latency the candidate bitmap is there to remove.
+
+#### What it cost, which is not nothing
 
 The labelled set has no environment dimension: all 74 cases mean "whatever
-this host resolves to". If the default environment reproduces today's
-resolution — and it should — then recall@6 is unchanged *by construction*, and
-a number from the set is not evidence for or against this change. It is
-justified by the 285 pages, not by a score.
+this host resolves to". So the set cannot say whether environments are a good
+idea. What it *can* do is check that the default environment did not get
+worse, and the first draft of this section asserted that recall@6 was
+unchanged "by construction", because `host` resolves the same 15,937 pages.
 
-That is also the honest version of what it costs: the set would need cases
-that name an environment before any of this could be tuned, and writing those
-means deciding what a right answer is when two node versions both document
+That was wrong, and the set caught it:
+
+| | recall@6 | MRR@6 |
+| --- | --- | --- |
+| shadowing applied, 15,937 pages (§3.4) | **78.4%** | **0.598** |
+| claims, 16,292 pages, filter after fusion | 74.3% | 0.562 |
+| claims, 16,292 pages, filter before fusion | 73.0% | 0.563 |
+| …before fusion, window ×128 instead of ×32 | 75.7% | 0.584 |
+| …after fusion, window ×128 | 77.0% | 0.598 |
+
+Three cases and 0.036 of MRR, against a noise floor of one case and 0.022
+(§10.4). `host` resolving the same pages is necessary and not sufficient: the
+355 re-admitted pages are *near-duplicates of the pages being searched for* —
+Apple's `git` beside Homebrew's, two `errno(2)`s, seven `node(1)`s — so they
+do not land uniformly in the index, they land exactly on the queries. The
+misses are where you would predict from that: `errno(2)`/`intro(2)` at rank
+17, `git-rebase(1)` at 8, `grep(1)` at 17.
+
+The mechanism is not the filter removing a wanted hit, and it is not rank
+displacement either — filtering each list *before* fusion, so no invisible
+chunk holds a position RRF scores, recovers nothing. It is one step further
+back: the retriever is asked for `limit × over_fetch` chunks and the wrong
+copy of a contested page consumes slots inside *its own* top-N, before
+anything downstream can have an opinion. The ×128 rows are the proof — the
+answer is in the corpus and below the window, and widening the window finds
+it.
+
+And the lexical half is untouched: 55.4% both before and after, the same
+count of cases, with MRR moving 0.439 → 0.426 inside the floor. All of the
+loss is in the semantic window, which is what the mechanism predicts — two
+copies of a page have nearly the same embedding, so they sit at nearly the
+same distance from the query and fill arroy's top-N side by side, while BM25
+has a page name, a section and a flag field to tell them apart with.
+
+So the post-filter's cost is not the latency on narrow environments this
+section first described. It is recall on the default environment, which is
+the one that matters, and what it buys is a specific next step rather than a
+general one: **arroy's candidate bitmap**, not the tantivy clause. A bitmap
+would make `host`'s semantic window identical to the one it had before
+environments existed, because `host` is 97.8% of the index and almost nothing
+would be filtered out of it at all. The tantivy clause is still worth having
+for narrow environments; on this host's own it would recover nothing, because
+there is nothing there to recover.
+
+Both filter positions are kept, and the measurement is not what chose that.
+Before fusion is where it is enforced, because a narrow environment's fused
+window would otherwise be mostly chunks the caller cannot see — `system` is
+15.6% of the corpus, so five in six candidates would be discarded after being
+ranked. After fusion it stays as the invariant's own check. On this host's own
+environment the two are a case apart in either direction, which is the floor,
+so the set declined to settle it and the reason above had to.
+
+#### What this cannot be scored against
+
+Tuning any of it needs cases that name an environment, and writing those
+means deciding what a right answer is when two `node` versions both document
 the flag that was asked about. Nothing in §10.4's method covers that yet.
+

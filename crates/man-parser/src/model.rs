@@ -67,6 +67,12 @@ pub struct ManPageId {
     /// Absolute path the page was read from. Two pages may share
     /// `(name, section)` across manual roots, so the path disambiguates.
     pub path: PathBuf,
+    /// The page's content hash, which every chunk and entry id is built from.
+    ///
+    /// Carried on the id rather than passed alongside it because it is part
+    /// of *which page this is*: `(name, section)` no longer identifies one,
+    /// now that resolution happens per environment (DESIGN.md §10.5).
+    pub content: String,
 }
 
 impl ManPageId {
@@ -190,11 +196,26 @@ impl ManPage {
     }
 }
 
-/// Stable chunk identity: changing a page's prose must not change its id, but
-/// moving a heading must.
-pub fn chunk_id(name: &str, section: &Section, heading: &str, anchor: &str) -> String {
+/// Chunk identity: which bytes this chunk came from, and where in them.
+///
+/// `content` is the page's content hash ([`crate::PageGroup::content`]), not
+/// its name. Hashing the name was safe only while `resolve` discarded
+/// duplicate `(name, section)` pairs before indexing — DESIGN.md §3.4's
+/// "honest ids" — and it stopped discarding them, because which of seven
+/// `node(1)`s wins is a question only an environment can answer (§10.5).
+/// Seven pages named `node(1)` would otherwise hash to one id and silently
+/// overwrite each other.
+///
+/// Two consequences worth stating, because they are the reverse of what the
+/// name-derived id gave. Editing a page's prose now *does* change its id,
+/// which is correct — the passage is different and its embedding must be —
+/// and the stale id is collected by the same `forget_chunks` path that
+/// handles a deleted page. And a page that moves without changing, which
+/// happens every time Homebrew bumps a version directory, keeps its ids and
+/// its vectors.
+pub fn chunk_id(content: &str, heading: &str, anchor: &str) -> String {
     let mut hasher = blake3::Hasher::new();
-    for part in [name, section.as_str(), heading, anchor] {
+    for part in [content, heading, anchor] {
         hasher.update(part.as_bytes());
         hasher.update(&[0x1f]);
     }
@@ -219,13 +240,39 @@ mod tests {
 
     #[test]
     fn chunk_ids_are_deterministic_and_field_sensitive() {
-        let s = Section::new("1");
-        let a = chunk_id("tar", &s, "OPTIONS", "--strip-components");
-        assert_eq!(a, chunk_id("tar", &s, "OPTIONS", "--strip-components"));
-        assert_ne!(a, chunk_id("tar", &s, "OPTIONS", "--format"));
-        assert_ne!(a, chunk_id("tar", &s, "DESCRIPTION", "--strip-components"));
+        let a = chunk_id("content-of-tar", "OPTIONS", "--strip-components");
+        assert_eq!(
+            a,
+            chunk_id("content-of-tar", "OPTIONS", "--strip-components")
+        );
+        assert_ne!(a, chunk_id("content-of-tar", "OPTIONS", "--format"));
+        assert_ne!(
+            a,
+            chunk_id("content-of-tar", "DESCRIPTION", "--strip-components")
+        );
         // Field boundaries are separated, so concatenation cannot collide.
-        assert_ne!(chunk_id("ab", &s, "C", ""), chunk_id("a", &s, "bC", ""));
+        assert_ne!(chunk_id("ab", "C", ""), chunk_id("a", "bC", ""));
+    }
+
+    #[test]
+    fn two_pages_of_one_name_but_different_bytes_get_different_ids() {
+        // Seven of this host's `node(1)`s differ, and `resolve` no longer
+        // discards six of them (DESIGN.md §10.5). An id hashing the name
+        // would give all seven the same one, which is the silent overwrite
+        // §3.4 describes.
+        let v18 = chunk_id("bytes-of-node-18", "OPTIONS", "--experimental-vm-modules");
+        let v26 = chunk_id("bytes-of-node-26", "OPTIONS", "--experimental-vm-modules");
+        assert_ne!(v18, v26);
+    }
+
+    #[test]
+    fn one_page_in_two_places_gets_one_id() {
+        // The same bytes under a path that moved -- which is every Homebrew
+        // version bump. The id, and so the vector, survives it.
+        assert_eq!(
+            chunk_id("same-bytes", "DESCRIPTION", ""),
+            chunk_id("same-bytes", "DESCRIPTION", "")
+        );
     }
 
     #[test]
@@ -235,10 +282,11 @@ mod tests {
             name: "mount".into(),
             section: s.clone(),
             path: "/usr/share/man/man8/mount.8".into(),
+            content: "bytes-of-mount".into(),
         };
         assert_eq!(id.uri(), "man://8/mount");
         let chunk = ManSectionChunk {
-            chunk_id: chunk_id("mount", &s, "EXIT STATUS", ""),
+            chunk_id: chunk_id("bytes-of-mount", "EXIT STATUS", ""),
             page_name: "mount".into(),
             section: s,
             heading: "EXIT STATUS".into(),

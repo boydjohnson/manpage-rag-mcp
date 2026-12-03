@@ -127,8 +127,7 @@ fn lower_section(
                 format!("#{seen}")
             };
             entry.entry_id = chunk_id(
-                &id.name,
-                &id.section,
+                &id.content,
                 &heading,
                 &format!("{anchor}{}{suffix}", entry.term),
             );
@@ -137,7 +136,7 @@ fn lower_section(
         .collect();
 
     Some(ManSectionChunk {
-        chunk_id: chunk_id(&id.name, &id.section, &heading, &anchor),
+        chunk_id: chunk_id(&id.content, &heading, &anchor),
         page_name: id.name.clone(),
         section: id.section.clone(),
         heading_raw: if heading_raw == heading {

@@ -722,7 +722,7 @@ fn see_also_resolves_targets_against_the_index() -> anyhow::Result<()> {
     let fixture = Fixture::new()?;
     let refs = fixture
         .index
-        .see_also("tar", None)?
+        .see_also("tar", None, None)?
         .expect("tar is indexed");
 
     let gzip = refs
@@ -742,7 +742,7 @@ fn see_also_resolves_targets_against_the_index() -> anyhow::Result<()> {
     assert!(!missing.exists_locally);
     assert!(missing.one_line_summary.is_none());
 
-    assert!(fixture.index.see_also("nope", None)?.is_none());
+    assert!(fixture.index.see_also("nope", None, None)?.is_none());
     Ok(())
 }
 
@@ -792,7 +792,7 @@ fn deleting_a_page_removes_it_from_the_index() -> anyhow::Result<()> {
         "deleted page still searchable"
     );
     // The cross reference to it survives, now marked as not present.
-    let refs = fixture.index.see_also("tar", None)?.unwrap();
+    let refs = fixture.index.see_also("tar", None, None)?.unwrap();
     let gzip = refs
         .iter()
         .find(|reference| reference.target_name == "gzip")
@@ -1069,5 +1069,161 @@ This page shares vocabulary with the family above without being it.
             "searching {asked} should find the page it names: {hits:?}"
         );
     }
+    Ok(())
+}
+
+/// The same name, two pages, and which one answers depends on the
+/// environment asking — DESIGN.md §10.5, end to end through discovery,
+/// resolution, both retrievers and the store.
+///
+/// The second tree is one copied off another machine over ssh and dropped at
+/// a path of its own, which is the case the mechanism was asked for: it is
+/// not on this host's manpath, so nothing discovers it until an environment
+/// names it.
+#[test]
+fn a_registered_environment_resolves_a_name_to_its_own_page() -> anyhow::Result<()> {
+    const BSD_TAR: &str = r#".Dd April 23, 2024
+.Dt TAR 1
+.Os
+.Sh NAME
+.Nm tar
+.Nd manipulate tape archives
+.Sh DESCRIPTION
+The BSD tar utility creates and manipulates streaming archive files.
+.Sh OPTIONS
+.Bl -tag -width indent
+.It Fl Fl strip-components Ar count
+Remove the specified number of leading path elements when extracting.
+.El
+"#;
+    const GNU_TAR: &str = r#".TH TAR 1 "2024-01-01" "GNU tar 1.35"
+.SH NAME
+tar \- an archiving utility
+.SH DESCRIPTION
+GNU tar saves many files together into a single tape or disk archive.
+.SH OPTIONS
+.TP
+.B \-\-wildcards
+Use wildcards when matching member names against the archive.
+"#;
+
+    let mut fixture =
+        Fixture::with_pages(&[("man1", "tar.1", BSD_TAR), ("man1", "rsync.1", RSYNC)])?;
+
+    // The other machine's manual, at a path of this host's choosing.
+    let elsewhere = fixture.root.parent().unwrap().join("host-b").join("man");
+    std::fs::create_dir_all(elsewhere.join("man1"))?;
+    std::fs::write(elsewhere.join("man1").join("tar.1"), GNU_TAR)?;
+
+    // Before it is registered, the tree is simply not there: it is on no
+    // manpath, and reindexing does not go looking.
+    assert!(
+        matches!(
+            fixture
+                .index
+                .search(&SearchRequest::new("wildcards").in_environment("host-b")),
+            Err(man_index::Error::NoSuchEnvironment { .. })
+        ),
+        "an unregistered environment is not an empty one"
+    );
+
+    fixture
+        .index
+        .register_environment("host-b", vec![elsewhere.clone()])?;
+    let report = fixture.reindex(false)?;
+    assert_eq!(
+        report.indexed, 1,
+        "the other machine's tar, and nothing else"
+    );
+
+    let names: Vec<String> = fixture
+        .index
+        .environments()?
+        .into_iter()
+        .map(|env| env.name)
+        .collect();
+    assert!(names.contains(&"host".to_string()), "{names:?}");
+    assert!(names.contains(&"host-b".to_string()), "{names:?}");
+
+    // One name, two pages. The summaries are the proof that the two
+    // resolutions reached different files rather than the same one twice.
+    let here = fixture
+        .index
+        .get_section(&SectionRequest::new("tar"))?
+        .expect("tar is on this host");
+    let there = fixture
+        .index
+        .get_section(&SectionRequest::new("tar").in_environment("host-b"))?
+        .expect("tar is on the other host too");
+    assert_eq!(here.summary.as_deref(), Some("manipulate tape archives"));
+    assert_eq!(there.summary.as_deref(), Some("an archiving utility"));
+
+    // A flag only one of them documents is found only there, which is the
+    // filter working on the retrievers' own output rather than on names.
+    assert!(
+        fixture
+            .index
+            .lookup_flag(&FlagRequest::new("tar", "--wildcards").in_environment("host-b"))?
+            .exact
+            .len()
+            == 1
+    );
+    assert!(
+        fixture
+            .index
+            .lookup_flag(&FlagRequest::new("tar", "--wildcards"))?
+            .exact
+            .is_empty(),
+        "this host's tar does not document it"
+    );
+
+    // And a page the registered environment has no root for is invisible
+    // there, while staying in the index for the host that does have it.
+    assert!(
+        fixture
+            .index
+            .get_section(&SectionRequest::new("rsync").in_environment("host-b"))?
+            .is_none()
+    );
+    assert!(
+        fixture
+            .index
+            .get_section(&SectionRequest::new("rsync"))?
+            .is_some()
+    );
+    assert_eq!(fixture.index.stats()?.pages, 3);
+
+    // Searching reaches the same answer as the exact lookups. Both tars are
+    // tar(1), so a hit's name cannot tell them apart — what can is a query
+    // only one of the two pages answers, and a page only one of the two
+    // environments has a root for.
+    let there = fixture
+        .search(SearchRequest::new("match member names with wildcards").in_environment("host-b"));
+    assert!(
+        there.iter().any(|hit| hit.starts_with("tar(1)")),
+        "{there:?}"
+    );
+
+    let query = SearchRequest::new("copy files to or from a remote host over a link");
+    let here = fixture.search(query.clone());
+    assert!(
+        here.iter().any(|hit| hit.starts_with("rsync(1)")),
+        "{here:?}"
+    );
+    let there = fixture.search(query.in_environment("host-b"));
+    assert!(
+        !there.iter().any(|hit| hit.starts_with("rsync(1)")),
+        "the other machine has no rsync page: {there:?}"
+    );
+
+    // Forgetting it takes its resolution with it and leaves the pages.
+    assert!(fixture.index.forget_environment("host-b")?);
+    assert_eq!(fixture.index.stats()?.pages, 3);
+    assert!(matches!(
+        fixture
+            .index
+            .get_section(&SectionRequest::new("tar").in_environment("host-b")),
+        Err(man_index::Error::NoSuchEnvironment { .. })
+    ));
     Ok(())
 }

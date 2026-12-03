@@ -24,8 +24,11 @@ pub mod model;
 pub mod page;
 pub mod roff;
 
-pub use discover::{ManFile, PageGroup, discover, man_roots, parse_file_name, resolve};
-pub use environment::{Environment, HOST, Origin, SYSTEM, environments};
+pub use discover::{
+    Claim, ManFile, PageGroup, Resolution, discover, man_roots, parse_file_name, resolve,
+    resolve_within,
+};
+pub use environment::{Environment, HOST, Origin, SYSTEM, environments, with_registered};
 pub use model::{
     FlagEntry, MacroSet, ManPage, ManPageId, ManRef, ManSectionChunk, Section, chunk_id,
 };
@@ -146,6 +149,13 @@ impl ManParser {
             name,
             section,
             path: file.path.clone(),
+            // A group carries the hash `resolve` already computed; a file
+            // parsed on its own has to pay for it here, which only
+            // `parse`/`parse_path` do.
+            content: match group {
+                Some(group) if !group.content.is_empty() => group.content.clone(),
+                _ => file.content_hash().unwrap_or_default(),
+            },
         };
         let mut page = page::lower(&report.document, id, report.diagnostics.len());
 
@@ -196,6 +206,7 @@ impl ManParser {
             name: name.to_string(),
             section: Section::new(section),
             path: logical,
+            content: blake3::hash(source.as_bytes()).to_hex()[..24].to_string(),
         };
         Ok(page::lower(&report.document, id, report.diagnostics.len()))
     }

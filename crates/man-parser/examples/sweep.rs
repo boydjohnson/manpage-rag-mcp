@@ -21,24 +21,27 @@ fn main() -> anyhow::Result<()> {
     let started = Instant::now();
     let found = man_parser::discover(&roots);
     let discovered = found.len();
-    // Resolve shadowed duplicates the way an index does, so the counts below
-    // describe the same population the index ends up holding.
-    let groups = man_parser::resolve(found);
+    // Fold duplicates the way an index does, so the counts below describe
+    // the same population it ends up holding. Shadowing is no longer part of
+    // that: it is asked per environment now, so it is reported against this
+    // host's own manpath rather than applied once (DESIGN.md §10.5).
+    let resolved = man_parser::resolve(found);
+    let groups = &resolved.groups;
     let named: usize = groups.iter().map(|group| group.names.len()).sum();
     eprintln!(
         "discovered {discovered} files -> {} pages answering to {named} names \
-         ({} aliases, {} shadowed) in {:?}",
+         ({} aliases, {} shadowed on this manpath) in {:?}",
         groups.len(),
         named - groups.len(),
-        discovered - named,
+        resolved.shadowed_in(&roots),
         started.elapsed()
     );
 
-    let parser = ManParser::new().with_include_roots(roots);
+    let parser = ManParser::new().with_include_roots(roots.clone());
     let started = Instant::now();
 
     let mut stats = Stats::default();
-    for group in &groups {
+    for group in groups {
         match parser.parse_group(group) {
             Ok(page) => stats.record(&page, show_failures),
             Err(error) => {

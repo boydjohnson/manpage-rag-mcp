@@ -4274,9 +4274,11 @@ name = "man-index"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "man-parser",
  "rusqlite",
  "serde",
+ "serde_json",
  "tantivy",
  "tempfile",
  "thiserror 2.0.21",
