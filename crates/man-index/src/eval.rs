@@ -55,11 +55,36 @@ pub struct Case {
 }
 
 impl Case {
-    fn answers(&self, name: &str, section: &Section) -> bool {
-        self.accept
+    /// Whether a hit is one of the accepted answers.
+    ///
+    /// `accept` holds whatever name the label was written with, which need
+    /// not be the name this host publishes the page under: `readdir(3)` is
+    /// one of eleven names for `directory(3)`. So the comparison is made
+    /// against names already resolved through the index — see
+    /// [`ManIndex::canonical`] and [`accepted`] — and never against the raw
+    /// label, which silently scored a returned page as a miss.
+    fn answers(accepted: &[(String, Section)], name: &str, section: &Section) -> bool {
+        accepted
             .iter()
             .any(|(page, sect)| page == name && sect == section)
     }
+}
+
+/// Each accepted label as the index would name it, duplicates removed.
+///
+/// Empty when this host carries none of them, which is what makes a case
+/// unscoreable: answerability and matching are then the same question asked
+/// once, rather than two questions that can disagree.
+fn accepted(index: &ManIndex, case: &Case) -> Result<Vec<(String, Section)>> {
+    let mut out: Vec<(String, Section)> = Vec::with_capacity(case.accept.len());
+    for (name, section) in &case.accept {
+        if let Some(page) = index.canonical(name, section)?
+            && !out.contains(&page)
+        {
+            out.push(page);
+        }
+    }
+    Ok(out)
 }
 
 /// The bundled cases.
@@ -187,14 +212,8 @@ pub fn score(index: &ManIndex, cases: &[Case], limit: usize) -> Result<Report> {
 
         // A case is unscoreable when this host carries none of its pages,
         // which is a fact about the host and not about the ranking.
-        let mut answerable = false;
-        for (name, section) in &case.accept {
-            if index.has_page(name, section)? {
-                answerable = true;
-                break;
-            }
-        }
-        if !answerable {
+        let accepted = accepted(index, case)?;
+        if accepted.is_empty() {
             report.skipped += 1;
             report.outcomes.push(Outcome {
                 intent: case.intent.clone(),
@@ -213,7 +232,7 @@ pub fn score(index: &ManIndex, cases: &[Case], limit: usize) -> Result<Report> {
         }
         let rank = hits
             .iter()
-            .position(|hit| case.answers(&hit.page_name, &hit.section))
+            .position(|hit| Case::answers(&accepted, &hit.page_name, &hit.section))
             .map(|index| index + 1);
         if let Some(rank) = rank {
             report.found += 1;
@@ -269,9 +288,13 @@ mod tests {
     fn a_case_accepts_any_of_its_pages() {
         let cases = parse("limit the rate = curl(1) rsync(1)").unwrap();
         assert_eq!(cases.len(), 1);
-        assert!(cases[0].answers("rsync", &Section::new("1")));
-        assert!(!cases[0].answers("curl", &Section::new("3")));
-        assert!(!cases[0].answers("tar", &Section::new("1")));
+        // Already-resolved names, which is what `score` passes: a label
+        // naming a page under one of its aliases has become the page's own
+        // name by this point.
+        let accepted = cases[0].accept.clone();
+        assert!(Case::answers(&accepted, "rsync", &Section::new("1")));
+        assert!(!Case::answers(&accepted, "curl", &Section::new("3")));
+        assert!(!Case::answers(&accepted, "tar", &Section::new("1")));
     }
 
     #[test]

@@ -662,7 +662,11 @@ nothing that fixes one will touch the other.
 8 ranking (fetched and ordered too low), 15 retrieval (not in 50 hits at all)
 ```
 
-Two thirds were **retrieval**, which reframed the work. `grep(1)` for "ignore
+Two thirds were **retrieval**, which reframed the work. (§3.7.9 later
+measured what this column actually counts, and it is not what the name says:
+`--depth` reports absence from a fused ranking of 50, not absence from the
+candidate pool. Five of the eleven misses left after §3.7.8 are fetched and
+lost afterwards.) `grep(1)` for "ignore
 case while searching" was not ranked badly — it was not fetched. The page is
 indexed, the chunk is there, and the entry reads *"-i, --ignore-case: Perform
 case insensitive matching. By default, grep is case sensitive."* — which is
@@ -812,10 +816,25 @@ Measured on the labelled set:
 | **hybrid** | **74.3%** | **0.535** |
 
 Nineteen cases of 74 still miss, now **8 ranking and 11 retrieval** against
-7 and 14 — three of the retrieval misses became hits outright and one
-ranking miss arrived. The grid was re-run afterwards and the shipped
-settings survive it: 0.8/1.0, over-fetch ×16, `qualified` 0.8 at 39 ms a
-query, against ×24's 0.549 MRR at 46 ms.
+7 and 14. Case by case, which is the only honest way to read a two-case
+move:
+
+| intent | before | after |
+| --- | --- | --- |
+| ignore case while searching | rank 19 | **hit** |
+| which shared libraries does this binary need | absent | **hit** |
+| stop a copy from saturating the network | absent | rank 8 |
+| convert a string to an integer and detect failure | absent | rank 19 |
+| send an extra header with the request | rank 12 | rank 5 |
+| search recursively for a string | rank 8 | rank 2 |
+| write formatted output without overflowing the buffer | rank 1 | rank 3 |
+
+Two became hits; three left the retrieval class, two of them only as far as
+the ranking class. The ranking count rose from 7 to 8 by losing one case and
+gaining two, which is a worse summary of this change than the table is. The
+grid was re-run afterwards and the shipped settings survive it: 0.8/1.0,
+over-fetch ×16, `qualified` 0.8 at 39 ms a query, against ×24's 0.549 MRR
+at 46 ms.
 
 Cost: the lexical corpus grows from 170,192 documents to 266,659, and the
 index from 339 MB to 351 MB — 12 MB for 2.7pp of recall.
@@ -825,13 +844,126 @@ Operationally this is the cheap kind of change. `chunk_id` hashes
 so every existing vector stays valid and a **lexical-only rebuild** suffices:
 65 seconds against two hours for the embeddings.
 
-What this does not do is close the gap. Eleven retrieval misses remain, and
-`grep(1)` is still not returned for "ignore case while searching" — because
-`more(1)` and `dwarfdump(1)` use the query's own word, *searching*, where
-grep says *matching*. The granularity asymmetry was a real defect sitting
-underneath the gap, and fixing it was worth 2.7pp, but the gap itself is
-untouched: the question's words and the manual's words still differ, and
-nothing in either retriever knows they mean the same thing.
+`grep(1)` for "ignore case while searching" — the case §3.7.7 built its
+whole account of the gap on — is one of the two this fixed, and it arrives
+at **rank 6 of 6**. The diagnosis in §3.7.7 was therefore wrong about that
+case in a specific way worth recording: the words were never the problem,
+the length of the field they sat in was. `more(1)` and `less(1)` still come
+first, on a four-line `OPTIONS` entry against grep's `DESCRIPTION`, and one
+more page of either kind would push grep back out.
+
+What this does not do is close the gap. Eleven retrieval misses remain and
+they are the ones with no shared vocabulary at all: "copy a file and keep
+its timestamps" against `cp(1)`'s "preserve modification time", "create a
+temporary file safely" against `mkstemp(3)`, "what exit status should my
+program return" against `sysexits(3)`. The granularity asymmetry was a real
+defect sitting underneath the gap, and fixing it was worth 2.7pp and the one
+case that most looked like a vocabulary failure — but the gap itself is
+untouched, and the remaining eleven have no length problem hiding inside
+them.
+
+### 3.7.9 The gap was mostly not a gap
+
+§3.7.7 split the misses into ranking and retrieval and called the retrieval
+half a vocabulary gap. Before paying for the fix that implies — a generation
+model at build time and a two-hour re-embed — the diagnosis itself was
+measured, and most of it does not hold.
+
+The split was never measuring what its name says. `--depth` re-runs a miss
+with `limit = 50` and calls the case *retrieval* when the page is absent from
+those 50 results. That is absence from a **final, fused, re-weighted
+ranking**, not absence from the candidate pool, and the two are different
+questions. Asking the second one needs three numbers the harness did not
+have: where the page's best passage actually ranks among all 321,757 vectors,
+whether arroy returned it, and what the worst candidate in the window scores.
+`examples/probe.rs` now reports all three, and `VectorStore::exact_hits`
+answers the first by brute force — two seconds and 494 MB of I/O to score
+every vector, which is no one's query path but is the only honest denominator
+for an approximate index.
+
+Calibration first, because the bars come from arroy's reported distance and
+the passage columns from this process's own encoder: on three queries the two
+agree to four decimal places (`delta -0.0000`). arroy's `Cosine` reports
+`(1 - cos) / 2`, so a stored score comes back as `1 + 2s`.
+
+The ten prose misses — `-ltrh` excluded, being a bundled flag that never
+reaches the embedder at all:
+
+| query | bar | today | exact rank | fetched |
+| --- | --- | --- | --- | --- |
+| copy a file and keep its timestamps | 0.7077 | 0.7083 | 94 | yes |
+| create a temporary file safely | 0.7224 | 0.7224 | 95 | yes |
+| find out which program is using a port | 0.6811 | 0.6786 | >96 | yes |
+| get the time with nanosecond resolution | 0.6902 | 0.7033 | **32** | yes |
+| walk the entries of a directory | 0.7048 | 0.7531 | **5** | yes |
+| keep a process running after i log out | 0.6639 | 0.5650 | >96 | no |
+| pull the human readable text out of a binary | 0.6785 | 0.6762 | >96 | no |
+| read a file as it is being written | 0.6931 | 0.6548 | >96 | no |
+| turn a folder into a single file i can email | 0.6504 | 0.6104 | >96 | no |
+| what exit status should my program return | 0.7640 | 0.7184 | >96 | no |
+
+**Five of the ten were fetched.** They are candidates, and they lose after
+retrieval — which makes them ranking failures wearing the other label.
+`directory(3)` is the clearest: its best passage is the **5th nearest of
+321,757** to "walk the entries of a directory", and the case still scores as
+a miss. Only five of the ten are genuinely out of the window, and one of
+those, `strings(1)`, is 0.0023 of cosine short of it.
+
+Two defects came out of looking:
+
+**The labelled set could not match its own answers.** `readdir(3)` is one of
+eleven names for the page this host publishes as `directory(3)`, and
+`Case::answers` compared the label against the hit's name by string
+equality, so a returned page scored as a miss. It was silent because
+answerability and matching disagreed: `has_page` resolved the alias and the
+match did not, so the case counted as scoreable and then could never be
+scored. Ten labels across eight cases name an alias; one case, "walk the
+entries of a directory", names nothing else and was unanswerable as written
+since §3.7 made a page settle its own name. Accepted labels now come through
+`ManIndex::canonical`, the same resolution the index gives any outside name,
+and the two questions are asked once instead of twice. MRR@6 goes 0.535 →
+**0.542** with recall unchanged, and the case lands at rank 7.
+
+**arroy returns 87% of the window.** Averaged over these ten queries it hands
+back 87 of the true best 96 chunks, and as few as 59 for "find out which
+program is using a port". `search_k` defaults to `n_trees × count` — 110
+trees here — so how much of the corpus gets scored is a property of the tree
+shape rather than a decision anybody made. Worth a knob and a number;
+`VectorStore::hits_with` takes one now. It is not what is blocking these
+cases, though: all five of the fetched ones were fetched in spite of it.
+
+And the ×8 non-monotonicity §3.7.7 recorded as an oddity is neither odd nor
+rare. `directory(3)` is rank 7 for its query at `limit = 12`, and absent from
+the top 50 at `limit = 50`. A wider window does not merely add candidates, it
+admits pages that **both** retrievers found, and under RRF a page in both
+lists beats a page in one, however highly the one ranked it. So widening the
+window demotes single-retriever answers, which is most of what the semantic
+half contributes.
+
+On passage expansion itself, measured against the bar rather than against
+today's cosine:
+
+| | clears the bar |
+| --- | --- |
+| today | 4 of 10 |
+| questions written from the passage | 5 of 10 |
+| the labelled query appended verbatim | 9 of 10 |
+
+The third row is an oracle and unachievable by construction; it is there to
+say that the mechanism *can* work, since a generator that cannot beat it is
+the only kind that exists. But all three rows hold the bar still while
+improving one passage, and a build-time generator expands **every** passage.
+The competitors at the bar are the query's near neighbours — pages already
+about the same subject — so their generated questions would match the query
+too and the bar would rise with the target. How much is not measurable
+without the rebuild, which is the thing the measurement was meant to avoid
+committing to.
+
+So the expansion stays unbuilt, and not for the reason §3.7.7 gave. The
+vocabulary gap is real but small — five cases of 74, one of them by 0.0023 —
+and it sits behind two cheaper things that were found by looking for it: a
+ranking that discards a 5th-nearest answer, and a window whose width changes
+the ranking in the wrong direction.
 
 ## 4. Data model
 
@@ -1518,14 +1650,30 @@ is a more likely answer than `gh-search-repos(1)`.
    retrievers (§3.7.8, 2.7pp of hybrid recall) — the lexical half was
    indexing whole sections while the semantic half indexed flag entries, so
    BM25 charged a buried `--ignore-case` for the length of the `DESCRIPTION`
-   around it. Neither touches the gap itself: `grep(1)` is still not
-   returned for "ignore case while searching", because `more(1)` and
-   `dwarfdump(1)` use the query's word *searching* where grep says
-   *matching*. Closing it needs the query or the passage expanded, not
-   re-weighted. §3.7.8 measured one form of that — the NAME summary appended
+   around it — which turned out to fix `grep(1)` for "ignore case while
+   searching", the case §3.7.7 had used to define the gap, at rank 6 of 6
+   and for the length of grep's `DESCRIPTION` rather than for its words.
+   The eleven that remain were measured one by one in §3.7.9, and only
+   five share no vocabulary with the manual: of the rest, one is a bundled
+   flag the embedder never sees, one was the labelled set failing to match
+   its own answer through an alias, and four are fetched and lost after
+   retrieval. Passage expansion was measured against the bar the window
+   actually sets and stays unbuilt, because every passage would be expanded
+   and the bar rises with the target. §3.7.8 measured one form of that — the NAME summary appended
    to each passage — and it helped 6 of 8 misses by +0.0102 mean cosine while
    making `grep` worse by −0.0330, so it was not pursued; whatever comes next
-   should be judged by `examples/probe.rs` before paying for a rebuild.
+   is judged by `examples/probe.rs` before paying for a rebuild. Two things
+   ahead of it now, both found while measuring it: a ranking that discards a
+   page whose passage is the 5th nearest of 321,757, and a candidate window
+   whose width moves the ranking the wrong way — `directory(3)` is rank 7 at
+   `limit = 12` and absent at `limit = 50`, because a wider window admits
+   pages both retrievers found and RRF prefers those to anything only one
+   retriever found.
+6. **Approximate-search recall**, now that there is a number: arroy returns
+   87% of the true best 96 chunks, 59% at worst, and `search_k` has been
+   left at its default of `n_trees × count` by nobody's decision
+   (§3.7.9). `VectorStore::hits_with` takes the knob; what it is worth is
+   unmeasured.
 4. **Quantization** (§9.4.1), a recall question that now has a recall number
    to be judged against.
 5. **The `.so` alias mechanism**, the other way the manual aliases a page:

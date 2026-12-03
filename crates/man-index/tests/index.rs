@@ -939,3 +939,39 @@ fn one_chunk_cannot_fill_the_results_through_its_own_flag_entries() -> anyhow::R
     assert!(!ids.is_empty());
     Ok(())
 }
+
+#[test]
+fn a_case_naming_an_alias_is_scored_against_the_page_it_names() -> anyhow::Result<()> {
+    let mut fixture = Fixture::new()?;
+    // `slogin.1 -> ssh.1`: the page declares `.Dt SSH 1`, so a hit on it
+    // reports ssh(1) and nothing ever reports slogin(1). A labelled case
+    // written as `slogin(1)` is therefore asking about this page under a name
+    // the index will never answer with, and comparing the two by string
+    // equality scored a correct answer as a miss -- quietly, because the
+    // case still counted as answerable, `has_page` resolving the alias that
+    // the match did not.
+    let man1 = fixture.root.join("man1");
+    std::fs::write(
+        man1.join("ssh.1"),
+        ".Dd April 1, 2024\n.Dt SSH 1\n.Os\n.Sh NAME\n.Nm ssh\n\
+         .Nd OpenSSH remote login client\n.Sh DESCRIPTION\n\
+         Connects and logs into the specified destination.\n",
+    )?;
+    std::os::unix::fs::symlink("ssh.1", man1.join("slogin.1"))?;
+    fixture.reindex(false)?;
+
+    let cases = man_index::eval::parse("log into a remote machine = slogin(1)")
+        .map_err(anyhow::Error::msg)?;
+    let report = man_index::eval::score(&fixture.index, &cases, 6)?;
+    assert_eq!(report.skipped, 0, "the page is here, under another name");
+    assert_eq!(report.scored, 1, "{report:?}");
+    assert_eq!(report.found, 1, "the page answers, so the case is found");
+
+    // And a name no page answers to is still a miss, not an alias away from
+    // one: the resolution has to be a lookup, not a loosening.
+    let cases = man_index::eval::parse("log into a remote machine = telnet(1)")
+        .map_err(anyhow::Error::msg)?;
+    let report = man_index::eval::score(&fixture.index, &cases, 6)?;
+    assert_eq!(report.skipped, 1, "no telnet(1) on this fixture");
+    Ok(())
+}

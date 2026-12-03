@@ -555,8 +555,27 @@ impl ManIndex {
     /// Exact, not a section group: a caller asking about `printf(1)` is not
     /// asking about `printf(3)`.
     pub fn has_page(&self, name: &str, section: &man_parser::Section) -> Result<bool> {
+        Ok(self.canonical(name, section)?.is_some())
+    }
+
+    /// The name a page is published under, given any of its names.
+    ///
+    /// `readdir(3)` is one of eleven names for the page this host publishes
+    /// as `directory(3)`, and a search hit reports the latter. Anything
+    /// holding a name from outside the index — a label in the evaluation set,
+    /// an agent quoting a `SEE ALSO` line — has to come through here first or
+    /// it will compare a name against a different name for the same page and
+    /// conclude the page is absent.
+    pub fn canonical(
+        &self,
+        name: &str,
+        section: &man_parser::Section,
+    ) -> Result<Option<(String, man_parser::Section)>> {
         let filter = SectionFilter::Exact(section.clone());
-        Ok(self.meta.find_page(name, Some(&filter))?.is_some())
+        Ok(self
+            .meta
+            .find_page(name, Some(&filter))?
+            .map(|page| (page.name, page.section)))
     }
 
     /// `get_see_also`: cross references out of one page.

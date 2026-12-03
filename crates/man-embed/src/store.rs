@@ -241,6 +241,23 @@ impl<E: Embedder> VectorStore<E> {
     }
 
     fn hits_for(&self, query: &str, limit: usize) -> Result<Vec<SemanticHit>> {
+        self.hits_with(query, limit, None)
+    }
+
+    /// [`SemanticIndex::search`] with arroy's accuracy knob exposed.
+    ///
+    /// `search_k` is how many nodes the query may inspect, and it defaults to
+    /// `n_trees × count` — so the number of candidates actually scored is a
+    /// function of the tree shape, not of the corpus. This is the only way to
+    /// ask whether a passage that *should* be in the window is missing
+    /// because of the vectors or because of the search, and the two call for
+    /// completely different fixes. A diagnostic: `search` uses the default.
+    pub fn hits_with(
+        &self,
+        query: &str,
+        limit: usize,
+        search_k: Option<std::num::NonZeroUsize>,
+    ) -> Result<Vec<SemanticHit>> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -253,9 +270,11 @@ impl<E: Embedder> VectorStore<E> {
         // Over-fetch, because several passages of one chunk may all match and
         // they collapse to one result. A page documenting twenty flags would
         // otherwise fill the whole list with itself.
-        let hits = reader
-            .nns(limit.saturating_mul(4).max(limit))
-            .by_vector(&rtxn, &vector)?;
+        let mut query_builder = reader.nns(limit.saturating_mul(4).max(limit));
+        if let Some(search_k) = search_k {
+            query_builder.search_k(search_k);
+        }
+        let hits = query_builder.by_vector(&rtxn, &vector)?;
 
         let mut out: Vec<SemanticHit> = Vec::with_capacity(limit);
         for (item, distance) in hits {
@@ -279,6 +298,63 @@ impl<E: Embedder> VectorStore<E> {
             }
         }
         Ok(out)
+    }
+}
+
+impl<E: Embedder> VectorStore<E> {
+    /// The true nearest chunks, by reading every vector in the store.
+    ///
+    /// Two seconds and 494 MB of I/O, so this is no one's query path — but
+    /// an approximate index that is never checked against an exact one is an
+    /// index whose recall nobody knows. It is the denominator for
+    /// [`Self::hits_with`], and the only way to tell a retrieval failure
+    /// from a ranking failure without guessing.
+    pub fn exact_hits(&self, query: &str, limit: usize) -> Result<Vec<SemanticHit>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let rtxn = self.env.read_txn()?;
+        let Some(reader) = open_reader(&rtxn, self.vectors)? else {
+            return Ok(Vec::new());
+        };
+        let query = self.embedder.embed_query(query)?;
+        let norm: f32 = query.iter().map(|x| x * x).sum::<f32>().sqrt();
+
+        let mut scored: Vec<(f32, u32)> = Vec::with_capacity(reader.n_items() as usize);
+        for item in reader.iter(&rtxn)? {
+            let (id, vector) = item?;
+            let dot: f32 = query.iter().zip(&vector).map(|(x, y)| x * y).sum();
+            let other: f32 = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
+            let cosine = dot / (norm * other).max(f32::EPSILON);
+            // Reported as arroy reports it, so a caller can compare the two
+            // lists without knowing which produced which.
+            scored.push((-(1.0 - cosine) / 2.0, id));
+        }
+        scored.sort_by(|left, right| right.0.total_cmp(&left.0));
+
+        let mut out: Vec<SemanticHit> = Vec::with_capacity(limit);
+        for (score, id) in scored {
+            let Some(chunk_id) = self.owner.get(&rtxn, &id)? else {
+                continue;
+            };
+            if !out.iter().any(|seen| seen.chunk_id == chunk_id) {
+                out.push(SemanticHit {
+                    chunk_id: chunk_id.to_string(),
+                    score,
+                });
+                if out.len() == limit {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// How many trees the build produced, which is what `search_k` is a
+    /// multiple of.
+    pub fn trees(&self) -> Result<usize> {
+        let rtxn = self.env.read_txn()?;
+        Ok(open_reader(&rtxn, self.vectors)?.map_or(0, |reader| reader.n_trees()))
     }
 }
 
