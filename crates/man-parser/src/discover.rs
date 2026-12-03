@@ -156,24 +156,95 @@ pub fn discover(roots: &[PathBuf]) -> Vec<ManFile> {
     out
 }
 
-/// Keep one file per `(name, section)`, resolving shadowed duplicates the way
-/// `man(1)` itself does: the first match in manpath order wins.
+/// One page of the manual, and every name it answers to.
 ///
-/// This host carries eight copies of `node(1)` and three of `jq(1)`, one per
-/// toolchain on the `MANPATH`. They are not variants worth distinguishing:
-/// `man node` shows exactly one of them, and an index that keeps all eight
-/// spends an agent's context on near-duplicate hits.
+/// A manual has two independent notions of "the same page", and conflating
+/// them is how `ssh(1)` went missing (§3.6):
 ///
-/// Resolving here rather than later is what makes it safe for a chunk id to be
-/// a hash of `(name, section, heading, anchor)`, with no path in it. Left to
-/// collide, the copies silently overwrite each other on insert — the content
-/// of whichever page happened to be parsed last, under ids that look stable.
-pub fn resolve(files: Vec<ManFile>) -> Vec<ManFile> {
-    let mut seen = std::collections::HashSet::with_capacity(files.len());
-    files
-        .into_iter()
-        .filter(|file| seen.insert((file.name.clone(), file.section.as_str().to_string())))
-        .collect()
+/// - **Aliases.** One file published under several names, by symlink:
+///   `slogin.1 -> ssh.1`, `tar.1 -> bsdtar.1`. `man ssh` and `man slogin`
+///   must both work, and both are this page.
+/// - **Shadowing.** Several files published under one name, one per toolchain
+///   on the `MANPATH`: eight copies of `node(1)`. `man node` shows exactly
+///   one, so the index holds exactly one.
+///
+/// A group is the first sense; [`resolve`] applies the second between groups.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageGroup {
+    /// The file to parse. One per group, because the names share bytes —
+    /// which is also why this is cheaper than parsing every name.
+    pub file: ManFile,
+    /// Every `(name, section)` this page answers to, in manpath order,
+    /// `file`'s own included. Never empty.
+    pub names: Vec<(String, Section)>,
+}
+
+impl PageGroup {
+    /// The name this page calls itself, given the title it declares.
+    ///
+    /// A page states its own name in `.Dt`/`.TH`, which is the only
+    /// authority worth trusting: `slogin.1` and `ssh.1` both declare
+    /// `SSH`, and `tar.1` and `bsdtar.1` both declare `TAR`. Matching is
+    /// case-insensitive because the declaration is conventionally upper
+    /// case (`SSH`) and the filename is not (`ssh.1`) — but the *filename's*
+    /// case is what is returned, so `DBI(3pm)` stays `DBI` and does not
+    /// become `dbi`.
+    ///
+    /// Falls back to the first name in manpath order when the page declares
+    /// no title, or declares one that is none of its own names.
+    pub fn canonical(&self, title: Option<&str>) -> (String, Section) {
+        if let Some(title) = title {
+            let declared = title.trim();
+            if let Some(found) = self
+                .names
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(declared))
+            {
+                return found.clone();
+            }
+        }
+        self.names
+            .first()
+            .cloned()
+            .unwrap_or_else(|| (self.file.name.clone(), self.file.section.clone()))
+    }
+}
+
+/// Group discovered files into pages: aliases together, shadowed copies out.
+///
+/// Walks in manpath order, so the first file to claim a `(name, section)`
+/// keeps it and later copies are shadowed, exactly as `man(1)` resolves them.
+pub fn resolve(files: Vec<ManFile>) -> Vec<PageGroup> {
+    let mut claimed: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::with_capacity(files.len());
+    let mut by_file: std::collections::HashMap<PathBuf, usize> =
+        std::collections::HashMap::with_capacity(files.len());
+    let mut groups: Vec<PageGroup> = Vec::new();
+
+    for file in files {
+        // Shadowing: a name belongs to the first root that supplies it.
+        if !claimed.insert((file.name.clone(), file.section.as_str().to_string())) {
+            continue;
+        }
+        let real = file
+            .path
+            .canonicalize()
+            .unwrap_or_else(|_| file.path.clone());
+        let name = (file.name.clone(), file.section.clone());
+        match by_file.entry(real) {
+            std::collections::hash_map::Entry::Occupied(slot) => {
+                groups[*slot.get()].names.push(name);
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(groups.len());
+                groups.push(PageGroup {
+                    file,
+                    names: vec![name],
+                });
+            }
+        }
+    }
+    groups
 }
 
 fn mtime_secs(meta: &std::fs::Metadata) -> i64 {
@@ -272,8 +343,58 @@ mod tests {
         // One node(1) — Homebrew's, because it came first — and node(3),
         // which is a different page, not a duplicate.
         assert_eq!(kept.len(), 2, "{kept:?}");
-        assert_eq!(kept[0].root, PathBuf::from("/opt/homebrew/share/man"));
-        assert_eq!(kept[1].section.as_str(), "3");
+        assert_eq!(kept[0].file.root, PathBuf::from("/opt/homebrew/share/man"));
+        assert_eq!(kept[1].file.section.as_str(), "3");
+        assert_eq!(kept[0].names.len(), 1, "shadowed copies are not aliases");
+    }
+
+    #[test]
+    fn aliases_group_into_one_page_and_shadowed_copies_do_not() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let first = temp.path().join("first/man1");
+        let second = temp.path().join("second/man1");
+        std::fs::create_dir_all(&first).expect("mkdir");
+        std::fs::create_dir_all(&second).expect("mkdir");
+        // One file, three names: the manual's own way of aliasing.
+        std::fs::write(first.join("ssh.1"), ".Dt SSH 1\n").expect("write");
+        std::os::unix::fs::symlink("ssh.1", first.join("slogin.1")).expect("symlink");
+        std::os::unix::fs::symlink("ssh.1", first.join("slogin2.1")).expect("symlink");
+        // A second, unrelated ssh(1) further down the manpath: shadowed.
+        std::fs::write(second.join("ssh.1"), ".Dt SSH 1\nother\n").expect("write");
+
+        let roots = vec![temp.path().join("first"), temp.path().join("second")];
+        let groups = super::resolve(super::discover(&roots));
+        assert_eq!(groups.len(), 1, "one page, not three and not four: {groups:?}");
+        let mut names: Vec<&str> = groups[0]
+            .names
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["slogin", "slogin2", "ssh"]);
+    }
+
+    #[test]
+    fn a_page_is_canonically_the_name_it_declares() {
+        let group = super::PageGroup {
+            file: file("/usr/share/man", "slogin", "1"),
+            names: vec![
+                ("slogin".to_string(), crate::Section::new("1")),
+                ("ssh".to_string(), crate::Section::new("1")),
+            ],
+        };
+        // `slogin.1` is a symlink to `ssh.1`, which declares `.Dt SSH 1`, so
+        // the page is ssh(1) however the walk happened to reach it.
+        assert_eq!(group.canonical(Some("SSH")).0, "ssh");
+        // The filename's case wins, so DBI(3pm) does not become dbi(3pm).
+        let dbi = super::PageGroup {
+            file: file("/usr/share/man", "DBI", "3pm"),
+            names: vec![("DBI".to_string(), crate::Section::new("3pm"))],
+        };
+        assert_eq!(dbi.canonical(Some("DBI")).0, "DBI");
+        // No title, or a title that is none of its names: first wins.
+        assert_eq!(group.canonical(None).0, "slogin");
+        assert_eq!(group.canonical(Some("SOMETHING ELSE")).0, "slogin");
     }
 
     #[test]

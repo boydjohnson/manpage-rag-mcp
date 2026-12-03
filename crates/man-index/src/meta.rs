@@ -41,6 +41,22 @@ CREATE TABLE IF NOT EXISTS pages (
 CREATE INDEX IF NOT EXISTS pages_name ON pages(name);
 CREATE INDEX IF NOT EXISTS pages_name_section ON pages(name, section);
 
+-- Every name a page answers to, its canonical one included.
+--
+-- The manual publishes one page under several names by symlink, and both
+-- `man ssh` and `man slogin` are expected to work. Holding the names here
+-- rather than as separate pages is what keeps `ssh(1)` findable without
+-- putting four copies of strcasecmp(3) in one six-hit response. The primary
+-- key enforces what `resolve` already guarantees: a name belongs to one page.
+CREATE TABLE IF NOT EXISTS page_names (
+    name          TEXT NOT NULL,
+    section       TEXT NOT NULL,
+    page_id       INTEGER NOT NULL REFERENCES pages(page_id) ON DELETE CASCADE,
+    canonical     INTEGER NOT NULL,
+    PRIMARY KEY (name, section)
+);
+CREATE INDEX IF NOT EXISTS page_names_page ON page_names(page_id);
+
 CREATE TABLE IF NOT EXISTS chunks (
     chunk_id      TEXT PRIMARY KEY,
     page_id       INTEGER NOT NULL REFERENCES pages(page_id) ON DELETE CASCADE,
@@ -100,7 +116,39 @@ impl MetaStore {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
-        Ok(Self { conn })
+        let store = Self { conn };
+        store.backfill_names()?;
+        Ok(store)
+    }
+
+    /// Give every page its own name in `page_names`, for an index written
+    /// before that table existed.
+    ///
+    /// Without this, opening an older index is silently catastrophic rather
+    /// than merely stale: `CREATE TABLE IF NOT EXISTS` leaves the table
+    /// empty, every lookup now joins through it, and so every page in a
+    /// perfectly good index becomes unfindable. Backfilling costs one query
+    /// on an index that is already current and makes the old one correct if
+    /// incomplete — it has no aliases until the next forced reindex, which
+    /// is the state it was already in.
+    fn backfill_names(&self) -> Result<()> {
+        let missing: i64 = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pages p
+                             WHERE NOT EXISTS (SELECT 1 FROM page_names n
+                                                WHERE n.page_id = p.page_id))",
+            [],
+            |row| row.get(0),
+        )?;
+        if missing == 0 {
+            return Ok(());
+        }
+        tracing::info!("backfilling page_names for an index written before it existed");
+        self.conn.execute(
+            "INSERT OR IGNORE INTO page_names (name, section, page_id, canonical)
+             SELECT name, section, page_id, 1 FROM pages",
+            [],
+        )?;
+        Ok(())
     }
 
     #[cfg(test)]
@@ -152,10 +200,16 @@ impl MetaStore {
     }
 
     /// Insert a parsed page and all of its chunks, entries, flags and edges.
+    /// Insert a page and every name it answers to.
+    ///
+    /// `names` is the page's alias group; `page.id.name` must be one of them
+    /// and is recorded as canonical. A page with no aliases passes a single
+    /// name and costs one extra row.
     pub fn insert_page(
         transaction: &rusqlite::Transaction<'_>,
         file: &ManFile,
         page: &ManPage,
+        names: &[(String, Section)],
         indexed_at: i64,
     ) -> Result<()> {
         let path = file.path.to_string_lossy().to_string();
@@ -189,6 +243,15 @@ impl MetaStore {
             ],
         )?;
         let page_id = transaction.last_insert_rowid();
+
+        for (name, section) in names {
+            let canonical = *name == page.id.name && *section == page.id.section;
+            transaction.execute(
+                "INSERT OR REPLACE INTO page_names (name, section, page_id, canonical)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![name, section.as_str(), page_id, canonical],
+            )?;
+        }
 
         for (ordinal, chunk) in page.chunks.iter().enumerate() {
             transaction.execute(
@@ -274,8 +337,9 @@ impl MetaStore {
     /// puts `printf(1)` ahead of `printf(3)`.
     pub fn sections_for_name(&self, name: &str) -> Result<Vec<Section>> {
         let mut statement = self.conn.prepare(
-            "SELECT section FROM pages WHERE name = ?1
-             ORDER BY section_group IS NULL, section_group, section",
+            "SELECT p.section FROM page_names n JOIN pages p ON p.page_id = n.page_id
+             WHERE n.name = ?1
+             ORDER BY p.section_group IS NULL, p.section_group, p.section",
         )?;
         let rows = statement.query_map(params![name], |row| row.get::<_, String>(0))?;
         Ok(rows
@@ -287,9 +351,14 @@ impl MetaStore {
 
     /// Resolve `(name, section filter)` to one page.
     pub fn find_page(&self, name: &str, filter: Option<&SectionFilter>) -> Result<Option<PageRow>> {
+        // Joined through page_names so an alias resolves: `man slogin` and
+        // `man ssh` reach the same page, and the row returned carries the
+        // page's canonical name rather than the name that was asked for.
         let mut statement = self.conn.prepare(
-            "SELECT page_id, name, section, summary, title FROM pages WHERE name = ?1
-             ORDER BY section_group IS NULL, section_group, section",
+            "SELECT p.page_id, p.name, p.section, p.summary, p.title
+             FROM page_names n JOIN pages p ON p.page_id = n.page_id
+             WHERE n.name = ?1
+             ORDER BY p.section_group IS NULL, p.section_group, p.section",
         )?;
         let rows = statement.query_map(params![name], |row| {
             Ok(PageRow {
@@ -426,11 +495,13 @@ impl MetaStore {
     pub fn see_also(&self, page_id: i64) -> Result<Vec<ManRefOut>> {
         let mut statement = self.conn.prepare(
             "SELECT s.target_name, s.target_section,
-                    (SELECT p.summary FROM pages p
-                      WHERE p.name = s.target_name AND p.section = s.target_section
+                    (SELECT p.summary FROM page_names n
+                       JOIN pages p ON p.page_id = n.page_id
+                      WHERE n.name = s.target_name AND n.section = s.target_section
                       LIMIT 1) AS summary,
-                    EXISTS (SELECT 1 FROM pages p
-                             WHERE p.name = s.target_name AND p.section = s.target_section)
+                    EXISTS (SELECT 1 FROM page_names n
+                             WHERE n.name = s.target_name
+                               AND n.section = s.target_section)
              FROM see_also s
              WHERE s.page_id = ?1
              ORDER BY s.target_section, s.target_name",
@@ -510,4 +581,61 @@ pub struct PageRow {
     pub summary: Option<String>,
     #[allow(dead_code)]
     pub title: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An index written before `page_names` existed must still answer, not
+    /// go blind because every lookup now joins through an empty table.
+    #[test]
+    fn an_index_without_the_names_table_is_backfilled_on_open() -> Result<()> {
+        let mut store = MetaStore::open_in_memory()?;
+        let page = man_parser::ManParser::new()
+            .parse_source(
+                "ssh",
+                "1",
+                ".Dd April 1, 2024\n.Dt SSH 1\n.Os\n.Sh NAME\n.Nm ssh\n\
+                 .Nd remote login client\n.Sh DESCRIPTION\nLogs in.\n",
+            )
+            .expect("fixture parses");
+        let file = ManFile {
+            path: "/m/man1/ssh.1".into(),
+            root: "/m".into(),
+            name: "ssh".to_string(),
+            section: Section::new("1"),
+            size: 1,
+            mtime: 1,
+        };
+        {
+            let transaction = store.transaction()?;
+            transaction.execute(
+                "INSERT INTO files (path, root, size, mtime, indexed_at)
+                 VALUES ('/m/man1/ssh.1', '/m', 1, 1, 0)",
+                [],
+            )?;
+            MetaStore::insert_page(
+                &transaction,
+                &file,
+                &page,
+                &[("ssh".to_string(), Section::new("1"))],
+                0,
+            )?;
+            transaction.commit()?;
+        }
+        assert!(store.find_page("ssh", None)?.is_some());
+
+        // Now make it look like an index from before the table existed.
+        store.conn.execute("DELETE FROM page_names", [])?;
+        assert!(
+            store.find_page("ssh", None)?.is_none(),
+            "the join is what makes the backfill necessary"
+        );
+
+        store.backfill_names()?;
+        let found = store.find_page("ssh", None)?.expect("backfilled");
+        assert_eq!(found.name, "ssh");
+        Ok(())
+    }
 }

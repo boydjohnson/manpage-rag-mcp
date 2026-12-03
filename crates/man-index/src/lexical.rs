@@ -65,15 +65,37 @@ impl LexicalIndex {
     }
 
     /// Add every chunk of `page`. Callers delete the page's old chunks first.
-    pub fn add_page(&self, writer: &IndexWriter, page: &ManPage) -> Result<()> {
+    /// Index a page's chunks under every name the page answers to.
+    ///
+    /// `names` is the page's alias group. The alias names go into the
+    /// searchable name fields alongside the canonical one, because a search
+    /// for `tar` must reach the page `tar.1` symlinks to, and a search for
+    /// `slogin` must reach ssh(1). Only the canonical name is reported back
+    /// on a hit; these are for matching.
+    pub fn add_page(
+        &self,
+        writer: &IndexWriter,
+        page: &ManPage,
+        names: &[(String, man_parser::Section)],
+    ) -> Result<()> {
         let summary = page.summary.clone().unwrap_or_default();
+        let aliases: Vec<&str> = names
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .filter(|name| *name != page.id.name)
+            .collect();
         for chunk in &page.chunks {
-            writer.add_document(self.document(chunk, &summary))?;
+            writer.add_document(self.document(chunk, &summary, &aliases))?;
         }
         Ok(())
     }
 
-    fn document(&self, chunk: &ManSectionChunk, summary: &str) -> TantivyDocument {
+    fn document(
+        &self,
+        chunk: &ManSectionChunk,
+        summary: &str,
+        aliases: &[&str],
+    ) -> TantivyDocument {
         let f = &self.fields;
         let mut document = doc!(
             f.chunk_id => chunk.chunk_id.clone(),
@@ -84,6 +106,10 @@ impl LexicalIndex {
             f.body => chunk.body.clone(),
             f.summary => summary.to_string(),
         );
+        for alias in aliases {
+            document.add_text(f.page_name, alias);
+            document.add_text(f.page_name_exact, alias);
+        }
         if let Some(group) = chunk.section.group() {
             document.add_u64(f.section_group, u64::from(group));
         }

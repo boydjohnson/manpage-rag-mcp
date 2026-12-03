@@ -128,9 +128,13 @@ impl ManIndex {
 
         let found = man_parser::discover(&roots);
         let discovered = found.len();
-        let files = man_parser::resolve(found);
+        let groups = man_parser::resolve(found);
+        // Every non-shadowed file contributes exactly one name to exactly one
+        // group, so the names account for everything that was not shadowed.
+        let named: usize = groups.iter().map(|group| group.names.len()).sum();
         let mut report = ReindexReport {
-            shadowed: discovered - files.len(),
+            shadowed: discovered - named,
+            aliases: named - groups.len(),
             ..ReindexReport::default()
         };
 
@@ -138,23 +142,23 @@ impl ManIndex {
         // transactions below stay short.
         let mut todo = Vec::new();
         let mut stale_chunks: Vec<String> = Vec::new();
-        let mut live_paths = std::collections::HashSet::with_capacity(files.len());
+        let mut live_paths = std::collections::HashSet::with_capacity(groups.len());
 
-        for file in files {
-            let path = file.path.to_string_lossy().to_string();
+        for group in groups {
+            let path = group.file.path.to_string_lossy().to_string();
             live_paths.insert(path.clone());
             match self.meta.fingerprint(&path)? {
-                Some((size, mtime)) if !force && file.looks_unchanged(size, mtime) => {
+                Some((size, mtime)) if !force && group.file.looks_unchanged(size, mtime) => {
                     report.skipped += 1;
                 }
                 Some(_) => {
                     stale_chunks.extend(self.meta.chunk_ids_for_path(&path)?);
                     report.updated += 1;
-                    todo.push((file, path));
+                    todo.push((group, path));
                 }
                 None => {
                     report.indexed += 1;
-                    todo.push((file, path));
+                    todo.push((group, path));
                 }
             }
         }
@@ -194,17 +198,26 @@ impl ManIndex {
         for batch in todo.chunks(BATCH) {
             let mut parsed = Vec::with_capacity(batch.len());
             let transaction = self.meta.transaction()?;
-            for (file, path) in batch {
+            for (group, path) in batch {
                 MetaStore::remove_path(&transaction, path)?;
-                match self.parser.parse(file) {
+                // Parses the group as one page, under the name the page
+                // declares for itself rather than whichever of its names the
+                // directory walk happened to reach first.
+                match self.parser.parse_group(group) {
                     Ok(page) => {
-                        MetaStore::insert_page(&transaction, file, &page, indexed_at)?;
-                        self.lexical.add_page(&writer, &page)?;
+                        MetaStore::insert_page(
+                            &transaction,
+                            &group.file,
+                            &page,
+                            &group.names,
+                            indexed_at,
+                        )?;
+                        self.lexical.add_page(&writer, &page, &group.names)?;
                         parsed.push(page);
                     }
                     Err(error) => {
                         report.failed += 1;
-                        tracing::warn!(path = %file.path.display(), %error, "skipping page");
+                        tracing::warn!(path = %group.file.path.display(), %error, "skipping page");
                     }
                 }
                 done += 1;

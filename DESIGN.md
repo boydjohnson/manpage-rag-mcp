@@ -245,27 +245,118 @@ Homebrew's Cellar symlinks need; under two names it is two pages, which is
 what the manual means. `resolve` (§3.4) then applies manpath precedence as
 before, and picks `/usr/share/man/man1/ssh.1` over the Xcode SDK's copy.
 
-**This fix trades a silent absence for a visible duplication, and is not the
-end of the story.** The corpus grows 28%, from 24,077 pages to 30,890, almost
-all of it section 3 and `3ssl`, where one file routinely carries a dozen
-names. The cost shows up in a result set:
+Deduplicating on `(name, section, real path)` recovers the names, and that
+was the first fix. It was not enough: the corpus grew 28% to 30,890 pages,
+almost all of it section 3 and `3ssl`, and the duplication showed up in a
+result set:
 
 ```
 === "compare two strings ignoring case"
   strcasecmp(3)  strcasecmp_l(3)  strncasecmp(3)  strncasecmp_l(3)
 ```
 
-Four of six slots are one file under four names. Before the fix the answer was
-not in the corpus at all; after it, the answer is there four times. Both are
-wrong, and the second is at least loud.
+Four of six slots are one file under four names. Before, the answer was not
+in the corpus; after, it was there four times. Both are wrong, and the worst
+case is not `strcasecmp`: OpenSSL publishes one ASN.1 macro page under **441
+names**, so a naive fix puts 441 identical pages in the index.
 
-The real fix is an alias table: index the file once under the name the page
-declares in its own `.Dt`/`.TH` title — `ssh.1` and `slogin.1` both say
-`SSH 1`, `tar.1` and `bsdtar.1` both say `BSDTAR 1`, so the page settles its
-own canonical name — and record the other names for lookup. Then `man ssh`
-resolves, `get_man_section("slogin")` resolves, and search returns one hit per
-page. That is a schema change and a `resolve` rework, so it is §10.3 rather
-than this commit; what this commit buys is a corpus that is not missing `tar`.
+### 3.7 One page, many names
+
+A page is now indexed once, under the name it declares, with its other names
+recorded in `page_names` and resolvable.
+
+`resolve` returns a [`PageGroup`](crates/man-parser/src/discover.rs) — the one
+file to parse, and every `(name, section)` it is published under. The two
+notions of sameness stay separate: aliases group *into* a page, shadowed
+copies are excluded *between* pages.
+
+**The page settles its own name.** A manual page states what it is called, in
+`.Dt` (mdoc) or `.TH` (man), and that is the only authority worth trusting
+over `readdir` order:
+
+| File walked | Names | Declares | Canonical |
+| --- | --- | --- | --- |
+| `ssh.1` | ssh, slogin | `SSH` | `ssh(1)` |
+| `bsdtar.1` | bsdtar, tar | `TAR` | `tar(1)` |
+| `ldapmodify.1` | ldapmodify, ldapadd | `LDAPMODIFY` | `ldapmodify(1)` |
+| `OSSL_ALLOWED_…_free.3ssl` | 441 names | `X509_DUP` | `X509_dup(3ssl)` |
+
+Matching is case-insensitive because the declaration is conventionally upper
+case and the filename is not, but the *filename's* case is what is kept, so
+`DBI(3pm)` does not become `dbi(3pm)`. A page that declares no title, or one
+that is none of its own names, falls back to the first name in manpath order.
+
+The name has to be settled **before lowering**, not corrected afterwards,
+because every `chunk_id` and `entry_id` hashes it (§4). Renaming a page after
+the fact would mean recomputing ids from anchors the chunks no longer carry.
+So `ManParser::parse_group` reads the title off the parsed document and
+lowers once, with the right identity: nothing is parsed or lowered twice, and
+`bsdtar.1` is parsed as `tar(1)` from the start.
+
+Aliases go into the searchable name fields as well as the table, because
+`get_man_section("slogin")` resolving is not enough — an agent that reads
+`slogin` in a script and searches for it has to land on ssh(1) too.
+
+### 3.7.1 Measured
+
+| | pages | chunks | cases scored | skipped | recall@6 | MRR@6 |
+| --- | --- | --- | --- | --- | --- | --- |
+| original, with the bug | 24,077 | 170,192 | 69 | 5 | 47.8% | 0.351 |
+| dedupe by name+path | 30,890 | 224,990 | 74 | 0 | 44.6% | 0.324 |
+| **alias table** | **24,077** | **170,192** | **74** | **0** | **45.9%** | **0.328** |
+
+The alias table has the name coverage of the second row at the size of the
+first: 24,077 pages answering to 30,890 names, 6,813 of them aliases. Every
+label in the set is answerable (`skipped` 0, which is the check that the fix
+worked), 22% fewer chunks than the naive fix, and one more case found.
+
+Recall is *lower* than the original 47.8% because that number was computed
+over 69 cases, not 74 — the five the buggy corpus could not answer have been
+added to the denominator, and all five are hard. Comparing the two rates
+directly would be comparing different questions, which is the mistake the
+`skipped` count exists to prevent.
+
+Lookups behave:
+
+```
+ssh, slogin        -> ssh(1)
+tar, bsdtar        -> tar(1)
+ldapadd            -> ldapmodify(1)
+strncasecmp_l      -> strcasecmp(3)
+SXNET_free         -> X509_dup(3ssl)      (one of its 441 names)
+```
+
+Opening an index written before `page_names` existed backfills each page's
+own name. Without that, `CREATE TABLE IF NOT EXISTS` would leave the table
+empty while every lookup joined through it, and a perfectly good index would
+answer nothing — a worse failure than the one being fixed, which is why it
+has a test.
+
+### 3.7.2 What this did not fix
+
+A bare `tar` does not find `tar(1)`:
+
+```
+=== "tar"
+  tar(n)  KEYWORDS        <- Tcl
+  tar(n)  NAME
+  Archive::Tar(3pm)  NAME
+  ...                     <- tar(1) is not in the six
+```
+
+This is not the alias work: the original index returns exactly the same six,
+and `bsdtar` now reaches `tar(1)` at rank 1, so the names are indexed and
+matching. It is BM25 field-length normalization again, the same mechanism as
+§5.2 — `tar(n)` has one name in its field and a short body, `tar(1)` has two
+names and the longest OPTIONS section on the host.
+
+It is the sharpest form of the section-authority problem in §10.3: a corpus
+two-thirds section 3 has no notion that `grep(1)` is a likelier answer than
+`gh-search-repos(1)`, or that `tar(1)` beats Tcl's `tar(n)`. `page_name_exact`
+exists, is populated, and is never queried — an obvious hook for a
+constant-score clause on exact name matches, by analogy with the flag
+clauses. Obvious is what the labelled set is for, so it is measured next
+rather than asserted here.
 
 ## 4. Data model
 
@@ -865,12 +956,18 @@ plus an ANN search.
 
 ### 10.2 What it found immediately
 
-Fixing §3.6 took the skipped count from 5 to **0** — every label is now
+Within minutes of first running, the set reported five cases as unanswerable
+on a host that plainly answered them, which is how §3.6 was found: the index
+had no `ssh(1)`, no `tar(1)`, and no `bzip2` family at all. That is a bigger
+defect than anything the ranking was being tuned for, and nothing but a
+labelled set was going to surface it — every other signal said the corpus was
+fine.
+
+With the alias table (§3.7) the skipped count is **0**: every label is
 answerable, which is itself the check that the fix worked. The lexical column
-then reads 33 of 74 (44.6%, MRR 0.324): the same 33 cases found, with 5 newly
-answerable ones added to the denominator and none of them answered by the
-lexical half alone. All five are intent-in-different-words cases, which is
-what the semantic half is for.
+reads 34 of 74 (45.9%, MRR 0.328) against the same 33 of 69 before, so the
+rate is lower only because five hard cases joined the denominator. §3.7.1 has
+the three-way comparison.
 
 Worth saying plainly: recall@6 of 65% means a third of these questions do not
 get the right page in six hits. The set's job is to make that number move in
@@ -887,17 +984,26 @@ is a more likely answer than `gh-search-repos(1)`.
 
 ### 10.3 Next, in order
 
-1. **The alias table (§3.6).** The current fix restores `tar(1)` and `ssh(1)`
-   at the cost of four names for one file competing for six slots. Index the
-   file once under the name its own `.Dt`/`.TH` declares, and keep the other
-   names for lookup.
-2. **Section authority**, measured against this set rather than guessed. The
-   obvious lever is a prior favouring unqualified sections over `3pm`/`3ssl`/
-   `3am`, but "obvious" is what the set is for.
-3. **Fusion weights and `k`.** Now decidable. Not before, and not against
+1. **Section authority.** Now the most valuable thing on this list, and
+   §3.7.2 is the sharpest statement of it: a bare `tar` does not return
+   `tar(1)` at all, losing to Tcl's `tar(n)` and perl's `Archive::Tar(3pm)`
+   on field-length normalization. Two thirds of the corpus is section 3 and
+   its qualified relatives, and nothing in the ranking knows that `grep(1)`
+   is a likelier answer than `gh-search-repos(1)`. The hooks are a prior over
+   sections and a constant-score clause on `page_name_exact`, which is
+   already populated and never queried. Both are measurable against this set,
+   which is the point — the analogous flag fix (§5.2) was right but was
+   argued, not measured.
+2. **Fusion weights and `k`.** Decidable now. Not against
    `examples/index.rs`.
-4. **Quantization** (§9.4.1), which is a recall question and now has a recall
-   number to be judged against.
+3. **Quantization** (§9.4.1), a recall question that now has a recall number
+   to be judged against.
+4. **The `.so` alias mechanism**, the other way the manual aliases a page:
+   `ncdestroy.1` containing `.so man1/ncctl.1` rather than being a symlink.
+   79 pages on this host are `.so` aliases whose target could not be
+   resolved, and they sit in the index as real pages with no chunks. They
+   belong in `page_names` for exactly the reasons §3.7 gives, and the
+   machinery now exists.
 
 ### 10.4 What the set cannot do
 

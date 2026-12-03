@@ -364,6 +364,54 @@ fn a_query_the_corpus_does_not_share_still_answers() -> anyhow::Result<()> {
 }
 
 #[test]
+fn an_aliased_page_is_one_page_answering_to_every_name() -> anyhow::Result<()> {
+    let mut fixture = Fixture::new()?;
+    // `slogin.1 -> ssh.1` is how the manual aliases a page, and both names
+    // are expected to work. The page declares `.Dt SSH 1`, so it is ssh(1)
+    // whichever name the directory walk reached first.
+    let man1 = fixture.root.join("man1");
+    std::fs::write(
+        man1.join("ssh.1"),
+        ".Dd April 1, 2024\n.Dt SSH 1\n.Os\n.Sh NAME\n.Nm ssh\n\
+         .Nd OpenSSH remote login client\n.Sh DESCRIPTION\n\
+         Connects and logs into the specified destination.\n",
+    )?;
+    std::os::unix::fs::symlink("ssh.1", man1.join("slogin.1"))?;
+    let report = fixture.reindex(false)?;
+
+    // One page and one extra name, not two pages.
+    assert_eq!(report.indexed, 1, "{report:?}");
+    assert_eq!(report.aliases, 1, "{report:?}");
+
+    for asked in ["ssh", "slogin"] {
+        let response = fixture
+            .index
+            .get_section(&SectionRequest::new(asked))?
+            .unwrap_or_else(|| panic!("{asked} should resolve"));
+        assert_eq!(
+            response.page_name, "ssh",
+            "{asked} should answer as the name the page declares"
+        );
+    }
+
+    // The alias is searchable, not merely resolvable: an agent that reads
+    // `slogin` in a script and searches for it must land on this page.
+    let hits = fixture.search(SearchRequest::new("slogin"));
+    assert!(
+        hits.iter().any(|hit| hit.starts_with("ssh(1)")),
+        "searching an alias should find its page: {hits:?}"
+    );
+
+    // And the page is counted once, not once per name.
+    let stats = fixture.index.stats()?;
+    assert_eq!(
+        stats.pages, 7,
+        "six fixture pages plus ssh(1), counted once: {stats:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_shadowed_duplicate_is_indexed_once_and_reported() -> anyhow::Result<()> {
     let mut fixture = Fixture::new()?;
     // A second manual root supplying tar(1) is another toolchain's copy, not

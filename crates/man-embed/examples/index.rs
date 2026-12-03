@@ -25,7 +25,7 @@ fn main() -> anyhow::Result<()> {
 /// paying it.
 fn count() -> anyhow::Result<()> {
     let roots = man_parser::man_roots(&[]);
-    let files = man_parser::resolve(man_parser::discover(&roots));
+    let groups = man_parser::resolve(man_parser::discover(&roots));
     let parser = man_parser::ManParser::new().with_include_roots(roots);
 
     let started = Instant::now();
@@ -34,8 +34,8 @@ fn count() -> anyhow::Result<()> {
     let mut longest = 0usize;
     let mut pages = 0usize;
     let mut from_flags = 0usize;
-    for file in &files {
-        let Ok(page) = parser.parse(file) else {
+    for group in &groups {
+        let Ok(page) = parser.parse_group(group) else {
             continue;
         };
         pages += 1;

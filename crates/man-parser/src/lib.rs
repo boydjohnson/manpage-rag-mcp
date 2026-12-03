@@ -23,7 +23,7 @@ pub mod model;
 pub mod page;
 pub mod roff;
 
-pub use discover::{ManFile, discover, man_roots, parse_file_name, resolve};
+pub use discover::{ManFile, PageGroup, discover, man_roots, parse_file_name, resolve};
 pub use model::{
     FlagEntry, MacroSet, ManPage, ManPageId, ManRef, ManSectionChunk, Section, chunk_id,
 };
@@ -97,6 +97,26 @@ impl ManParser {
     /// alias that cannot be resolved is still recorded as an alias edge rather
     /// than returned as an empty page.
     pub fn parse(&self, file: &ManFile) -> Result<ManPage, Error> {
+        self.parse_as(file, None)
+    }
+
+    /// Parse an alias group as one page, under the name the page declares.
+    ///
+    /// `slogin.1` is a symlink to `ssh.1`, and whichever of the two the walk
+    /// reached first is an accident of `readdir`. The page itself is not
+    /// ambiguous: it declares `.Dt SSH 1`, so it is ssh(1), and the other
+    /// names are aliases of it.
+    ///
+    /// The name has to be settled here rather than corrected afterwards,
+    /// because every `chunk_id` and `entry_id` hashes it. Renaming a page
+    /// after lowering would mean recomputing ids from anchors the chunks no
+    /// longer carry — so the title is read off the parsed document before
+    /// anything is lowered, and nothing is parsed or lowered twice.
+    pub fn parse_group(&self, group: &PageGroup) -> Result<ManPage, Error> {
+        self.parse_as(&group.file, Some(group))
+    }
+
+    fn parse_as(&self, file: &ManFile, group: Option<&PageGroup>) -> Result<ManPage, Error> {
         let root = self
             .include_roots
             .iter()
@@ -113,9 +133,16 @@ impl ManParser {
             ..Default::default()
         });
         let report = parser.parse_file(&file.path)?;
+        let (name, section) = match group {
+            Some(group) => {
+                let declared = report.document.metadata.title.as_deref().map(roff::decode);
+                group.canonical(declared.as_deref())
+            }
+            None => (file.name.clone(), file.section.clone()),
+        };
         let id = ManPageId {
-            name: file.name.clone(),
-            section: file.section.clone(),
+            name,
+            section,
             path: file.path.clone(),
         };
         let mut page = page::lower(&report.document, id, report.diagnostics.len());

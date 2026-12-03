@@ -23,10 +23,14 @@ fn main() -> anyhow::Result<()> {
     let discovered = found.len();
     // Resolve shadowed duplicates the way an index does, so the counts below
     // describe the same population the index ends up holding.
-    let files = man_parser::resolve(found);
+    let groups = man_parser::resolve(found);
+    let named: usize = groups.iter().map(|group| group.names.len()).sum();
     eprintln!(
-        "discovered {discovered} pages ({} after resolving duplicates) in {:?}",
-        files.len(),
+        "discovered {discovered} files -> {} pages answering to {named} names \
+         ({} aliases, {} shadowed) in {:?}",
+        groups.len(),
+        named - groups.len(),
+        discovered - named,
         started.elapsed()
     );
 
@@ -34,19 +38,19 @@ fn main() -> anyhow::Result<()> {
     let started = Instant::now();
 
     let mut stats = Stats::default();
-    for file in &files {
-        match parser.parse(file) {
+    for group in &groups {
+        match parser.parse_group(group) {
             Ok(page) => stats.record(&page, show_failures),
             Err(error) => {
                 stats.failed += 1;
                 *stats.errors.entry(error_kind(&error)).or_default() += 1;
                 if show_failures && stats.failed <= 20 {
-                    eprintln!("FAIL {}: {error}", file.path.display());
+                    eprintln!("FAIL {}: {error}", group.file.path.display());
                 }
             }
         }
     }
-    stats.report(files.len(), started.elapsed());
+    stats.report(groups.len(), started.elapsed());
     Ok(())
 }
 

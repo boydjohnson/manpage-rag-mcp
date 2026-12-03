@@ -253,6 +253,10 @@ pub struct ReindexReport {
     /// supplied that `(name, section)`. Eight copies of `node(1)` are eight
     /// toolchains on the `MANPATH`, not eight pages worth indexing.
     pub shadowed: usize,
+    /// Extra names indexed pages answer to, beyond their canonical one.
+    /// `man ssh` and `man slogin` are one page and two names, not two pages:
+    /// section 3 alone publishes `strcasecmp.3` under four.
+    pub aliases: usize,
     pub failed: usize,
     pub duration_ms: u64,
 }
