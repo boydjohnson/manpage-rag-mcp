@@ -1010,3 +1010,64 @@ fn a_new_stub_names_its_target_without_the_target_changing() -> anyhow::Result<(
     assert_eq!(fixture.index.stats()?.pages, 1);
     Ok(())
 }
+
+#[test]
+fn a_page_answering_to_many_names_is_still_found_by_each_one() -> anyhow::Result<()> {
+    // ncurses ships 117 byte-identical `*_sp` pages and the RPC family 64,
+    // so `resolve()` folds them into one page with 117 names (DESIGN.md
+    // §3.4). Every alias goes into that page's `page_name` field, which is
+    // `TEXT` and therefore length-normalized — the same granularity problem
+    // §3.7.8 found for flag entries, arriving from the other direction. A
+    // name diluted by 29 siblings must still retrieve its own page.
+    const FAMILY: &str = r#".TH CURS_SP_FUNCS 3X "2025-02-01" "ncurses 6.6"
+.SH NAME
+curs_sp_funcs \- curses screen-pointer extension
+.SH DESCRIPTION
+These functions take an explicit screen pointer so a program driving two
+terminals can say which one it means.
+"#;
+    // One real page to compete with, so the family is not the only answer.
+    const OTHER: &str = r#".TH UNRELATED 3X "2025-02-01" "something else"
+.SH NAME
+unrelated \- a page about screens and pointers and terminals
+.SH DESCRIPTION
+This page shares vocabulary with the family above without being it.
+"#;
+
+    // 131 members, which is what ncurses actually ships: a smaller number
+    // could pass where the real one dilutes too far.
+    let mut pages: Vec<(String, String, &str)> = (0..131)
+        .map(|at| ("man3".to_string(), format!("member{at}_sp.3x"), FAMILY))
+        .collect();
+    // The name the page declares is itself one of the family's files, which
+    // is how ncurses ships it: `curs_sp_funcs.3x` sits beside the 131 others.
+    // Without it `canonical` has no choice but to pick a member at random,
+    // because a declared name nothing on disk publishes would resolve to
+    // nothing.
+    pages.push(("man3".to_string(), "curs_sp_funcs.3x".to_string(), FAMILY));
+    pages.push(("man3".to_string(), "unrelated.3x".to_string(), OTHER));
+    let borrowed: Vec<(&str, &str, &str)> = pages
+        .iter()
+        .map(|(s, n, src)| (s.as_str(), n.as_str(), *src))
+        .collect();
+    let fixture = Fixture::with_pages(&borrowed)?;
+
+    // 132 files, one page, 132 names.
+    let stats = fixture.index.stats()?;
+    assert_eq!(stats.pages, 2, "the family should be one page: {stats:?}");
+
+    for asked in ["member0_sp", "member17_sp", "member130_sp"] {
+        let response = fixture
+            .index
+            .get_section(&SectionRequest::new(asked))?
+            .unwrap_or_else(|| panic!("{asked} should resolve"));
+        assert_eq!(response.page_name, "curs_sp_funcs");
+
+        let hits = fixture.search(SearchRequest::new(asked));
+        assert!(
+            hits.iter().any(|hit| hit.starts_with("curs_sp_funcs(3x)")),
+            "searching {asked} should find the page it names: {hits:?}"
+        );
+    }
+    Ok(())
+}

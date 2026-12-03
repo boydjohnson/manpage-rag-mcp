@@ -228,6 +228,84 @@ a sibling, which this section is right to discard, and 285 that are a
 group is what withdraws the guarantee in the bullet above, and the proposal
 pays for it by hashing the passage text instead of the name.
 
+#### Three kinds of duplicate, and three folds
+
+Shadowing is only the first of them, and for a long time the other two were
+being counted as "the manual is untidy". A duplicate can be:
+
+1. **One file reached by two names** — a symlink. Folded by inode, which
+   `resolve()` has always done: Homebrew publishes every page as a symlink.
+2. **One file included by another** — a `.so` stub. Folded by include target
+   (§3.3): 3,661 pages on this host, 15% of the corpus.
+3. **Two files holding the same bytes.** Folded by content hash, and invisible
+   to both of the above because the files share neither an inode nor an
+   include.
+
+The third is the largest. After §3.3's fold left 20,491 pages, only **15,937
+of them hold distinct bytes**: 4,554 pages — 22.2% — were a second copy of
+something already indexed.
+
+| | before | after | |
+| --- | --- | --- | --- |
+| pages | 20,491 | 15,937 | −4,554 (−22.2%) |
+| chunks | 143,868 | 112,927 | −21.5% |
+| passages (vectors) | 285,875 | 215,410 | −24.6% |
+| flag entries | 88,798 | 75,747 | −14.7% |
+| SEE ALSO edges | 38,826 | 30,212 | −22.2% |
+| names in `page_names` | 30,890 | 30,890 | **0** |
+| of those, aliases | 10,399 | 14,953 | +4,554 |
+
+The last two rows together are the check: every name still reaches a page, and
+exactly the folded pages became aliases instead. The store reports 215,410
+vectors against a parse that counts 215,410 passages, so `forget_chunks`
+dropped precisely the 70,465 that went away and no more — worth checking
+rather than assuming, which is what `examples/store.rs` is for.
+
+It is how several projects document a family of functions — one page, copied
+once per member, with no link between the copies:
+
+| pages | folds into | |
+| --- | --- | --- |
+| 117 | `curs_sp_funcs(3x)` | ncurses' `beep_sp`, `flash_sp`, … in `3x` |
+| 64 | `rpc(3n)` | the RPC `auth*` and `clnt*` families |
+| 42, 35, 31, 28 | four Tcl/Tk pages | `Tcl_FSAccess`, `Tcl_Close`, `Tk_Attributes`, … |
+| 33 | `xdr(3)` | the `xdr_*` family |
+| 28 | one XPC page | the `xpc_*` family |
+
+Those names are not invented by the fold: all 117 ncurses files declare
+`.TH curs_sp_funcs 3X` and all 64 RPC files declare `.TH RPC 3N`, so the
+surviving page is named what `man beep_sp` already shows. Reading `.TH` off
+the document rather than off the filename is §3.3's rule, and this is the same
+rule applied to a third kind of duplicate.
+
+And it is not only storage. The per-page cap (§5.3) cannot help when the
+duplicates *are* different pages, so before this a query matching one of those
+families could return six hits carrying one text — six times the context for
+no extra information, which is the first bullet above happening in a form that
+bullet could not see. Afterwards it returns one page answering to 117 names.
+
+On the labelled set, recall@6 and MRR@6 over the 74 cases:
+
+| | lexical | hybrid |
+| --- | --- | --- |
+| after §3.3's `.so` fold | 55.4% / 0.441 | 77.0% / 0.594 |
+| after this fold | 55.4% / 0.439 | **78.4% / 0.598** |
+
+One case back, and it is the one §3.7.13 had to give up: "which shared
+libraries does this binary need", which that section explained as `otool(1)`
+and `otool-classic(1)` being two copies with two chances at a top six. The
+`.so` fold took one of those chances away and left the case at rank 7; this
+fold removes 4,554 competitors and it returns. Nothing was tuned to make that
+happen and the labelled set was not consulted until afterwards — which is the
+only reason the agreement between the two sections means anything.
+
+Two costs, both small. Discovery now hashes files, which takes it from 1.8s to
+4.3s — bounded by hashing only within a size group, because most files have a
+length nothing else shares. And the fold crosses sections, so a content
+published as both `termcap(3)` and `curs_termcap(3x)` keeps one canonical
+section; exactly one content on this host does that, and a `section_group`
+filter still matches it because `Section::matches_group(3)` is true of `3x`.
+
 ### 3.5 Measured result
 
 Over the resolved corpus, which is the population the index holds:
@@ -2126,14 +2204,15 @@ is a more likely answer than `gh-search-repos(1)`.
    and six of this host's seven `node(1)`s. It is blocked on one thing that
    has to be got right once: `chunk_id` hashes a name, and §3.4 says
    resolving duplicates first is what makes that safe, so re-admitting
-   duplicates means hashing the passage text instead. That is a re-key of
-   285,875 vectors rather than a re-embed, and it pays for itself without
-   environments: 4,554 of the 20,491 pages left after §3.3's fold hold bytes
-   identical to another indexed page — 117 ncurses `*_sp` pages, four Tcl
-   families, the `xdr*` and `xpc_*` families — and neither a symlink nor an
-   include explains one of them. Environments are also registerable over MCP,
-   so another host's manual tree can be copied in and asked about, which is
-   what makes `extends` optional and provenance decide trust.
+   duplicates means hashing the passage text instead — a re-key of the
+   vectors rather than a re-embed. The dedup half of that argument has
+   already been collected without it: §3.4 folds byte-identical files, which
+   took 4,554 pages and 70,465 passages out and handed back the case
+   §3.7.13 had lost. So what remains of this item is the environments
+   themselves — the per-environment claims, the `extends` chain, the arroy
+   and tantivy filters, and the tool surface — plus the id change, which is
+   needed only where two environments hold one `(name, section)` on purpose.
+   §10.5 is written; `man_parser::environment` is built and read by nothing.
 
 ### 10.4 What the set cannot do
 
@@ -2224,10 +2303,11 @@ The 2,948 byte-identical copies then cost nothing without `resolve()` having
 to notice them.
 
 And content addressing turns out to pay for itself without environments at
-all. Of the 20,491 pages the index holds *after* §3.3's alias folding, there
-are only **15,937 distinct contents**: 4,554 pages — 22.2% — hold bytes
-identical to another indexed page, and neither a symlink nor a `.so` explains
-any of them. They are separate files with the same bytes, which is how several
+all — so much so that the cheap half of it has been done, in §3.4, before any
+of this. Of the 20,491 pages the index held *after* §3.3's alias folding there
+were only **15,937 distinct contents**: 4,554 pages — 22.2% — holding bytes
+identical to another indexed page, and neither a symlink nor a `.so`
+explaining any of them. They are separate files with the same bytes, which is how several
 projects document a family of functions:
 
 | pages | what |
@@ -2238,11 +2318,18 @@ projects document a family of functions:
 | 33 | the `xdr*` pages in `3` |
 | 28 | the `xpc_*` pages in `3` |
 
-That is larger than the `.so` fold this session just landed (3,586 pages), and
-it is invisible to both existing mechanisms: `resolve()` folds by inode and by
-include, and these families share neither. A content-addressed chunk id
-collapses them for free, which means the embedder stops paying for 4,554
-pages' worth of passages it has already seen.
+That is larger than the `.so` fold (3,586 pages), and it was invisible to both
+existing mechanisms: `resolve()` folded by inode and by include, and these
+families share neither.
+
+Folding them needed no new id scheme at all, which is the useful discovery
+here. §3.4 now folds by content hash too, and that *restores* the guarantee in
+§3.4's "Honest ids" bullet rather than withdrawing it: two indexed pages can
+no longer hold one content, so hashing the name is safe again. 70,465
+passages — 24.6% — left the vector store. **A content-addressed `chunk_id` is
+therefore not needed until two environments are indexed side by side**, which
+is the only case that re-admits a duplicate `(name, section)` on purpose. It
+remains the crux of this proposal; it is no longer the price of the dedup.
 
 The migration is the part worth stating precisely, because it sounds more
 expensive than it is: **it is a re-key, not a re-embed.** An embedding depends

@@ -244,7 +244,71 @@ pub fn resolve(files: Vec<ManFile>) -> Vec<PageGroup> {
             }
         }
     }
-    fold_includes(groups, by_file)
+    fold_identical_content(fold_includes(groups, by_file))
+}
+
+/// Fold groups whose files hold the same bytes into one page with every name.
+///
+/// The two folds above catch a page reached twice through one file: a symlink
+/// (one inode) or a `.so` stub (one include target). Neither sees two
+/// *separate* files that happen to hold identical bytes, and DESIGN.md §10.5
+/// measures 4,554 of this host's 20,491 pages doing exactly that — 22.2%,
+/// larger than the `.so` fold. It is how several projects document a family
+/// of functions: ncurses ships 117 `*_sp` pages in `3x`, the RPC `auth*`
+/// family is 64, and there are four more in Tcl.
+///
+/// Folding them is not only storage. The per-page cap cannot help when the
+/// duplicates *are* different pages, so a query matching one of those
+/// families could return six hits carrying one text. Afterwards it returns
+/// one page answering to 117 names.
+///
+/// This also restores what §3.4 relies on. A `chunk_id` hashes
+/// `(name, section, heading, anchor)` and no path, so two pages with the same
+/// content under the same name produce identical ids and silently overwrite
+/// each other. Resolving duplicates first is what makes that safe, and
+/// "duplicate" now means what it says rather than "reached through one file".
+fn fold_identical_content(groups: Vec<PageGroup>) -> Vec<PageGroup> {
+    // Size first, and hash only where a size repeats. Most files have a size
+    // nothing else shares, so this reads a fraction of the corpus rather than
+    // all of it — discovery is not the place to add a full read pass.
+    let mut by_size: std::collections::HashMap<u64, Vec<usize>> = std::collections::HashMap::new();
+    for (at, group) in groups.iter().enumerate() {
+        by_size.entry(group.file.size).or_default().push(at);
+    }
+
+    let mut moved: Vec<Option<usize>> = vec![None; groups.len()];
+    for (_, candidates) in by_size {
+        if candidates.len() < 2 {
+            continue;
+        }
+        let mut owners: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for at in candidates {
+            let Ok(hash) = groups[at].file.content_hash() else {
+                continue;
+            };
+            match owners.get(&hash).copied() {
+                Some(owner) => moved[at] = Some(owner),
+                None => {
+                    owners.insert(hash, at);
+                }
+            }
+        }
+    }
+
+    // Names move in group order, which is manpath order, so the surviving
+    // group's own name stays first and `canonical` still picks the page the
+    // document declares.
+    let mut folded = groups;
+    for at in 0..folded.len() {
+        let Some(owner) = moved[at] else { continue };
+        let names = std::mem::take(&mut folded[at].names);
+        folded[owner].names.extend(names);
+    }
+    folded
+        .into_iter()
+        .zip(moved)
+        .filter_map(|(group, moved)| moved.is_none().then_some(group))
+        .collect()
 }
 
 /// Fold `.so` stub pages into the page they include.
@@ -822,6 +886,79 @@ mod tests {
             .collect();
         names.sort_unstable();
         assert_eq!(names, ["head", "page", "tail"], "{:?}", folded[0]);
+    }
+
+    #[test]
+    fn two_separate_files_holding_one_page_are_one_page() {
+        // ncurses ships 117 of these in `3x` and the RPC auth family is 64:
+        // separate files, identical bytes, no symlink and no `.so` between
+        // them. Both names must answer, and only one page may be indexed --
+        // otherwise a query matching the family returns the same text twice.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("man");
+        let man3 = root.join("man3");
+        std::fs::create_dir_all(&man3).expect("mkdir");
+        let page = ".TH BEEP_SP 3X\n.SH NAME\nbeep_sp \\- curses screen functions\n";
+        std::fs::write(man3.join("beep_sp.3x"), page).expect("write");
+        std::fs::write(man3.join("flash_sp.3x"), page).expect("write");
+
+        let groups = super::resolve(super::discover(std::slice::from_ref(&root)));
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        let mut names: Vec<&str> = groups[0]
+            .names
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["beep_sp", "flash_sp"]);
+    }
+
+    #[test]
+    fn pages_of_one_size_but_different_bytes_stay_apart() {
+        // The fold hashes only within a size, so two pages of equal length
+        // are the case where that shortcut could go wrong.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("man");
+        let man1 = root.join("man1");
+        std::fs::create_dir_all(&man1).expect("mkdir");
+        std::fs::write(man1.join("aa.1"), ".TH AA 1\n.SH NAME\naa \\- the first\n").expect("write");
+        std::fs::write(man1.join("bb.1"), ".TH BB 1\n.SH NAME\nbb \\- the other\n").expect("write");
+        assert_eq!(
+            std::fs::metadata(man1.join("aa.1")).expect("meta").len(),
+            std::fs::metadata(man1.join("bb.1")).expect("meta").len(),
+            "the test needs these to be the same length to mean anything"
+        );
+
+        let groups = super::resolve(super::discover(std::slice::from_ref(&root)));
+        assert_eq!(groups.len(), 2, "{groups:?}");
+    }
+
+    #[test]
+    fn the_surviving_page_is_the_first_in_manpath_order() {
+        // Which file is parsed decides the page's path, and the path decides
+        // which root an include resolves against. Keeping the earlier root is
+        // the same rule shadowing already follows.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let first = temp.path().join("first");
+        let second = temp.path().join("second");
+        let page = ".TH DUP 1\n.SH NAME\ndup \\- a page\n";
+        for (root, name) in [(&first, "early.1"), (&second, "late.1")] {
+            std::fs::create_dir_all(root.join("man1")).expect("mkdir");
+            std::fs::write(root.join("man1").join(name), page).expect("write");
+        }
+
+        let groups = super::resolve(super::discover(&[first.clone(), second.clone()]));
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        assert!(
+            groups[0].file.path.starts_with(&first),
+            "{}",
+            groups[0].file.path.display()
+        );
+        assert_eq!(
+            groups[0].names.first().map(|(name, _)| name.as_str()),
+            Some("early"),
+            "the earlier root's name stays first, so `canonical` is unchanged"
+        );
     }
 
     #[test]
