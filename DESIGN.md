@@ -903,7 +903,9 @@ reaches the embedder at all:
 | what exit status should my program return | 0.7640 | 0.7184 | >96 | no |
 
 **Five of the ten were fetched.** They are candidates, and they lose after
-retrieval — which makes them ranking failures wearing the other label.
+retrieval. (§3.7.10 then measured how, and only one of the five is a ranking
+failure: four were fetched at ranks 94, 95, 32 and off the end, the bottom of
+the window, where being fetched is not the retriever endorsing the page.)
 `directory(3)` is the clearest: its best passage is the **5th nearest of
 321,757** to "walk the entries of a directory", and the case still scores as
 a miss. Only five of the ten are genuinely out of the window, and one of
@@ -962,8 +964,112 @@ committing to.
 So the expansion stays unbuilt, and not for the reason §3.7.7 gave. The
 vocabulary gap is real but small — five cases of 74, one of them by 0.0023 —
 and it sits behind two cheaper things that were found by looking for it: a
-ranking that discards a 5th-nearest answer, and a window whose width changes
-the ranking in the wrong direction.
+ranking that discards a 5th-nearest answer (§3.7.10: fixed, one case and
+0.027 MRR), and a window whose width changes the ranking in the wrong
+direction (still open).
+
+### 3.7.10 Paying a page for the one good rank it got
+
+§3.7.9 left the ranking first in the queue, on the strength of
+`directory(3)`: the 5th nearest passage of 321,757 to "walk the entries of a
+directory", fetched, and not returned. The question is why a ranking
+discards that, and the answer is in the arithmetic rather than in any
+setting.
+
+Plain RRF scores a page `Σ w_i/(k + r_i)`, and with `k = 60` that function is
+nearly flat in `r`: rank 5 pays 0.0154 and rank 40 pays 0.0100. So a page
+**both** retrievers ranked 40th scores `0.8/100 + 1.0/100 = 0.0180` and beats
+it. Two mediocre agreements beat one strong single-list signal. That is RRF
+working exactly as designed — on two lists of comparable quality, agreement
+*is* the evidence — and it is wrong here, because the semantic half's whole
+contribution is pages the lexical half cannot see at all. For those, the rank
+one retriever gave is the only signal the page will ever have, and it is
+being treated as the weaker of two.
+
+**The obvious fix is not the fix.** If large `k` flattens the curve, a small
+`k` should sharpen it and rescue the single-list answers, and `--sharpness`
+says it does not:
+
+| `k` | found | recall@6 | MRR@6 |
+| --- | --- | --- | --- |
+| 2 | 47 | 63.5% | 0.479 |
+| 5 | 51 | 68.9% | 0.513 |
+| 10 | 53 | 71.6% | 0.534 |
+| 20 | 54 | 73.0% | 0.545 |
+| 30 | 55 | 74.3% | 0.558 |
+| 60 | 55 | 74.3% | 0.542 |
+| 120 | 52 | 70.3% | 0.530 |
+
+Not one of the five watched cases comes back, and small `k` is a
+catastrophe. The reasoning was backwards: four of those five were fetched at
+ranks 94, 95, 32 and off the end — the *bottom* of the window — and
+sharpening `k` punishes a low rank far harder than it rewards a high one.
+Being fetched at rank 94 of 96 is not a good answer being discarded, it is
+the retriever saying so. Which also corrects §3.7.9's summary: of the five
+fetched-and-lost cases, **one** is a ranking failure, and the rest are
+fetched at the bottom of the window where fusion is right to discount them.
+`k` itself has a plateau from 20 to 60 and the differences across it are
+inside the noise floor, so §3.7.4's "no lever" stands.
+
+What `directory(3)` needs is not a steeper curve but a term the sum does not
+have. [`Fusion::best_bonus`] adds one:
+
+```
+Σ w_i/(k + r_i)  +  b · max_i w_i/(k + r_i)
+```
+
+Agreement still wins — the sum is still there, and two retrievers at rank 1
+still beat one, which `the_bonus_still_prefers_agreement_at_equal_ranks`
+pins — but a page nobody else saw is now paid for the rank it did get. At
+`b = 0.8` the example above inverts: 0.0277 for the rank-5 single-list page
+against 0.0260 for the two rank-40s.
+
+| `b` at `k` 60, ×16 | found | recall@6 | MRR@6 |
+| --- | --- | --- | --- |
+| 0.0 | 55 | 74.3% | 0.542 |
+| 0.6 | **56** | **75.7%** | 0.561 |
+| 0.8 | **56** | **75.7%** | 0.569 |
+| 0.9 | **56** | **75.7%** | 0.580 |
+| 1.0 | **56** | **75.7%** | 0.570 |
+| 1.25 | 55 | 74.3% | 0.560 |
+
+0.6 through 1.0 is a band of four settings at 56 cases, and 0.8 is its
+middle. The MRR peak at 0.9 is 0.011 above it, inside the noise floor, and
+the low end is the safe end for a reason specific to this knob: what a
+larger bonus buys is pages *one* retriever liked, which is also the shape of
+a confidently wrong embedding.
+
+Case by case, since one net case is otherwise unreadable: `xargs(1)` for
+"construct argument lists from standard input" and `curl(1)` for "send an
+extra header with the request" become hits, `plutil(1)` for "convert a
+property list between formats" is lost from rank 1 to rank 7, and
+`clock_gettime(3)` goes from absent to rank 20. Two gained, one lost.
+
+The bare-name queries are this set's blind spot (§3.7.4), so they were
+checked by hand at `b = 0` and `b = 0.8` — identical for `tar` and `chmod`,
+and `ssh(1)` *enters* the top three where `ssh-keyscan(1)` had been. The
+three standing bare-name complaints (`tar(5)` before `tar(1)`, `chmod(2)`
+before `chmod(1)`, `gh-ssh-key(1)` first for `ssh`) are unchanged by the
+bonus, which is to say they are the field-length problem of §5.2 and not
+this.
+
+Shipped:
+
+| | recall@6 | MRR@6 |
+| --- | --- | --- |
+| lexical only | 54.1% | 0.434 |
+| **hybrid** | **75.7%** | **0.569** |
+
+against 74.3%/0.542 before, and 45.9%/0.314 lexical / 59.5%/0.422 hybrid at
+the start of §3.7.4. Eighteen cases of 74 still miss.
+
+What this does not address is the other half of §3.7.9: the window still
+moves the ranking the wrong way, and `directory(3)` is still not returned at
+×16 — it arrives at rank 6 only at `k = 30`, and at rank 7 with the alias
+fix at ×12. The bonus makes a single strong rank *count*; it does not stop a
+wider window from burying it under pages both retrievers agree on. Those are
+the same phenomenon measured from two sides, and only one of them now has a
+knob.
 
 ## 4. Data model
 
@@ -1101,6 +1207,13 @@ fused score before the final ordering, penalising an ecosystem's private
 sections at 0.8 and boosting a page by how often the rest of the manual
 cites it (§3.7.5, §3.7.7). The prior can only reorder the window, never reach
 outside it, which is why the two were measured together.
+
+A page's score is not only the sum. `Σ w_i/(k + r_i)` is nearly flat in `r`
+at `k = 60`, so a page both retrievers ranked 40th beat a page one retriever
+ranked 5th — and the semantic half's whole contribution is pages the lexical
+half cannot see, where the one rank is all the evidence there is. So the
+score carries a second term, `b · max_i w_i/(k + r_i)` with `b = 0.8`, which
+pays a page for its best single rank without unseating agreement (§3.7.10).
 
 The weights are **not** equal: lexical 0.8 against semantic 1.0, which
 §3.7.4 measured and which is also what keeps the two lists from colliding.
@@ -1669,7 +1782,14 @@ is a more likely answer than `gh-search-repos(1)`.
    `limit = 12` and absent at `limit = 50`, because a wider window admits
    pages both retrievers found and RRF prefers those to anything only one
    retriever found.
-6. **Approximate-search recall**, now that there is a number: arroy returns
+6. **The window's direction.** Half of §3.7.9's finding has a fix (§3.7.10)
+   and this half does not: a wider candidate window admits pages both
+   retrievers found, RRF prefers those, and so widening it demotes exactly
+   the single-retriever answers the semantic half exists to supply.
+   `directory(3)` is rank 7 at ×12 and absent at ×50. The best-rank bonus
+   makes one strong rank count but does not stop a wider window from burying
+   it, and the two settings are now measured together or not at all.
+7. **Approximate-search recall**, now that there is a number: arroy returns
    87% of the true best 96 chunks, 59% at worst, and `search_k` has been
    left at its default of `n_trees × count` by nobody's decision
    (§3.7.9). `VectorStore::hits_with` takes the knob; what it is worth is

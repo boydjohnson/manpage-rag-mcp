@@ -353,7 +353,7 @@ impl ManIndex {
             .collect();
         let semantic_scores: Vec<f32> = semantic_hits.iter().map(|hit| hit.score).collect();
 
-        let fused = rrf::fuse(
+        let fused = rrf::fuse_with(
             &[
                 rrf::RankedList::weighted(&lexical_ids, self.fusion.lexical_weight)
                     .with_scores(&lexical_scores),
@@ -362,6 +362,7 @@ impl ManIndex {
             ],
             self.fusion.k,
             self.fusion.tie_break,
+            self.fusion.best_bonus,
         );
 
         // Resolve more than will be returned, because which hits survive the

@@ -126,6 +126,20 @@ fn query(dir: &str, extra: &[String]) -> anyhow::Result<()> {
             // how to tell a page the ranking demoted from one the retrievers
             // never fetched at all.
             limit = extra.next().and_then(|n| n.parse().ok()).unwrap_or(limit);
+        } else if arg == "--bonus" {
+            // The bare-name queries are the labelled set's blind spot
+            // (§3.7.4), and the best-rank bonus is the knob most likely to
+            // disturb them: it pays a page for a rank one retriever gave it,
+            // and a bare name is exactly where the two retrievers disagree.
+            let value = extra
+                .next()
+                .and_then(|spec| spec.parse().ok())
+                .unwrap_or(0.0);
+            eprintln!("best bonus {value}");
+            index.set_fusion(man_index::rrf::Fusion {
+                best_bonus: value,
+                ..index.fusion()
+            });
         } else if arg == "--lists" {
             lists = true;
         } else if arg == "--cited" {

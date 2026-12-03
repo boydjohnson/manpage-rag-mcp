@@ -151,6 +151,22 @@ pub struct Fusion {
     /// window cannot be recovered by preferring its section — which is
     /// exactly what was happening to `tar(1)`. DESIGN.md §3.7.6.
     pub over_fetch: usize,
+    /// How much a page's *best* rank counts, on top of the sum.
+    ///
+    /// Plain RRF adds `w/(k + r)` across the lists and nothing else, so two
+    /// mediocre agreements beat one strong single-list signal: a page at
+    /// rank 40 in both lists outscores a page one retriever put 5th. That is
+    /// the intended behaviour of RRF on lists of comparable quality, and it
+    /// is wrong for a semantic list whose whole contribution is finding
+    /// pages the lexical half cannot see — the measured effect is that
+    /// widening the window demotes the answers the embedder alone found
+    /// (DESIGN.md §3.7.9).
+    ///
+    /// With `best_bonus = b` the score becomes
+    /// `Σ w_i/(k + r_i) + b · max_i w_i/(k + r_i)`: agreement still wins,
+    /// but a page no other retriever saw is paid for the rank it did get.
+    /// 0.0 is plain RRF.
+    pub best_bonus: f32,
 }
 
 impl Fusion {
@@ -165,6 +181,7 @@ impl Fusion {
             semantic_weight: 1.0,
             tie_break: TieBreak::Id,
             over_fetch: 4,
+            best_bonus: 0.0,
         }
     }
 }
@@ -197,10 +214,19 @@ impl Default for Fusion {
     /// 22 cases' worth. One case is the noise floor, so the ratio is kept
     /// for the part that is not noise — the ranking being decided by the
     /// retrievers rather than by a hash.
+    /// The best-rank bonus is 0.8, which is the middle of a band rather than
+    /// a peak: 0.6 through 1.0 all find 56 cases, MRR climbs from 0.561 to
+    /// 0.580 across it, and 1.1 gives a case back. The MRR peak is at 0.9
+    /// and 0.011 above this, which is inside the measured noise floor, so
+    /// the middle is taken for the same reason as the weight ratio — and the
+    /// low end is the safe end here too, since what a larger bonus buys is
+    /// pages *one* retriever liked, which is also how a confidently wrong
+    /// embedding gets in. DESIGN.md §3.7.10.
     fn default() -> Self {
         Self {
             lexical_weight: 0.8,
             over_fetch: 16,
+            best_bonus: 0.8,
             ..Self::plain_rrf()
         }
     }
@@ -208,7 +234,18 @@ impl Default for Fusion {
 
 /// Fuse ranked lists into one ranking, best first.
 pub fn fuse(lists: &[RankedList<'_>], k: f32, tie_break: TieBreak) -> Vec<(String, f32)> {
+    fuse_with(lists, k, tie_break, 0.0)
+}
+
+/// [`fuse`] with [`Fusion::best_bonus`].
+pub fn fuse_with(
+    lists: &[RankedList<'_>],
+    k: f32,
+    tie_break: TieBreak,
+    best_bonus: f32,
+) -> Vec<(String, f32)> {
     let mut scores: std::collections::HashMap<&str, f32> = std::collections::HashMap::new();
+    let mut best: std::collections::HashMap<&str, f32> = std::collections::HashMap::new();
     let mut confidence: std::collections::HashMap<&str, f32> = std::collections::HashMap::new();
 
     for list in lists {
@@ -218,7 +255,10 @@ pub fn fuse(lists: &[RankedList<'_>], k: f32, tie_break: TieBreak) -> Vec<(Strin
         };
         for (index, id) in list.ids.iter().enumerate() {
             let rank = index as f32 + 1.0;
-            *scores.entry(id.as_str()).or_insert(0.0) += list.weight / (k + rank);
+            let contribution = list.weight / (k + rank);
+            *scores.entry(id.as_str()).or_insert(0.0) += contribution;
+            let seen = best.entry(id.as_str()).or_insert(0.0);
+            *seen = seen.max(contribution);
             if let Some(rescaled) = &rescaled {
                 *confidence.entry(id.as_str()).or_insert(0.0) += list.weight * rescaled[index];
             }
@@ -227,7 +267,10 @@ pub fn fuse(lists: &[RankedList<'_>], k: f32, tie_break: TieBreak) -> Vec<(Strin
 
     let mut fused: Vec<(String, f32)> = scores
         .iter()
-        .map(|(id, score)| (id.to_string(), *score))
+        .map(|(id, score)| {
+            let bonus = best_bonus * best.get(*id).copied().unwrap_or(0.0);
+            (id.to_string(), *score + bonus)
+        })
         .collect();
     fused.sort_by(|a, b| {
         b.1.partial_cmp(&a.1)
@@ -449,5 +492,88 @@ mod tests {
         let list = RankedList::new(&flat).with_scores(&[1.0, 1.0]);
         let confidence = list.confidence().unwrap();
         assert_eq!(confidence, vec![1.0, 1.0]);
+    }
+
+    /// Helper: a list of ids where only position matters.
+    fn ranks(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| (*id).to_string()).collect()
+    }
+
+    #[test]
+    fn no_bonus_is_plain_rrf() {
+        let lexical = ranks(&["a", "b"]);
+        let semantic = ranks(&["b", "c"]);
+        let lists = [
+            RankedList::weighted(&lexical, 0.8),
+            RankedList::weighted(&semantic, 1.0),
+        ];
+        assert_eq!(
+            fuse_with(&lists, DEFAULT_K, TieBreak::Id, 0.0),
+            fuse(&lists, DEFAULT_K, TieBreak::Id),
+        );
+    }
+
+    #[test]
+    fn the_bonus_lets_one_strong_rank_beat_two_weak_agreements() {
+        // `alone` is 5th in the semantic list and in no other. `agreed` is
+        // 40th in both. Plain RRF prefers `agreed` — 0.8/100 + 1.0/100
+        // against 1.0/65 — which is RRF working as designed on two lists of
+        // comparable quality, and wrong here: the semantic half's whole
+        // contribution is pages the lexical half cannot see at all, so a
+        // rank it gave with confidence is the only signal such a page will
+        // ever have. DESIGN.md §3.7.9 measured the consequence —
+        // `directory(3)` is the 5th nearest of 321,757 passages to "walk the
+        // entries of a directory" and was not returned.
+        let mut lexical: Vec<String> = (0..39).map(|n| format!("filler{n}")).collect();
+        lexical.push("agreed".to_string());
+        let mut semantic: Vec<String> = (0..4).map(|n| format!("other{n}")).collect();
+        semantic.push("alone".to_string());
+        semantic.extend((5..39).map(|n| format!("other{n}")));
+        semantic.push("agreed".to_string());
+        assert_eq!(semantic[4], "alone", "alone is 5th");
+        assert_eq!(semantic[39], "agreed", "agreed is 40th in both");
+        assert_eq!(lexical[39], "agreed");
+
+        let lists = [
+            RankedList::weighted(&lexical, 0.8),
+            RankedList::weighted(&semantic, 1.0),
+        ];
+        let rank_of = |fused: &[(String, f32)], id: &str| {
+            fused.iter().position(|(got, _)| got == id).expect(id)
+        };
+
+        let plain = fuse_with(&lists, DEFAULT_K, TieBreak::Id, 0.0);
+        assert!(
+            rank_of(&plain, "agreed") < rank_of(&plain, "alone"),
+            "plain RRF prefers the agreement: {plain:?}"
+        );
+
+        let bonused = fuse_with(
+            &lists,
+            DEFAULT_K,
+            TieBreak::Id,
+            Fusion::default().best_bonus,
+        );
+        assert!(
+            rank_of(&bonused, "alone") < rank_of(&bonused, "agreed"),
+            "the bonus pays the one good rank: {bonused:?}"
+        );
+    }
+
+    #[test]
+    fn the_bonus_still_prefers_agreement_at_equal_ranks() {
+        // It pays for the best rank, it does not replace the sum: two
+        // retrievers agreeing at rank 1 must still beat one retriever's rank
+        // 1, or the bonus has inverted the point of fusing at all.
+        let lexical = ranks(&["both", "lexical-only"]);
+        let semantic = ranks(&["both", "semantic-only"]);
+        let lists = [
+            RankedList::weighted(&lexical, 1.0),
+            RankedList::weighted(&semantic, 1.0),
+        ];
+        for bonus in [0.0, 0.8, 4.0] {
+            let fused = fuse_with(&lists, DEFAULT_K, TieBreak::Id, bonus);
+            assert_eq!(fused[0].0, "both", "at bonus {bonus}: {fused:?}");
+        }
     }
 }

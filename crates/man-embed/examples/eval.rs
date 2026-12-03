@@ -34,6 +34,12 @@ fn main() -> anyhow::Result<()> {
     if args.iter().any(|arg| arg == "--grid") {
         return sweep(dir, Scan::Grid);
     }
+    if args.iter().any(|arg| arg == "--sharpness") {
+        return sweep(dir, Scan::Sharpness);
+    }
+    if args.iter().any(|arg| arg == "--bonus") {
+        return sweep(dir, Scan::Bonus);
+    }
     if args.iter().any(|arg| arg == "--depth") {
         return depth(dir);
     }
@@ -51,6 +57,108 @@ enum Scan {
     Priors,
     /// Weights × over-fetch × prior together, because they interact.
     Grid,
+    /// The best-rank bonus × `k` × over-fetch (DESIGN.md §3.7.10).
+    Bonus,
+    /// `k` × over-fetch (DESIGN.md §3.7.10).
+    ///
+    /// §3.7.4 found `k` to be no lever and that finding is now suspect: it
+    /// was measured at over-fetch 4, before entry documents, and before
+    /// §3.7.9 showed what `k` actually controls here. `w/(k + r)` is flat in
+    /// `r` when `k` is large, so a page one retriever ranked 5th scores
+    /// almost what a page it ranked 60th scores, and two mediocre agreements
+    /// beat one strong single-list signal. A small `k` is the one knob that
+    /// changes that trade.
+    Sharpness,
+}
+
+/// Cases to print the rank of on every row.
+///
+/// Aggregates hide the mechanism: a setting can gain a case here and lose
+/// one there and look identical. These five are the ones §3.7.9 measured as
+/// fetched and then lost, so they are the cases a sharper `k` is supposed to
+/// recover, and watching them by name is how a theory gets falsified rather
+/// than confirmed.
+#[cfg(have_onnx_model)]
+const WATCHED: &[&str] = &[
+    "walk the entries of a directory",
+    "get the time with nanosecond resolution",
+    "copy a file and keep its timestamps",
+    "create a temporary file safely",
+    "find out which program is using a port",
+];
+
+/// The watched cases' ranks, as `7/32/-/-/-`.
+#[cfg(have_onnx_model)]
+fn watched(report: &man_index::eval::Report) -> String {
+    WATCHED
+        .iter()
+        .map(|intent| {
+            report
+                .outcomes
+                .iter()
+                .find(|outcome| outcome.intent == *intent)
+                .and_then(|outcome| outcome.rank)
+                .map_or_else(|| "-".to_string(), |rank| rank.to_string())
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// The best-rank bonus against the window, at the shipped weights and prior.
+///
+/// The question the sharpness scan could not answer: whether a page only the
+/// embedder found can be paid for the rank it got without unseating the
+/// agreements. `b = 0` is today.
+#[cfg(have_onnx_model)]
+fn bonus_scan() -> Vec<(String, Setting)> {
+    use man_index::prior::Prior;
+    use man_index::rrf::Fusion;
+
+    let mut rows = Vec::new();
+    for k in [40.0, 60.0, 80.0] {
+        for best_bonus in [0.0, 0.6, 0.8, 0.9, 1.0, 1.25] {
+            for over_fetch in [16, 24] {
+                rows.push((
+                    format!("k {k:.0} b{best_bonus:.2} x{over_fetch}"),
+                    Setting {
+                        fusion: Fusion {
+                            k,
+                            best_bonus,
+                            over_fetch,
+                            ..Fusion::default()
+                        },
+                        prior: Prior::default(),
+                    },
+                ));
+            }
+        }
+    }
+    rows
+}
+
+/// `k` against the window, at the shipped weights and prior.
+#[cfg(have_onnx_model)]
+fn sharpness_scan() -> Vec<(String, Setting)> {
+    use man_index::prior::Prior;
+    use man_index::rrf::Fusion;
+
+    let mut rows = Vec::new();
+    for k in [2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0] {
+        for over_fetch in [8, 16, 24] {
+            rows.push((
+                format!("k {k:>5.0} x{over_fetch}"),
+                Setting {
+                    fusion: Fusion {
+                        k,
+                        over_fetch,
+                        ..Fusion::default()
+                    },
+                    prior: Prior::default(),
+                },
+            ));
+        }
+    }
+    rows
 }
 
 #[cfg(not(have_onnx_model))]
@@ -449,7 +557,7 @@ fn sweep(dir: &str, scan: Scan) -> anyhow::Result<()> {
     );
 
     println!(
-        "{:<24} {:>6} {:>8} {:>8} {:>8} {:>9} {:>8}",
+        "{:<24} {:>6} {:>8} {:>8} {:>8} {:>9} {:>8}  watched",
         "configuration", "found", "recall", "MRR", "tied", "tied hits", "ms/query"
     );
     let chosen = man_index::prior::Prior::default();
@@ -491,6 +599,8 @@ fn sweep(dir: &str, scan: Scan) -> anyhow::Result<()> {
             })
             .collect(),
         Scan::Grid => grid(),
+        Scan::Sharpness => sharpness_scan(),
+        Scan::Bonus => bonus_scan(),
     };
     let mut rows = Vec::new();
     for (name, setting) in listed {
@@ -500,13 +610,14 @@ fn sweep(dir: &str, scan: Scan) -> anyhow::Result<()> {
         let report = eval::score(&index, &cases, DEFAULT_SEARCH_LIMIT)?;
         let per_query = started.elapsed().as_secs_f64() * 1000.0 / cases.len() as f64;
         println!(
-            "{name:<24} {:>6} {:>7.1}% {:>8.3} {:>8} {:>9} {:>8.0}",
+            "{name:<24} {:>6} {:>7.1}% {:>8.3} {:>8} {:>9} {:>8.0}  {}",
             report.found,
             report.recall() * 100.0,
             report.mrr,
             report.tied,
             report.tied_hits,
-            per_query
+            per_query,
+            watched(&report)
         );
         rows.push((name.clone(), report));
     }
