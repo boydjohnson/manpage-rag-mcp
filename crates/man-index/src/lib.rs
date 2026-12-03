@@ -146,6 +146,37 @@ impl ManIndex {
         self.prior
     }
 
+    /// Ask the semantic half directly, bypassing fusion.
+    ///
+    /// Public for the same reason [`Self::chunks`] is: one retriever's own
+    /// list is the only view that distinguishes a page that matched badly
+    /// from one that was crowded out by pages matching the same. The index
+    /// owns the store, and LMDB will not open the same environment twice in
+    /// one process, so a diagnostic cannot just open its own.
+    pub fn semantic_search(&self, query: &str, limit: usize) -> Result<Vec<semantic::SemanticHit>> {
+        self.semantic.search(query, limit)
+    }
+
+    /// Ask the lexical half directly, bypassing fusion. The counterpart of
+    /// [`Self::semantic_search`], and needed with it: which of the two lists
+    /// is missing a page decides what kind of fix it needs.
+    pub fn lexical_search(&self, request: &SearchRequest) -> Result<Vec<lexical::Scored>> {
+        self.lexical.search(request, self.fusion.over_fetch)
+    }
+
+    /// Resolve chunk ids to their rows, for a caller holding ids from one
+    /// retriever and wanting to know which pages they are.
+    ///
+    /// Public for the diagnostics: `examples/index.rs --lists` prints a
+    /// retriever's own list, which is the only view that distinguishes a
+    /// page that matched badly from one that was crowded out.
+    pub fn chunks(
+        &self,
+        ids: &[String],
+    ) -> Result<std::collections::HashMap<String, meta::ChunkRow>> {
+        self.meta.chunks_by_id(ids)
+    }
+
     pub fn directory(&self) -> &Path {
         &self.dir
     }

@@ -103,6 +103,53 @@ DBI \- Database independent interface for Perl
 DBI is a database access module for Perl.
 "#;
 
+/// A page in BSD style: options documented inside a long `DESCRIPTION`
+/// rather than in an `OPTIONS` section of their own, which is what the real
+/// `grep(1)` does. The padding is there to make the chunk long enough for
+/// field-length normalization to bury what is in it — the defect §3.7.8
+/// records, where an 8,906-byte `DESCRIPTION` hid `--ignore-case` so
+/// thoroughly that `git-check-ignore(1)` answered a question about
+/// case-insensitive search.
+const SEARCHER: &str = r#".Dd January 1, 2026
+.Dt SEARCHER 1
+.Os
+.Sh NAME
+.Nm searcher
+.Nd look for lines in files
+.Sh DESCRIPTION
+The
+.Nm
+utility walks the named files looking for lines that match.
+It is a long section with a great deal of prose about file arguments,
+standard input, exit conventions, locale handling, regular expression
+dialects, binary file detection, recursion into directories, symbolic
+link treatment, and the many historical spellings of its own name, none
+of which answers any particular question but all of which lengthens the
+field it lives in.
+.Bl -tag -width indent
+.It Fl i , Fl Fl ignore-case
+Perform case insensitive matching.
+.It Fl v
+Select lines not matching the pattern.
+.El
+.Sh SEE ALSO
+.Xr tar 1
+"#;
+
+/// A page that mentions the question's words in passing, in a section short
+/// enough for BM25's length normalization to reward. This is the shape of
+/// `git-check-ignore(1)` answering "ignore case while searching": it is not
+/// the answer, it is merely brief.
+const MENTIONER: &str = r#".Dd January 1, 2026
+.Dt MENTIONER 1
+.Os
+.Sh NAME
+.Nm mentioner
+.Nd name things
+.Sh DESCRIPTION
+Case insensitive matching applies to the names.
+"#;
+
 /// A manual tree plus an index over it.
 struct Fixture {
     _temp: tempfile::TempDir,
@@ -112,16 +159,22 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> anyhow::Result<Self> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path().join("man");
-        for (section, name, source) in [
+        Self::with_pages(&[
             ("man1", "tar.1", TAR),
             ("man1", "rsync.1", RSYNC),
             ("man1", "gzip.1", GZIP),
             ("man1", "npm-install.1", NPM),
             ("man1", "ftp.1", FTP),
             ("man3", "DBI.3pm", DBI),
-        ] {
+        ])
+    }
+
+    /// An index over exactly the given pages, for a test that needs a corpus
+    /// of its own rather than the six every other test counts.
+    fn with_pages(pages: &[(&str, &str, &str)]) -> anyhow::Result<Self> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("man");
+        for (section, name, source) in pages {
             let dir = root.join(section);
             std::fs::create_dir_all(&dir)?;
             std::fs::write(dir.join(name), source)?;
@@ -840,4 +893,49 @@ fn wal_contains(dir: &Path, needle: &[u8]) -> anyhow::Result<bool> {
         return contains(&wal, needle);
     }
     Ok(false)
+}
+
+#[test]
+fn a_buried_flag_entry_is_not_penalized_for_the_length_of_its_section() -> anyhow::Result<()> {
+    // searcher(1) documents --ignore-case inside a long DESCRIPTION, in the
+    // BSD style that real grep(1) uses. mentioner(1) says the same words once,
+    // in passing, in a section four lines long.
+    //
+    // Indexing a chunk as one document, BM25's length normalization reads that
+    // difference as relevance: the short page scored 3.1x the page that
+    // actually documents the flag. One document per flag entry removes the
+    // penalty -- the entry competes on its own length, not its section's --
+    // and the two land level. The assertion is on the ratio rather than the
+    // order because a two-page corpus has degenerate IDF, and because the
+    // ratio is the defect: a factor of three is what buries a real answer in
+    // a corpus of 24,000 pages.
+    let fixture = Fixture::with_pages(&[
+        ("man1", "searcher.1", SEARCHER),
+        ("man1", "mentioner.1", MENTIONER),
+    ])?;
+    let scored = fixture
+        .index
+        .lexical_search(&SearchRequest::new("case insensitive matching").with_limit(10))?;
+    assert_eq!(scored.len(), 2, "{scored:?}");
+    assert!(
+        scored[0].score / scored[1].score < 1.5,
+        "the buried entry is still being charged for its section: {scored:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn one_chunk_cannot_fill_the_results_through_its_own_flag_entries() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    // Every flag entry of a chunk is its own document now, and tar(1)'s
+    // OPTIONS has several. A query matching more than one must still come
+    // back as distinct chunks, or the per-page cap and the over-fetch window
+    // are both working on a list that is secretly one chunk repeated.
+    let ids = fixture.chunk_ids(SearchRequest::new("archive extract compress directory"));
+    let mut unique = ids.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(ids.len(), unique.len(), "duplicate chunks: {ids:?}");
+    assert!(!ids.is_empty());
+    Ok(())
 }

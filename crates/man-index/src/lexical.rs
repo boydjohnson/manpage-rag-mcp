@@ -19,6 +19,14 @@ const WRITER_BUDGET: usize = 128 * 1024 * 1024;
 /// `OPTIONS` names 127 flags; sending them all would defeat the point.
 const MAX_HIT_FLAGS: usize = 12;
 
+/// How many documents to fetch per chunk wanted.
+///
+/// A chunk is one document plus one per flag entry, and a query about an
+/// option matches several of a page's entries at once, so asking for exactly
+/// as many documents as chunks wanted returns far fewer chunks than that.
+/// 4 is what the vector store uses for the identical problem.
+const DOCUMENTS_PER_CHUNK: usize = 4;
+
 pub struct LexicalIndex {
     index: Index,
     reader: IndexReader,
@@ -86,6 +94,20 @@ impl LexicalIndex {
             .collect();
         for chunk in &page.chunks {
             writer.add_document(self.document(chunk, &summary, &aliases))?;
+            // And one document per flag entry, resolving to the same chunk.
+            //
+            // The two halves of this index had different granularity, and it
+            // cost real answers. `man-embed` embeds one vector per entry;
+            // this side indexed whole chunks, so on a page whose options
+            // live inside a long DESCRIPTION — BSD `grep(1)` has no OPTIONS
+            // section, and its DESCRIPTION is 8,906 bytes — a query like
+            // "ignore case while searching" could not reach
+            // `-i, --ignore-case  Perform case insensitive matching` at all.
+            // Field-length normalization buried it, and `git-check-ignore(1)`
+            // won on having "ignore" in its name. DESIGN.md §3.7.8.
+            for entry in &chunk.flag_entries {
+                writer.add_document(self.entry_document(chunk, entry))?;
+            }
         }
         Ok(())
     }
@@ -125,6 +147,40 @@ impl LexicalIndex {
         document
     }
 
+    /// One flag entry as its own retrievable document.
+    ///
+    /// Deliberately carries no page name, alias or summary. Those belong to
+    /// the chunk document, which is the one that should answer a query naming
+    /// the page; repeating them here would also add 96,467 copies of every
+    /// page name to the name fields' corpus statistics, and §3.7.2 already
+    /// records how sensitive this index is to those.
+    fn entry_document(
+        &self,
+        chunk: &ManSectionChunk,
+        entry: &man_parser::FlagEntry,
+    ) -> TantivyDocument {
+        let f = &self.fields;
+        let body = if entry.body.trim().is_empty() {
+            entry.term.clone()
+        } else {
+            format!("{} — {}", entry.term, entry.body)
+        };
+        let mut document = doc!(
+            f.chunk_id => chunk.chunk_id.clone(),
+            f.section => chunk.section.as_str().to_string(),
+            f.heading => chunk.heading.clone(),
+            f.body => body,
+        );
+        if let Some(group) = chunk.section.group() {
+            document.add_u64(f.section_group, u64::from(group));
+        }
+        for flag in &entry.flags {
+            document.add_text(f.flags, flag);
+            document.add_text(f.entry_flags, flag);
+        }
+        document
+    }
+
     /// Remove one chunk by id.
     pub fn delete_chunk(&self, writer: &IndexWriter, chunk_id: &str) {
         writer.delete_term(Term::from_field_text(self.fields.chunk_id, chunk_id));
@@ -136,7 +192,12 @@ impl LexicalIndex {
     /// semantic list has something to work with.
     pub fn search(&self, request: &SearchRequest, over_fetch: usize) -> Result<Vec<Scored>> {
         let searcher = self.reader.searcher();
-        let limit = request.effective_limit().saturating_mul(over_fetch).max(1);
+        let wanted = request.effective_limit().saturating_mul(over_fetch).max(1);
+        // Over-fetch *documents* to end up with `wanted` distinct chunks:
+        // a chunk now has one document plus one per flag entry, and several
+        // of them can match the same query. The vector store does the same
+        // thing for the same reason.
+        let limit = wanted.saturating_mul(DOCUMENTS_PER_CHUNK);
 
         // Three passes, each looser than the last, and each tried only when
         // the one before it came back empty. Precision first; something
@@ -152,8 +213,12 @@ impl LexicalIndex {
         if found.is_empty() && has_cluster(&request.query) {
             found = self.run(&searcher, request, Relax::Clusters, limit)?;
         }
-        let mut out = Vec::with_capacity(found.len());
+        let mut out: Vec<Scored> = Vec::with_capacity(wanted);
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (score, address) in found {
+            if out.len() == wanted {
+                break;
+            }
             let document: TantivyDocument = searcher.doc(address)?;
             let Some(chunk_id) = document
                 .get_first(self.fields.chunk_id)
@@ -161,6 +226,11 @@ impl LexicalIndex {
             else {
                 continue;
             };
+            // Keep each chunk's best-scoring document and drop the rest;
+            // `found` is score-ordered, so the first one seen is the best.
+            if !seen.insert(chunk_id.to_string()) {
+                continue;
+            }
             let mut flags: Vec<String> = document
                 .get_all(self.fields.flags)
                 .filter_map(|value| value.as_str().map(str::to_string))

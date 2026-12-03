@@ -744,6 +744,95 @@ searches at over-fetch 8, and missed entirely at the shipped over-fetch 16.
 That is the same non-monotonicity §3.7.6 noted at ×8 and still has no
 account.
 
+### 3.7.8 The two halves were not retrieving the same thing
+
+The fourteen retrieval misses looked like a vocabulary gap, so the first
+move was to measure one: `examples/probe.rs` embeds a query against today's
+passage text and against a `+summary` variant, and prints the cosine delta,
+so a passage-format change can be judged before paying for a rebuild.
+
+It said the gap was not where §3.7.7 put it. `grep(1)`'s passage scores
+**0.772** against "ignore case while searching" — the semantics match
+fine. Enriching it with the NAME summary helped 6 of 8 real misses by a
+mean of +0.0102 and made `grep` *worse* by −0.0330, which is the shape of
+a change that is not addressing the defect. So the question became why a
+0.772 match is not fetched, and the answer was in the list dumps:
+
+```
+semantic, over-fetch 16: 96 hits, 93 distinct pages
+lexical:  git-check-ignore(1) at BM25 46, grep(1) absent
+```
+
+Hundreds of passages match that query equally well, because hundreds of
+pages document an ignore-case flag; 96 candidates sample 93 pages out of
+24,077 and `grep` is not among them. On the lexical side the winner was
+`git-check-ignore(1)` — a page that is not the answer and is merely *short*,
+with the query's rarest word in its name.
+
+That last part is the real defect, and it is structural rather than
+statistical. The two retrievers were not indexing the same unit:
+
+| | unit indexed |
+| --- | --- |
+| semantic | one vector per flag entry |
+| lexical | one document per chunk |
+
+So `grep(1)`'s `--ignore-case` entry — three lines that answer the question
+almost verbatim — was indexed as part of an 8,906-byte `DESCRIPTION`, and
+BM25's field-length normalization read that length as irrelevance. A page
+that mentions the words once in four lines outscored the page that documents
+the flag. The fusion was then being asked to combine a per-entry ranking
+with a per-section one and resolve the mismatch by rank, which it cannot do:
+the lexical list never contained the right chunk to rank.
+
+Each flag entry is now its own lexical document, resolving to the chunk that
+owns it (`DOCUMENTS_PER_CHUNK = 4`; `search` over-fetches by that factor and
+dedupes by chunk id, keeping each chunk's best occurrence). An entry
+document deliberately carries no page name, alias or summary: those belong to
+the chunk document, and repeating them would add 96,467 copies of every page
+name to the name fields' corpus statistics — fixing one length-normalization
+bias by introducing another.
+
+The effect in isolation, on the two-page fixture the regression test uses —
+one page documenting `--ignore-case` inside a long `DESCRIPTION`, one saying
+the same words in passing in four lines:
+
+```
+chunk documents only   3.59  vs  1.15   (3.1x against the answer)
+one document per entry 2.92  vs  2.92   (level)
+```
+
+Measured on the labelled set:
+
+| | recall@6 | MRR@6 |
+| --- | --- | --- |
+| lexical only, §3.7.7 | 52.7% | 0.429 |
+| **lexical only** | **54.1%** | **0.434** |
+| hybrid, §3.7.7 | 71.6% | 0.520 |
+| **hybrid** | **74.3%** | **0.535** |
+
+Nineteen cases of 74 still miss, now **8 ranking and 11 retrieval** against
+7 and 14 — three of the retrieval misses became hits outright and one
+ranking miss arrived. The grid was re-run afterwards and the shipped
+settings survive it: 0.8/1.0, over-fetch ×16, `qualified` 0.8 at 39 ms a
+query, against ×24's 0.549 MRR at 46 ms.
+
+Cost: the lexical corpus grows from 170,192 documents to 266,659, and the
+index from 339 MB to 351 MB — 12 MB for 2.7pp of recall.
+
+Operationally this is the cheap kind of change. `chunk_id` hashes
+`(name, section, heading, anchor)`, none of which an entry document touches,
+so every existing vector stays valid and a **lexical-only rebuild** suffices:
+65 seconds against two hours for the embeddings.
+
+What this does not do is close the gap. Eleven retrieval misses remain, and
+`grep(1)` is still not returned for "ignore case while searching" — because
+`more(1)` and `dwarfdump(1)` use the query's own word, *searching*, where
+grep says *matching*. The granularity asymmetry was a real defect sitting
+underneath the gap, and fixing it was worth 2.7pp, but the gap itself is
+untouched: the question's words and the manual's words still differ, and
+nothing in either retriever knows they mean the same thing.
+
 ## 4. Data model
 
 ```rust
@@ -844,6 +933,18 @@ rank 2.
 Query words are tokenized with the body field's **own** analyzer, fetched from
 the index. A query term that went through a different pipeline than the index
 did matches nothing, and does so silently.
+
+**A chunk is several documents.** The unit indexed is not the unit returned:
+each chunk is one document, and each of its flag entries is another, all
+resolving to the same `chunk_id`. A flag entry then competes on its own three
+lines rather than on the length of the section around it — BM25's field-length
+normalization otherwise charges `grep(1)`'s `--ignore-case` for the 8,906
+bytes of `DESCRIPTION` it is buried in (§3.7.8). `search` over-fetches by
+`DOCUMENTS_PER_CHUNK` and dedupes on chunk id, keeping each chunk's best
+occurrence, so a page documenting twenty flags cannot fill the list with
+itself. Entry documents carry no page name, alias or summary: those are the
+chunk document's, and duplicating them would put 96,467 copies of the page
+names into the name fields' corpus statistics.
 
 **Bundled flags are a query-time fallback.** `-xzf` is three flags written
 together and no page documents it under that name. Expanding it into `-x -z
@@ -1406,15 +1507,25 @@ is a more likely answer than `gh-search-repos(1)`.
    `--grid` re-ask all of it on another corpus; `--grid` exists because
    these three settings were shown to interact, so one-at-a-time scans
    stopped being trustworthy.
-3. **The vocabulary gap**, which is what the remaining misses mostly are.
-   §3.7.7 split them: 7 of 21 are ranking, 14 are retrieval — the right
-   page is not in a 400-candidate window, because the question and the page
-   do not share the words. "copy a file and keep its timestamps" cannot
-   reach `cp(1)`, whose text says `-p` preserves "modification time". The
-   page-importance half of this item is done (the manual's own SEE ALSO
-   citations, worth two cases and 0.025 MRR); this half needs the query or
-   the passage to be expanded, not re-weighted, and that is a bigger change
-   than anything so far.
+3. **The vocabulary gap**, which is what the remaining misses mostly are,
+   and still open. `--depth` splits them: 8 of 19 are ranking, 11 are
+   retrieval — the right page is not in a 400-candidate window, because the
+   question and the page do not share the words. "copy a file and keep its
+   timestamps" cannot reach `cp(1)`, whose text says `-p` preserves
+   "modification time". Two things found underneath this item are done: the
+   manual's own SEE ALSO citations as a page-importance signal (§3.7.7, two
+   cases and 0.025 MRR), and the granularity asymmetry between the two
+   retrievers (§3.7.8, 2.7pp of hybrid recall) — the lexical half was
+   indexing whole sections while the semantic half indexed flag entries, so
+   BM25 charged a buried `--ignore-case` for the length of the `DESCRIPTION`
+   around it. Neither touches the gap itself: `grep(1)` is still not
+   returned for "ignore case while searching", because `more(1)` and
+   `dwarfdump(1)` use the query's word *searching* where grep says
+   *matching*. Closing it needs the query or the passage expanded, not
+   re-weighted. §3.7.8 measured one form of that — the NAME summary appended
+   to each passage — and it helped 6 of 8 misses by +0.0102 mean cosine while
+   making `grep` worse by −0.0330, so it was not pursued; whatever comes next
+   should be judged by `examples/probe.rs` before paying for a rebuild.
 4. **Quantization** (§9.4.1), a recall question that now has a recall number
    to be judged against.
 5. **The `.so` alias mechanism**, the other way the manual aliases a page:

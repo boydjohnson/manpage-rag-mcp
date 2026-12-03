@@ -16,7 +16,10 @@ fn main() -> anyhow::Result<()> {
         return count();
     }
     if args.first().is_some_and(|a| a == "--query") {
-        return query(args.get(1).map_or("target/man-rag", String::as_str), &args[2..]);
+        return query(
+            args.get(1).map_or("target/man-rag", String::as_str),
+            &args[2..],
+        );
     }
 
     build(args.first().map_or("target/man-rag", String::as_str))
@@ -101,6 +104,7 @@ fn query(dir: &str, extra: &[String]) -> anyhow::Result<()> {
     // has to be sanity-checked by hand here.
     let mut index = index;
     let mut limit = man_index::query::DEFAULT_SEARCH_LIMIT;
+    let mut lists = false;
     let mut rest: Vec<&str> = Vec::new();
     let mut extra = extra.iter();
     while let Some(arg) = extra.next() {
@@ -122,6 +126,8 @@ fn query(dir: &str, extra: &[String]) -> anyhow::Result<()> {
             // how to tell a page the ranking demoted from one the retrievers
             // never fetched at all.
             limit = extra.next().and_then(|n| n.parse().ok()).unwrap_or(limit);
+        } else if arg == "--lists" {
+            lists = true;
         } else if arg == "--cited" {
             let value = extra
                 .next()
@@ -148,7 +154,76 @@ fn query(dir: &str, extra: &[String]) -> anyhow::Result<()> {
     }
 
     let queries: &[&str] = if rest.is_empty() { SAMPLES } else { &rest };
+    if lists {
+        return dump_lists(&index, queries, limit);
+    }
     run_queries(&index, queries, limit)
+}
+
+/// Print the semantic list as the store returns it: score, page, chunk.
+///
+/// The one view neither the eval harness nor `run_queries` gives, and the
+/// one that says whether a page is missing because it matched badly or
+/// because it was crowded out by pages that matched the same.
+#[cfg(have_onnx_model)]
+fn dump_lists(index: &man_index::ManIndex, queries: &[&str], limit: usize) -> anyhow::Result<()> {
+    use man_index::query::SearchRequest;
+
+    let want = limit * index.fusion().over_fetch;
+
+    for query in queries {
+        let hits = index.semantic_search(query, want)?;
+        let ids: Vec<String> = hits.iter().map(|hit| hit.chunk_id.clone()).collect();
+        let rows = index.chunks(&ids)?;
+        let mut pages: Vec<String> = Vec::new();
+        println!(
+            "\n=== {query:?}  semantic list, {} of {want} asked",
+            hits.len()
+        );
+        for (rank, hit) in hits.iter().enumerate() {
+            let Some(row) = rows.get(&hit.chunk_id) else {
+                continue;
+            };
+            let page = format!("{}({})", row.page_name, row.section);
+            if !pages.contains(&page) {
+                pages.push(page.clone());
+            }
+            if rank < 12 {
+                println!(
+                    "  {:>3}  {:.4}  {page}  {}",
+                    rank + 1,
+                    -hit.score,
+                    row.heading
+                );
+            }
+        }
+        println!("  … {} distinct pages in {} hits", pages.len(), hits.len());
+
+        let lexical = index.lexical_search(&SearchRequest::new(*query).with_limit(limit))?;
+        let ids: Vec<String> = lexical.iter().map(|hit| hit.chunk_id.clone()).collect();
+        let rows = index.chunks(&ids)?;
+        let mut pages: Vec<String> = Vec::new();
+        println!("--- lexical list, {} hits", lexical.len());
+        for (rank, hit) in lexical.iter().enumerate() {
+            let Some(row) = rows.get(&hit.chunk_id) else {
+                continue;
+            };
+            let page = format!("{}({})", row.page_name, row.section);
+            if !pages.contains(&page) {
+                pages.push(page.clone());
+            }
+            if rank < 8 {
+                println!(
+                    "  {:>3}  {:.4}  {page}  {}",
+                    rank + 1,
+                    hit.score,
+                    row.heading
+                );
+            }
+        }
+        println!("  … {} distinct pages", pages.len());
+    }
+    Ok(())
 }
 
 #[cfg(not(have_onnx_model))]
@@ -212,11 +287,7 @@ const SAMPLES: &[&str] = &[
 ];
 
 #[cfg(have_onnx_model)]
-fn run_queries(
-    index: &man_index::ManIndex,
-    queries: &[&str],
-    limit: usize,
-) -> anyhow::Result<()> {
+fn run_queries(index: &man_index::ManIndex, queries: &[&str], limit: usize) -> anyhow::Result<()> {
     use man_index::query::SearchRequest;
 
     for query in queries {

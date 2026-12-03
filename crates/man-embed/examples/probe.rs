@@ -1,120 +1,113 @@
-//! Does the generated encoder actually understand manual-page prose?
+//! Score a query against candidate passage texts, without building anything.
+//!
+//! The question this answers is whether a change to [`man_embed::passages`]
+//! is worth a two-hour rebuild. DESIGN.md §3.7.7 found that most remaining
+//! misses are retrieval failures — the right page is not in the candidate
+//! window because the query and the passage share no words — and the cheapest
+//! test of a proposed passage format is to embed both forms and compare.
 //!
 //! ```text
-//! cargo run --release -p man-embed --example probe
+//! cargo run --release -p man-embed --example probe --features metal
 //! ```
-//!
-//! Ranks a handful of real passages against queries the lexical index gets
-//! wrong. If the weights loaded correctly the right passage wins; if the
-//! import were subtly broken the ordering would be noise, which is the one
-//! failure mode a compile check cannot catch.
 
-#[cfg(not(have_onnx_model))]
-fn main() {
-    eprintln!("no model: see crates/man-embed/models/README.md");
+fn main() -> anyhow::Result<()> {
+    run()
 }
 
+#[cfg(not(have_onnx_model))]
+fn run() -> anyhow::Result<()> {
+    eprintln!("no model: see crates/man-embed/models/README.md");
+    Ok(())
+}
+
+/// A real miss from the labelled set: the query, the passage as it is built
+/// today, and the same passage with the page's NAME summary folded into the
+/// context. The summaries and bodies are quoted from this host's manual.
 #[cfg(have_onnx_model)]
-fn main() -> anyhow::Result<()> {
+const CASES: &[(&str, &str, &str)] = &[
+    (
+        "copy a file and keep its timestamps",
+        "cp(1) — OPTIONS: -p — Cause cp to preserve the following attributes of each source file in the copy: modification time, access time, file flags, file mode, ACL, user ID, and group ID, as allowed by permissions.",
+        "cp(1) — copy files — OPTIONS: -p — Cause cp to preserve the following attributes of each source file in the copy: modification time, access time, file flags, file mode, ACL, user ID, and group ID, as allowed by permissions.",
+    ),
+    (
+        "ignore case while searching",
+        "grep(1) — DESCRIPTION: -i, --ignore-case — Perform case insensitive matching. By default, grep is case sensitive.",
+        "grep(1) — print lines that match patterns — DESCRIPTION: -i, --ignore-case — Perform case insensitive matching. By default, grep is case sensitive.",
+    ),
+    (
+        "read a file as it is being written",
+        "tail(1) — DESCRIPTION: -f — The -f option causes tail to not stop when end of file is reached, but rather to wait for additional data to be appended to the input.",
+        "tail(1) — display the last part of a file — DESCRIPTION: -f — The -f option causes tail to not stop when end of file is reached, but rather to wait for additional data to be appended to the input.",
+    ),
+    (
+        "pull the human readable text out of a binary",
+        "strings(1) — DESCRIPTION: strings looks for ASCII strings in a binary file or standard input.",
+        "strings(1) — find the printable strings in a object, or other binary, file — DESCRIPTION: strings looks for ASCII strings in a binary file or standard input.",
+    ),
+    (
+        "keep a process running after i log out",
+        "nohup(1) — DESCRIPTION: The nohup utility invokes utility with its arguments and at this time sets the signal SIGHUP to be ignored.",
+        "nohup(1) — invoke a utility immune to hangups — DESCRIPTION: The nohup utility invokes utility with its arguments and at this time sets the signal SIGHUP to be ignored.",
+    ),
+    (
+        "walk the entries of a directory",
+        "directory(3) — DESCRIPTION: readdir — The readdir() function returns a pointer to the next directory entry.",
+        "directory(3) — directory operations — DESCRIPTION: readdir — The readdir() function returns a pointer to the next directory entry.",
+    ),
+    (
+        "which shared libraries does this binary need",
+        "otool(1) — DESCRIPTION: -L — Display the names and version numbers of the shared libraries that the object file uses.",
+        "otool(1) — object file displaying tool — DESCRIPTION: -L — Display the names and version numbers of the shared libraries that the object file uses.",
+    ),
+    (
+        "what exit status should my program return",
+        "sysexits(3) — DESCRIPTION: EX_USAGE — The command was used incorrectly, e.g., with the wrong number of arguments.",
+        "sysexits(3) — preferable exit codes for programs — DESCRIPTION: EX_USAGE — The command was used incorrectly, e.g., with the wrong number of arguments.",
+    ),
+];
+
+#[cfg(have_onnx_model)]
+fn run() -> anyhow::Result<()> {
     use man_embed::{BgeSmall, Embedder};
 
-    let models = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("models/bge-small-en-v1.5/tokenizer.json");
-    let started = std::time::Instant::now();
-    let embedder = BgeSmall::new(&models)?;
-    eprintln!("loaded {} in {:?}", embedder.model_id(), started.elapsed());
+    let embedder = BgeSmall::new(&tokenizer)?;
 
-    // `--bench N` measures throughput on passages the size of real ones,
-    // because the first full build's cost is the number that decides whether
-    // the CPU backend is usable at all.
-    let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("--bench") {
-        let count: usize = args.next().and_then(|n| n.parse().ok()).unwrap_or(256);
-        let corpus: Vec<String> = (0..count)
-            .map(|i| {
-                let (_, text) = PASSAGES[i % PASSAGES.len()];
-                format!("{text} (passage {i})")
-            })
-            .collect();
-        let started = std::time::Instant::now();
-        let vectors = embedder.embed_passages(&corpus)?;
-        let elapsed = started.elapsed();
-        let rate = count as f64 / elapsed.as_secs_f64();
-        println!(
-            "{count} passages in {elapsed:?} = {rate:.1}/s; \
-             300,000 would take {:.1} min",
-            300_000.0 / rate / 60.0
-        );
-        assert_eq!(vectors.len(), count);
-        return Ok(());
-    }
-
-    let passages: Vec<String> = PASSAGES.iter().map(|(_, text)| text.to_string()).collect();
-    let started = std::time::Instant::now();
-    let vectors = embedder.embed_passages(&passages)?;
-    eprintln!(
-        "embedded {} passages in {:?} ({:.1}/s)",
-        passages.len(),
-        started.elapsed(),
-        passages.len() as f64 / started.elapsed().as_secs_f64()
+    println!(
+        "{:<44} {:>9} {:>9} {:>8}",
+        "query", "today", "+summary", "delta"
     );
-
-    for query in QUERIES {
-        let q = embedder.embed_query(query)?;
-        let mut scored: Vec<(f32, &str)> = vectors
-            .iter()
-            .zip(PASSAGES)
-            .map(|(v, (label, _))| (dot(&q, v), *label))
-            .collect();
-        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-        println!("\n=== {query:?}");
-        for (score, label) in scored.iter().take(4) {
-            println!("  {score:.4}  {label}");
+    let mut better = 0;
+    let mut total = 0.0f32;
+    for (query, today, enriched) in CASES {
+        let question = embedder.embed_query(query)?;
+        let both = embedder.embed_passages(&[today.to_string(), enriched.to_string()])?;
+        let before = cosine(&question, &both[0]);
+        let after = cosine(&question, &both[1]);
+        if after > before {
+            better += 1;
         }
+        total += after - before;
+        let clipped: String = query.chars().take(43).collect();
+        println!(
+            "{clipped:<44} {before:>9.4} {after:>9.4} {:>+8.4}",
+            after - before
+        );
     }
+    println!(
+        "\n{better} of {} improved, mean delta {:+.4}",
+        CASES.len(),
+        total / CASES.len() as f32
+    );
     Ok(())
 }
 
 #[cfg(have_onnx_model)]
-fn dot(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let left: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let right: f32 = b.iter().map(|x| x * x).sum::<f32>().sqrt();
+    dot / (left * right).max(f32::EPSILON)
 }
-
-#[cfg(have_onnx_model)]
-const QUERIES: &[&str] = &[
-    "set file permissions recursively",
-    "throttle bandwidth during transfer",
-    "extract an archive without the leading directory",
-    "what does exit status 2 mean",
-];
-
-/// Real text, reduced, from pages on this host. The labels are what a correct
-/// answer looks like.
-#[cfg(have_onnx_model)]
-const PASSAGES: &[(&str, &str)] = &[
-    (
-        "chmod(1) DESCRIPTION",
-        "chmod(1) — DESCRIPTION: The chmod utility modifies the file mode bits of the listed files. The -R option changes the modes of the file hierarchy rooted in each file operand, descending into directories.",
-    ),
-    (
-        "curl(1) OPTIONS --limit-rate",
-        "curl(1) — OPTIONS: --limit-rate <speed> Specify the maximum transfer rate you want curl to use, for both downloads and uploads. This feature is useful if you have a limited pipe and would like your request not to use your entire bandwidth.",
-    ),
-    (
-        "bsdtar(1) OPTIONS --strip-components",
-        "bsdtar(1) — OPTIONS: --strip-components count Remove the specified number of leading path elements. Pathnames with fewer elements will be silently skipped.",
-    ),
-    (
-        "bash(1) EXIT STATUS",
-        "bash(1) — EXIT STATUS: The exit status of an executed command is the value returned by the waitpid system call. Exit statuses fall between 0 and 255. A status of 2 indicates incorrect usage.",
-    ),
-    ("ls(1) NAME", "ls(1) — NAME: ls — list directory contents"),
-    (
-        "zip_file_set_comment(3) NAME",
-        "zip_file_set_comment(3) — NAME: zip_file_set_comment — set comment for file in zip",
-    ),
-    (
-        "openssl(1) NAME",
-        "openssl(1) — NAME: openssl — OpenSSL command line program for cryptography",
-    ),
-];
