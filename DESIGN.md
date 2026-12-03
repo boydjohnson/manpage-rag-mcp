@@ -2127,7 +2127,13 @@ is a more likely answer than `gh-search-repos(1)`.
    has to be got right once: `chunk_id` hashes a name, and §3.4 says
    resolving duplicates first is what makes that safe, so re-admitting
    duplicates means hashing the passage text instead. That is a re-key of
-   285,875 vectors rather than a re-embed.
+   285,875 vectors rather than a re-embed, and it pays for itself without
+   environments: 4,554 of the 20,491 pages left after §3.3's fold hold bytes
+   identical to another indexed page — 117 ncurses `*_sp` pages, four Tcl
+   families, the `xdr*` and `xpc_*` families — and neither a symlink nor an
+   include explains one of them. Environments are also registerable over MCP,
+   so another host's manual tree can be copied in and asked about, which is
+   what makes `extends` optional and provenance decide trust.
 
 ### 10.4 What the set cannot do
 
@@ -2153,9 +2159,12 @@ show — and the argument held as long as the only alternative was eight
 near-identical hits for one question.
 
 The proposal is to stop treating the host's `manpath` as the corpus and make
-it one *environment* among several: an environment is a name and an ordered
-list of roots (n → m), every environment implicitly extends `system`
-(`/usr/share/man`), and a query is answered inside one.
+it one *environment* among several: an environment is a name, an ordered list
+of roots (n → m), and optionally another environment it extends — `system`
+(`/usr/share/man`) for a toolchain on this machine, nothing at all for a tree
+copied from another host. A query is answered inside one. Environments are
+discovered from `manpath` and registerable over MCP, which is the case that
+decides most of the shape and is taken up at the end of this section.
 
 #### What shadowing is actually throwing away
 
@@ -2214,6 +2223,27 @@ vector store becomes content-addressed, and a passage is embedded once, ever.
 The 2,948 byte-identical copies then cost nothing without `resolve()` having
 to notice them.
 
+And content addressing turns out to pay for itself without environments at
+all. Of the 20,491 pages the index holds *after* §3.3's alias folding, there
+are only **15,937 distinct contents**: 4,554 pages — 22.2% — hold bytes
+identical to another indexed page, and neither a symlink nor a `.so` explains
+any of them. They are separate files with the same bytes, which is how several
+projects document a family of functions:
+
+| pages | what |
+| --- | --- |
+| 117 | ncurses' `*_sp` pages in `3x` — `baudrate_sp`, `beep_sp`, … |
+| 64 | the RPC `auth*` pages in `3` |
+| 42, 35, 31, 28 | four Tcl/Tk families in `3tcl` |
+| 33 | the `xdr*` pages in `3` |
+| 28 | the `xpc_*` pages in `3` |
+
+That is larger than the `.so` fold this session just landed (3,586 pages), and
+it is invisible to both existing mechanisms: `resolve()` folds by inode and by
+include, and these families share neither. A content-addressed chunk id
+collapses them for free, which means the embedder stops paying for 4,554
+pages' worth of passages it has already seen.
+
 The migration is the part worth stating precisely, because it sounds more
 expensive than it is: **it is a re-key, not a re-embed.** An embedding depends
 only on the passage text, the text is already in SQLite (`chunks.body` and the
@@ -2253,12 +2283,53 @@ claims(env_id, name, section, content_id, canonical)
 The move is `pages` splitting into `contents` (bytes, chunked once) and
 `claims` (which environment calls it what). Resolution — §3.4's manpath order,
 §3.3's alias folding — happens per environment and lands in `claims`. Roughly
-71,000 claim rows on this host if every environment extends `system`, which is
-a few MB of SQLite and no vectors at all.
+71,000 claim rows on this host if every discovered environment extends
+`system`, which is a few MB of SQLite and no vectors at all.
 
-`search_man` gains an optional `environment`; omitted, it means the
-environment the indexer ran in, so a caller that says nothing sees exactly
-today's behaviour. A `list_environments` tool says what the names are.
+#### Environments are registered over MCP, not only discovered
+
+Discovery from `manpath` is the default and not the whole story. The case that
+settles the shape is a second machine: copy a host's manual tree to
+`/tmp/that-host/man` over `ssh`, register it, and ask questions about *that*
+host's tools. Nothing about that tree is on this machine's `manpath`, and no
+heuristic will ever find it.
+
+So the environment set is persisted state the client can change, and §6 gains:
+
+| tool | |
+| --- | --- |
+| `list_environments` | the names, their roots, page counts, and which is the default |
+| `register_environment` | a name and an ordered list of roots |
+| `forget_environment` | drops the claims; contents shared with another environment stay |
+| `reindex_man_pages` | gains an optional `environment` — index just the new one |
+
+and `search_man`, `get_man_section`, `lookup_flag` and `get_see_also` gain an
+optional `environment`. Omitted, it means the environment the indexer ran in,
+so a caller that says nothing sees exactly today's behaviour.
+
+Two corrections to what is written above, both forced by that case:
+
+- **"Every environment extends `system`" is wrong as a rule.** It is right for
+  a toolchain on this machine — Homebrew's pages plus the system's is what a
+  shell with Homebrew on its PATH actually sees. It is exactly wrong for
+  another host, where inheriting this machine's `/usr/share/man` would answer
+  questions about that host's `bash(1)` out of this host's manual, silently
+  and plausibly. So `extends` is a per-environment field, defaulting to
+  `system` for a discovered environment and to nothing for a registered one.
+- **A registered tree is an untrusted tree.** §3.3 already has the policy and
+  the reason: `ManParser::untrusted()` confines includes to the page's own
+  manual root and refuses to traverse symlinks out of it. A tree that arrived
+  over `scp` from somewhere else is precisely the case that was written for,
+  so trust follows provenance — discovered roots are the host's own, anything
+  registered is not, unless the caller says otherwise.
+
+One thing to decide before this ships rather than after: `register_environment`
+takes a path and the server then reads and indexes what is there, so the index
+will hold searchable excerpts of whatever it was pointed at. The parser only
+chunks man-shaped files, which bounds the damage but does not bound the
+reading. Requiring the directory to contain at least one `manN` subdirectory,
+and recording every registration with its roots, is the cheap version of
+making that legible.
 
 #### What this cannot be scored against
 
