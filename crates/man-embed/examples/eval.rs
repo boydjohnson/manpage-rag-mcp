@@ -3,6 +3,12 @@
 //!     cargo run --release -p man-embed --example eval -- <index-dir> [--verbose]
 //!     cargo run --release -p man-embed --example eval -- <index-dir> --sweep
 //!     cargo run --release -p man-embed --example eval -- <index-dir> --filters
+//!     cargo run --release -p man-embed --example eval -- <index-dir> --misdirect
+//!
+//! `--misdirect` is the other half of `--filters`: it derives a too-narrow
+//! filter and a plainly wrong one from each case and scores those, because
+//! §16's filters all come from the answer key and are therefore always
+//! right. §17.
 //!
 //! `--filters` scores the chosen set twice, once as written and once with
 //! its section filters stripped, which is the only way to say what §13's
@@ -102,6 +108,10 @@ fn main() -> anyhow::Result<()> {
     if args.iter().any(|arg| arg == "--filters") {
         let (label, cases) = chosen_cases(&args);
         return filters(dir, verbose, &label, cases);
+    }
+    if args.iter().any(|arg| arg == "--misdirect") {
+        let (label, cases) = chosen_cases(&args);
+        return misdirect(dir, verbose, &label, cases);
     }
     if args.iter().any(|arg| arg == "--depth") {
         return depth(dir);
@@ -1104,6 +1114,224 @@ fn filters(
         for (intent, was, now) in &moved {
             let arrow = if now < was { "up" } else { "down" };
             println!("  {arrow:>4}  {was} -> {now}  {intent}");
+        }
+    }
+    Ok(())
+}
+
+/// Score a set under a right filter, a narrow one and a wrong one.
+///
+/// §16.4 measured what confinement is worth when the caller's filter is
+/// correct, and §16.6 recorded what it could not see: these filters come
+/// from the answer key, so they are always right. This is the other half.
+/// Both ways of being wrong are derived mechanically from the cases rather
+/// than written by hand, because writing 38 wrong filters would be choosing
+/// which wrong answers to measure.
+///
+/// Recall under a misdirected filter is zero by construction — no accepted
+/// page is inside the window — so the number to read there is not recall
+/// but `outside`, and the probe beside it: how many of those cases the
+/// unconfined semantic half still reaches, which is what §12.4's leak was
+/// accidentally rescuing.
+#[cfg(not(have_onnx_model))]
+fn misdirect(
+    _dir: &str,
+    _verbose: bool,
+    _label: &str,
+    _cases: Vec<man_index::eval::Case>,
+) -> anyhow::Result<()> {
+    eprintln!("no model: see crates/man-embed/models/README.md");
+    Ok(())
+}
+
+#[cfg(have_onnx_model)]
+fn misdirect(
+    dir: &str,
+    verbose: bool,
+    label: &str,
+    cases: Vec<man_index::eval::Case>,
+) -> anyhow::Result<()> {
+    use man_embed::BgeSmall;
+    use man_index::ManIndex;
+    use man_index::eval;
+    use man_index::query::DEFAULT_SEARCH_LIMIT;
+
+    let dir = std::path::Path::new(dir);
+    if !cases.iter().any(|case| case.is_filtered()) {
+        println!(
+            "{label}: this set asks no filtered questions, so there is no \
+             filter to get wrong"
+        );
+        return Ok(());
+    }
+
+    let blind = eval::unfiltered(&cases);
+    let narrow = eval::narrowed(&cases);
+    let wrong = eval::misdirected(&cases);
+
+    // Each variant speaks for a different part of the set — a case already
+    // naming one group cannot be narrowed, a case straddling section 1
+    // cannot be coherently misdirected — so each comparison is drawn over
+    // the cases it applies to. Mixing them would put a question asked three
+    // ways in one row with a question asked two.
+    let narrowable: Vec<usize> = (0..cases.len())
+        .filter(|at| narrow[*at].sections != cases[*at].sections)
+        .collect();
+    let misdirectable: Vec<usize> = (0..cases.len())
+        .filter(|at| wrong[*at].is_filtered())
+        .collect();
+    println!(
+        "{} {label} cases at {DEFAULT_SEARCH_LIMIT}: {} can be narrowed, {} \
+         can be misdirected",
+        cases.len(),
+        narrowable.len(),
+        misdirectable.len()
+    );
+
+    let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("models/bge-small-en-v1.5/tokenizer.json");
+    let embedder = BgeSmall::new(&tokenizer)?;
+    let store = open_store(dir, embedder)?;
+    let index = ManIndex::open(dir.join("index"))?.with_semantic(Box::new(store));
+
+    let pick = |set: &[man_index::eval::Case], keep: &[usize]| -> Vec<man_index::eval::Case> {
+        keep.iter().map(|at| set[*at].clone()).collect()
+    };
+    let table = |title: &str,
+                 rows: Vec<(&str, Vec<man_index::eval::Case>)>|
+     -> anyhow::Result<Vec<(String, man_index::eval::Report)>> {
+        println!("\n{title}");
+        println!(
+            "{:<26} {:>8} {:>8} {:>8} {:>10} {:>9}",
+            "filter sent", "scored", "found", "recall", "MRR", "outside"
+        );
+        let mut out = Vec::new();
+        for (name, set) in rows {
+            let report = eval::score(&index, &set, DEFAULT_SEARCH_LIMIT)?;
+            println!(
+                "{name:<26} {:>8} {:>8} {:>7.1}% {:>10.3} {:>9}",
+                report.scored,
+                report.found,
+                report.recall() * 100.0,
+                report.mrr,
+                report.outside
+            );
+            out.push((name.to_string(), report));
+        }
+        Ok(out)
+    };
+
+    let narrowing = table(
+        &format!(
+            "=== over the {} cases that can be narrowed",
+            narrowable.len()
+        ),
+        vec![
+            ("none", pick(&blind, &narrowable)),
+            ("right (§16)", pick(&cases, &narrowable)),
+            ("narrow: one real group", pick(&narrow, &narrowable)),
+        ],
+    )?;
+
+    let misdirection = table(
+        &format!(
+            "=== over the {} cases that can be misdirected",
+            misdirectable.len()
+        ),
+        vec![
+            ("none", pick(&blind, &misdirectable)),
+            ("right (§16)", pick(&cases, &misdirectable)),
+            ("wrong: no real group", pick(&wrong, &misdirectable)),
+        ],
+    )?;
+
+    // Under a misdirected filter every accepted page is outside the window,
+    // so `found` is zero unless the confinement leaks. That makes this the
+    // one row where recall is a contract check rather than a quality
+    // measure, and it is stated as one.
+    let (_, wrong_report) = &misdirection[2];
+    if wrong_report.found == 0 && wrong_report.outside == 0 {
+        println!(
+            "\nthe wrong filter is honoured exactly: no answer found, no hit \
+             outside it. The caller got what they asked for, which was nothing."
+        );
+    } else {
+        println!(
+            "\nthe confinement LEAKS: {} answers found and {} hits outside the \
+             filter, where a misdirected question admits neither",
+            wrong_report.found, wrong_report.outside
+        );
+    }
+
+    // Two things from one probe, both asked of the semantic half with
+    // nothing confining it at all. First: how many of these questions it
+    // still reaches, which is what §12.4's leak was accidentally rescuing.
+    // Second: how much of its unconfined window lands outside the caller's
+    // filter — the evidence the index already holds that the filter is
+    // wrong. That second one is run against the right filters too, because
+    // a signal that fires on both says nothing.
+    println!(
+        "\n=== the unconfined semantic half, on the same {} cases",
+        misdirectable.len()
+    );
+    let reached =
+        eval::unconfined_reach(&index, &pick(&wrong, &misdirectable), DEFAULT_SEARCH_LIMIT)?;
+    println!(
+        "reaches an accepted page for {} of {}, which is an upper bound on \
+         what §12.4's leak rescued: the pre-§13 answer fused this list with a \
+         confined lexical one, and fusion could still rank it out of the top \
+         {DEFAULT_SEARCH_LIMIT}.",
+        reached.reached, reached.asked
+    );
+
+    // Could the index have warned instead of leaking? It knows where its
+    // own unconfined best answers are, so a filter that excludes all of
+    // them is suspect. Measured against both filter kinds, because a
+    // signal that fires as often on a right filter as a wrong one is not a
+    // signal.
+    println!(
+        "\n{:<26} {:>14} {:>16}",
+        "filter it is judged by", "mean outside", "all outside"
+    );
+    for (name, set) in [
+        ("right (§16)", pick(&cases, &misdirectable)),
+        ("wrong: no real group", pick(&wrong, &misdirectable)),
+    ] {
+        let reach = eval::unconfined_reach(&index, &set, DEFAULT_SEARCH_LIMIT)?;
+        println!(
+            "{name:<26} {:>13.1}% {:>11} of {:<3}",
+            reach.outside_mean * 100.0,
+            reach.all_outside,
+            reach.asked
+        );
+    }
+
+    if verbose {
+        println!("\n=== narrowing, case by case");
+        for (before, after) in narrowing[1].1.outcomes.iter().zip(&narrowing[2].1.outcomes) {
+            if before.skipped {
+                continue;
+            }
+            match (before.rank, after.rank) {
+                (Some(was), None) => println!("  -  was rank {was}  {}", after.intent),
+                (None, Some(now)) => println!("  +  now rank {now}  {}", after.intent),
+                (Some(was), Some(now)) if was != now => {
+                    let arrow = if now < was { "up" } else { "down" };
+                    println!("  {arrow:>4}  {was} -> {now}  {}", after.intent);
+                }
+                _ => {}
+            }
+        }
+        println!("\n=== what a misdirected question got back instead");
+        for outcome in &misdirection[2].1.outcomes {
+            if outcome.skipped {
+                continue;
+            }
+            println!(
+                "  ?  {}\n       top: {}",
+                outcome.intent,
+                outcome.top.as_deref().unwrap_or("nothing")
+            );
         }
     }
     Ok(())

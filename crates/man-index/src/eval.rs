@@ -39,6 +39,7 @@
 
 use crate::ManIndex;
 use crate::Result;
+use crate::meta;
 use crate::query::{SearchRequest, SectionFilter};
 use man_parser::Section;
 
@@ -587,6 +588,176 @@ pub fn unfiltered(cases: &[Case]) -> Vec<Case> {
     cases.iter().map(Case::unfiltered).collect()
 }
 
+/// The same cases, asked one group too narrow.
+///
+/// §16's filters are all *correct*: each admits every page its case accepts,
+/// so §16.4's +8 is what confinement is worth to a caller who knows the
+/// shape of the answer. This is the first of the two ways to be wrong, and
+/// the milder one: the caller names a real part of the answer and excludes
+/// the rest. A case accepting `kill(1)`, `kill(2)` and `signal(3)` asked
+/// under `sections 1` can still be answered — by `kill(1)` — so unlike
+/// [`misdirected`] the recall here is not settled by construction, and
+/// whether tighter confinement outweighs the lost answers is a real
+/// question rather than an arithmetic one.
+///
+/// The surviving group is the lowest, which is a choice and not a
+/// principle: it makes the variant deterministic, and on this set the
+/// lowest group is the one a caller is likeliest to reach for, since
+/// section 1 is where somebody who has not decided between a command and a
+/// system call usually looks first. Cases that already name one group are
+/// returned unchanged and are counted as such by the harness, because they
+/// cannot be narrowed without becoming [`misdirected`] instead.
+pub fn narrowed(cases: &[Case]) -> Vec<Case> {
+    cases
+        .iter()
+        .map(|case| {
+            let mut groups: Vec<u8> = case.accept.iter().filter_map(|(_, s)| s.group()).collect();
+            groups.sort_unstable();
+            match groups.first() {
+                Some(lowest) if case.is_filtered() => Case {
+                    sections: vec![SectionFilter::Group(*lowest)],
+                    headings: Vec::new(),
+                    ..case.clone()
+                },
+                _ => case.clone(),
+            }
+        })
+        .collect()
+}
+
+/// The same cases, asked in a section that holds none of their answers.
+///
+/// The other way to be wrong, and the one §16.6 says confinement should
+/// make worse: the caller has misjudged the *kind* of answer, so every page
+/// that could answer them is outside the window they asked for. Recall is
+/// therefore zero by construction and is not the measurement — what is
+/// being measured is whether the index honours the mistake, and what the
+/// old leak (§12.4) was accidentally rescuing when it did not.
+///
+/// The mistake is the command/API confusion, because that is the one a
+/// caller actually makes and the only one this corpus makes plausible:
+///
+///   * answers all in section 1 → asked in section 2, by somebody who
+///     thinks they want a system call;
+///   * no answer in section 1 → asked in section 1, by somebody who thinks
+///     they want a command.
+///
+/// A case whose answers straddle section 1 and something else has no
+/// coherent single mistake of this kind — any group excluding the section-1
+/// answer still admits the other, or the reverse — so it is returned
+/// **unfiltered** and [`Case::is_filtered`] reports that, letting the
+/// harness count how much of the set this variant can speak for rather than
+/// inventing an implausible mistake to fill it out. On the bundled
+/// paraphrase set that is 24 of 38.
+pub fn misdirected(cases: &[Case]) -> Vec<Case> {
+    cases
+        .iter()
+        .map(|case| {
+            let groups: Vec<u8> = case.accept.iter().filter_map(|(_, s)| s.group()).collect();
+            let wrong = match (
+                groups.contains(&1),
+                groups.iter().all(|group| *group == 1),
+                groups.is_empty(),
+            ) {
+                (_, _, true) => None,
+                (false, _, _) => Some(1),
+                (true, true, _) => Some(2),
+                // Section 1 and something else: no single wrong group
+                // excludes both halves of the answer.
+                (true, false, _) => None,
+            };
+            match wrong {
+                Some(group) if case.is_filtered() => Case {
+                    sections: vec![SectionFilter::Group(group)],
+                    headings: Vec::new(),
+                    ..case.clone()
+                },
+                _ => case.unfiltered(),
+            }
+        })
+        .collect()
+}
+
+/// What the semantic half reaches when nothing confines it.
+///
+/// `PartialEq` but not `Eq`: [`Self::outside_mean`] is a float.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Reach {
+    /// Cases the probe could ask: filtered, and answerable on this host.
+    pub asked: usize,
+    pub skipped: usize,
+    /// Cases with an accepted page in the unconfined semantic top `limit`.
+    pub reached: usize,
+    /// Mean share of the unconfined window that falls outside the caller's
+    /// own filter.
+    ///
+    /// Not a quality measure: a *signal*. §17 shows that a misdirected
+    /// filter costs a caller everything, and this is the evidence the index
+    /// already holds about it — if the best unconfined answers all sit in
+    /// sections the caller excluded, the filter is probably wrong. Whether
+    /// the signal separates a wrong filter from a right one is the question
+    /// §17.4 asks of it, and it is asked rather than assumed.
+    pub outside_mean: f32,
+    /// Cases where *every* hit in the unconfined window is outside the
+    /// filter: the sharp form of the same signal.
+    pub all_outside: usize,
+}
+
+/// How many cases the semantic half answers with no confinement at all.
+///
+/// This exists to price §12.4's leak. Before §13 the semantic list was
+/// asked for its own global best and fused in whole, so a caller who
+/// confined a query to the wrong section was partly *rescued* by the bug:
+/// the list that decided the answer had never heard of their filter. §16.4
+/// measured what sealing that leak bought on correct filters; this is the
+/// other side of the same ledger, and §17 is where the two meet.
+///
+/// It is an upper bound on the rescue rather than the rescue itself. The
+/// pre-§13 answer was the *fusion* of an unconfined semantic list with a
+/// confined lexical one, and fusion can rank an answer out of the top
+/// `limit` that the semantic list had inside it. So a case this reports as
+/// reached is a case the leak *could* have rescued; §17.3 states the exact
+/// figure from a run with the confinement removed, and it is lower.
+pub fn unconfined_reach(index: &ManIndex, cases: &[Case], limit: usize) -> Result<Reach> {
+    let mut reach = Reach::default();
+    let mut outside_total = 0.0f32;
+    for case in cases.iter().filter(|case| case.is_filtered()) {
+        let accepted = accepted(index, case)?;
+        if accepted.is_empty() {
+            reach.skipped += 1;
+            continue;
+        }
+        reach.asked += 1;
+        let hits = index.semantic_search(&case.intent, limit)?;
+        let ids: Vec<String> = hits.iter().map(|hit| hit.chunk_id.clone()).collect();
+        let rows = index.chunks(&ids)?;
+        if ids.iter().any(|id| {
+            rows.get(id)
+                .is_some_and(|row| Case::answers(&accepted, &row.page_name, &row.section))
+        }) {
+            reach.reached += 1;
+        }
+        let seen: Vec<&meta::ChunkRow> = ids.iter().filter_map(|id| rows.get(id)).collect();
+        if seen.is_empty() {
+            continue;
+        }
+        let outside = seen
+            .iter()
+            .filter(|row| case.outside(&row.section, &row.heading))
+            .count();
+        outside_total += outside as f32 / seen.len() as f32;
+        if outside == seen.len() {
+            reach.all_outside += 1;
+        }
+    }
+    reach.outside_mean = if reach.asked == 0 {
+        0.0
+    } else {
+        outside_total / reach.asked as f32
+    };
+    Ok(reach)
+}
+
 /// How many of these hits share their score with another hit.
 fn tied_hits(hits: &[crate::query::SearchHit]) -> usize {
     let mut tied = 0;
@@ -795,6 +966,82 @@ mod tests {
         assert!(case.outside(&Section::new("2"), "NOTES"));
         // An unfiltered case cannot be breached: it asked for everything.
         assert!(!case.unfiltered().outside(&Section::new("8"), "BUGS"));
+    }
+
+    #[test]
+    fn narrowing_keeps_one_of_the_answers_reachable() {
+        let cases = parse("stop a program = kill(1) kill(2) signal(3) | sections 1,2,3").unwrap();
+        let narrow = narrowed(&cases);
+        assert_eq!(narrow[0].sections, vec![SectionFilter::Group(1)]);
+        assert!(
+            narrow[0]
+                .accept
+                .iter()
+                .any(|(_, section)| narrow[0].sections[0].matches(section)),
+            "a narrowed filter is the mild mistake precisely because one \
+             answer survives it; a variant that excluded them all would be \
+             measuring misdirection instead"
+        );
+        // Already one group: nothing to narrow, and narrowing it further
+        // would make it the other variant.
+        let single = parse("lock a file = flock(2) | sections 2").unwrap();
+        assert_eq!(narrowed(&single)[0].sections, single[0].sections);
+    }
+
+    #[test]
+    fn misdirection_excludes_every_answer_or_declines_to_guess() {
+        // All in section 1: the caller thought they wanted a syscall.
+        let command = parse("how much room = du(1) | sections 1").unwrap();
+        let wrong = misdirected(&command);
+        assert_eq!(wrong[0].sections, vec![SectionFilter::Group(2)]);
+
+        // Nothing in section 1: the caller thought they wanted a command.
+        let api = parse("lock a file = flock(2) lockf(3) | sections 2,3").unwrap();
+        let wrong = misdirected(&api);
+        assert_eq!(wrong[0].sections, vec![SectionFilter::Group(1)]);
+
+        for case in [&misdirected(&command)[0], &misdirected(&api)[0]] {
+            assert!(
+                case.accept
+                    .iter()
+                    .all(|(_, section)| !case.sections[0].matches(section)),
+                "a misdirected filter has to exclude every answer, or the \
+                 cost it measures is diluted by the cases it still admits"
+            );
+        }
+
+        // Straddling section 1: no single wrong group excludes both halves,
+        // so the variant declines rather than inventing a mistake nobody
+        // makes.
+        let mixed = parse("stop a program = kill(1) kill(2) | sections 1,2").unwrap();
+        assert!(
+            !misdirected(&mixed)[0].is_filtered(),
+            "declined, and visibly so, because the harness counts how much \
+             of the set this variant can speak for"
+        );
+    }
+
+    /// The bundled set, so the recorded coverage is asserted and not just
+    /// written down.
+    #[test]
+    fn the_misdirected_variant_speaks_for_most_of_the_paraphrase_set() {
+        let paraphrases = paraphrases();
+        let wrong = misdirected(&paraphrases);
+        let spoken = wrong.iter().filter(|case| case.is_filtered()).count();
+        assert_eq!(spoken, 24, "DESIGN.md §17 reports 24 of 38");
+        for (case, original) in wrong.iter().zip(&paraphrases) {
+            assert_eq!(case.accept, original.accept, "the answer key is fixed");
+            if !case.is_filtered() {
+                continue;
+            }
+            assert!(
+                case.accept
+                    .iter()
+                    .all(|(_, section)| !case.sections[0].matches(section)),
+                "{:?} can still be answered under its wrong filter",
+                case.intent
+            );
+        }
     }
 
     #[test]

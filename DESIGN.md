@@ -4297,3 +4297,185 @@ deliberately mistaken filters is the measurement that would.
 Related, and not addressed: nothing warns a caller that their filter is
 probably wrong, though the index is in a position to notice — the same query
 run unconfined would put its best answers in a section the caller excluded.
+§17 measures both, and the warning turns out to be the harder half.
+
+## 17. What a wrong filter costs
+
+§16.6 named the gap: §16's filters all come from the answer key, so they are
+always right, and nothing said what confinement does to a caller who
+misjudges the shape of the answer. There are two ways to get a section
+filter wrong and they are not the same mistake, so `eval --misdirect`
+derives both from the cases rather than asking me to write 76 wrong filters
+by hand — which would have meant choosing which wrong answers to measure.
+
+- **narrow**: the caller names a real part of the answer and excludes the
+  rest. `eval::narrowed` keeps the lowest group a case's answers occupy, so
+  "ask a program to stop politely" — `kill(1)`, `kill(2)`, `signal(3)` —
+  becomes `sections 1`, answerable by `kill(1)` alone. Recall is not settled
+  by construction here, which is what makes it worth scoring. 22 of 38 cases
+  can be narrowed; the other 16 already name one group.
+- **misdirected**: the caller has the *kind* of answer wrong, so no accepted
+  page is inside the window. `eval::misdirected` makes the command/API
+  confusion, because it is the one a caller actually makes: answers all in
+  section 1 are asked in section 2, and answers with nothing in section 1
+  are asked in section 1. A case straddling section 1 and something else has
+  no coherent single mistake of this kind, so the variant declines rather
+  than inventing one, and the harness reports how much of the set it speaks
+  for: 24 of 38.
+
+Each comparison is drawn over the cases it applies to. Putting a question
+asked three ways in one row with a question asked two would make the
+denominators lie.
+
+### 17.1 Narrowing is close to free
+
+Over the 22 narrowable cases:
+
+| filter sent | found | recall@6 | MRR@6 | outside |
+|---|---|---|---|---|
+| none | 3 | 13.6% | 0.057 | 0 |
+| right (§16) | 9 | 40.9% | 0.220 | 0 |
+| narrow: one real group | 8 | 36.4% | 0.223 | 0 |
+
+One case of 22, and MRR does not move at all — 0.220 against 0.223, which is
+a tenth of this set's floor. Case by case it is not a wash but a trade: four
+answers moved *up*, two of them to rank 1; one was found that the correct
+filter missed; two moved down and two were lost outright.
+
+The two losses are worth decomposing, because they are not the same loss and
+the second one is a property of confinement that is easy to get wrong:
+
+- "make a big empty file without writing all the bytes" was answered by
+  `mkfile(8)` at rank 3. `sections 1` excludes it, and the section-1 answer
+  that survives, `truncate(1)`, was never in reach at all — semantic rank
+  292 of 88,661. The narrowing removed the only answer the index could find.
+- "get a scratch filename nothing else will pick at the same moment" was
+  answered by `mkstemp(3)` at rank 2, which `sections 1` also excludes. But
+  `mktemp(1)` survives the narrowing, and it was at rank 6 under the correct
+  filter — inside the window. Narrowing pushed it *out*, to fused rank 8.
+
+That second one says something the first does not. Confinement is not
+deletion: it does not remove candidates from a fixed window, it hands the
+retriever a smaller corpus and gets a full window back. So tightening a
+filter refills the window with pages that were previously too deep to
+appear, and a surviving answer can be outranked by them. The repayment a
+tighter window offers is real in aggregate — four answers moved up here —
+but it is not owed to any particular case.
+
+So a caller who over-narrows pays for the answers they excluded and is
+repaid, on average, by a tighter window over the ones they kept. On this set
+the two effects very nearly cancel. The practical reading is that
+confinement is forgiving of a filter that is merely too tight, which is the
+common mistake, and that such a caller is still far better off than asking
+blind — 36.4% against 13.6%.
+
+### 17.2 Misdirection is total
+
+Over the 24 misdirectable cases:
+
+| filter sent | found | recall@6 | MRR@6 | outside |
+|---|---|---|---|---|
+| none | 8 | 33.3% | 0.227 | 0 |
+| right (§16) | 16 | 66.7% | 0.438 | 0 |
+| wrong: no real group | **0** | **0.0%** | 0.000 | 0 |
+
+Zero found and zero outside: the wrong filter is honoured exactly. The
+caller got precisely what they asked for, which was nothing.
+
+Recall here is a contract check and not a quality measure — no accepted page
+is inside the window, so anything above zero would mean the confinement
+leaks. What the table does say is the size of the mistake: eight of these
+questions are answered when no filter is sent at all, and all eight are lost
+by sending the wrong one.
+
+And the index does not fail quietly. Every misdirected query returned a full
+window of six confident-looking hits: "stop two programs from writing to the
+same file at the same time" confined to section 1 answers with `file(1)`;
+"collapse repeated lines down to one each" confined to section 2 answers
+with `shutdown(2)`. There is no emptiness for a caller to notice.
+
+### 17.3 The ledger, with §12.4 priced on the same cases
+
+§16.4 measured the pre-§13 state under correct filters. Running the same
+temporarily-unconfined build against these 24 gives the other column, and
+the two together are the whole trade:
+
+| | right filter | wrong filter |
+|---|---|---|
+| blind, no filter sent | 8 of 24 | 8 of 24 |
+| §12.4: unconfined, no guard | 9 of 24, 55 outside | 8 of 24, **77 outside** |
+| §13: confinement in both halves | **16 of 24**, 0 outside | **0 of 24**, 0 outside |
+
+Read the §12.4 row across. A wrong filter cost that build *nothing* — same
+eight answers as blind — for the simple reason that it was immune to the
+filter altogether, right or wrong. That immunity is what §16.4 priced at +1
+case when the filter was right. It is the same bug seen from the other side,
+and it bought safety only by not working.
+
+It was not even free as safety. Under a wrong filter the leaky build found
+the same eight answers but ranked them worse than asking blind did: MRR
+0.137 against 0.227. The confined lexical half still filled the top of the
+list with pages from the wrong section, so the answers the unconfined
+semantic half rescued arrived buried underneath them.
+
+So §13 turns +1/−0 into +8/−8, and the −8 is bounded: it is exactly the
+answers a blind query would have found, never more, because a filter can
+only remove candidates. The upper bound on what the old leak could have
+rescued is 5 of those 24 — that is how many of these questions the
+unconfined semantic half reaches in its own top 6, and it is an upper bound
+rather than the figure because fusion then had to rank them into a top 6
+shared with a confined lexical list, which §12.4's own MRR shows it often
+did not.
+
+Re-breaking confinement to soften a wrong filter would therefore trade eight
+sure cases for at most five, and give up the contract to do it. That is not
+the fix.
+
+### 17.4 The index could notice, but not well enough to say so
+
+The fix that would be worth having is a warning, and §16.6 said where the
+evidence is: the index knows where its own best *unconfined* answers are, so
+a filter excluding all of them is suspect. That is cheap to measure, so it
+was measured rather than proposed — on both filter kinds, because a signal
+that fires as often on a right filter as a wrong one is not a signal.
+
+| the unconfined window, judged by | mean share outside the filter | all of it outside |
+|---|---|---|
+| right (§16) | 53.5% | 5 of 24 |
+| wrong: no real group | 70.1% | 12 of 24 |
+
+It separates, and not nearly enough. The sharp form — every hit in the
+unconfined window outside the caller's filter — catches half the wrong
+filters and fires on a fifth of the correct ones. A warning with those
+numbers would cry wolf on one correct query in five while missing half the
+mistakes, which is worse than silence: a caller who learns to dismiss it
+loses the half it gets right.
+
+The reason it cannot do better is §14.5's open question, arriving again from
+a new direction. What would actually distinguish these two cases is not
+*where* the unconfined answers are but *how good* the confined ones are —
+"the best match inside section 1 is poor" is the true statement about a
+misdirected query, and the index cannot make it. `confidence()` is min-max
+within a list, so the top hit of every list normalizes to 1.0 and absolute
+match quality is not representable anywhere in the system. The retriever
+scores an answer against its own list and never against a standard.
+
+So: a wrong filter costs a caller everything that a blind query would have
+found, the mitigation that looks obvious does not work, and the mitigation
+that would work is blocked on the same missing calibration that §14 ran into
+from the fusion side. That is the strongest argument yet for taking §14.5
+on, and it is recorded here rather than acted on.
+
+### 17.5 What this still cannot see
+
+The misdirected variant speaks for 24 of 38 cases, and the 14 it declines
+are exactly the ones whose answers straddle the command/API line — which is
+to say the questions where a caller is *most* likely to be unsure of the
+kind of answer, and so most likely to filter wrongly. The measurement
+covers the clean mistake and skips the ambiguous one.
+
+Nor does any of this touch heading filters, for the reason §16.2 gives: none
+of these questions is about a heading. A heading filter is plausibly more
+dangerous than a section one — `headings OPTIONS` on a question answered in
+`DESCRIPTION` excludes the answer while looking entirely reasonable — and
+nothing here measures it.
