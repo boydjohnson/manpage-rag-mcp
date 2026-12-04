@@ -1,0 +1,270 @@
+# What this workflow checks, and what it does not.
+#
+# It builds and tests the workspace on a checkout that has **no ONNX model**:
+# `crates/man-embed/models/bge-small-en-v1.5/model.onnx` is 127 MiB, is not in
+# the repository, and `crates/man-embed/build.rs` emits `cfg(have_onnx_model)`
+# only when it is on disk. Everything behind that cfg therefore compiles on a
+# developer machine and is absent here, and nothing before this file ever
+# checked the second case.
+#
+# It is not a hypothetical. On ddf387b, with no weights, on the pinned
+# toolchain below:
+#
+#   cargo test  --workspace --lib --bins --tests   ok, 253 passed
+#   cargo build --workspace --all-targets          exit 101, 15 errors
+#
+# The 15 errors are three examples in crates/man-embed/examples/ that call
+# gated helpers from ungated code: eval.rs (13x E0425, `chosen_cases`),
+# store.rs (E0433, `man_embed::BgeSmall`) and index.rs (E0061, the
+# `cfg(not(have_onnx_model))` stub of `build` takes one argument and the
+# caller passes two). So `--all-targets` is the whole point of the `test`
+# job, not a flourish: the first command above is green on exactly the tree
+# the second one fails on.
+#
+# So: a green run here means the workspace builds and its model-free tests pass
+# without the weights. It does **not** mean the encoder paths were exercised.
+# `tests/embed.rs` and `tests/store.rs` are whole-file `#![cfg(have_onnx_model)]`
+# and contribute zero tests here — the "model-gated suites" step below asserts
+# exactly that, so an empty suite stays visible instead of reading as a pass.
+# The measurements that need weights (DESIGN.md §9.x, §10.5) are a human's job
+# on a machine that has them; a 127 MiB download per run would not make them
+# any more trustworthy. There is deliberately no job that fetches the model.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    # Not the default `bash -e`: `-o pipefail` as well, so a cargo failure
+    # inside a pipeline is not masked by the exit status of `tee` or `grep`.
+    # Reading a cargo failure as success through a pipe is a mistake this
+    # project has already made once.
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: 3
+  RUST_BACKTRACE: 1
+  # The floor the lockfile actually permits, not the `rust-version` in the root
+  # Cargo.toml. That says 1.89, but the locked dependencies refuse it:
+  #
+  #   burn@0.22.1          requires rustc 1.95
+  #   cubecl-zspace@0.11.4 requires rustc 1.95
+  #   roaring@0.11.5       requires rustc 1.90.0
+  #
+  # so `cargo build` on 1.89 exits 101 before compiling a line of this
+  # workspace. Pinned rather than `stable` so a toolchain release cannot turn
+  # a run red on its own; bump this line deliberately.
+  RUST_VERSION: "1.95.0"
+
+jobs:
+  test:
+    name: build + test (no ONNX model; encoder paths not covered)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Confirm this checkout has no model weights
+        # The guard that gives the job's name its meaning. Without it, a model
+        # arriving in the tree by any route would silently turn this into a
+        # with-encoder build and the clean-clone break would stop being covered.
+        run: |
+          onnx=crates/man-embed/models/bge-small-en-v1.5/model.onnx
+          if [ -e "$onnx" ]; then
+            echo "::error::$onnx is present. This job must run without weights."
+            exit 1
+          fi
+          if git ls-files --error-unmatch "$onnx" > /dev/null 2>&1; then
+            echo "::error::$onnx is tracked by git. It is 127 MiB; see crates/man-embed/models/README.md."
+            exit 1
+          fi
+          echo "No weights present: man-embed builds with the encoder absent."
+
+      - name: Install Rust ${{ env.RUST_VERSION }}
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+          rustc --version
+          cargo --version
+
+      # Keyed on Cargo.lock and the rustc version, and prunes stale artifacts
+      # out of target/ so the cache does not grow without bound. Pinned by
+      # commit rather than by tag: v2.9.3.
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c
+        with:
+          key: no-model
+
+      # Three steps, because they establish different things and the break
+      # this workflow exists for lived in the gap between them.
+      #
+      # 1. the library and its test suites: is the code under test healthy?
+      # 2. every target, examples included: does a clean clone compile at all?
+      # 3. the brief's own command, over the whole lot.
+      #
+      # `--lib --bins --tests` runs first so that a broken *example* cannot
+      # hide the test count — which is exactly what a clean clone has needed:
+      # a tree where (1) is green and (2) is red is the failure mode here, and
+      # collapsing them into one step reports it as an undifferentiated red X.
+      - name: cargo test --workspace --lib --bins --tests
+        run: |
+          cargo test --workspace --lib --bins --tests 2>&1 \
+            | tee "$RUNNER_TEMP/test.log"
+
+      # `--all-targets` is the point, not a flourish. The clean-clone break was
+      # in an example, and `--lib --bins --tests` above walks straight past
+      # examples. This step is the one that catches it.
+      - name: cargo build --workspace --all-targets
+        run: cargo build --workspace --all-targets
+
+      - name: cargo test --workspace --all-targets
+        run: cargo test --workspace --all-targets
+
+      - name: Confirm the model-gated suites are empty, not failing
+        # `tests/embed.rs` and `tests/store.rs` are entirely
+        # `#![cfg(have_onnx_model)]`, so here they are empty test binaries.
+        # That is the correct behaviour on a clean checkout — skipped, not
+        # failed — but an empty suite and a passing suite look identical in a
+        # green check, so assert the emptiness out loud. If either ever reports
+        # tests, this job is no longer running without weights.
+        #
+        # `tests/trees.rs` is deliberately not in this list: it embeds an
+        # eight-dimensional stand-in encoder and runs with or without weights.
+        if: always()
+        run: |
+          for suite in embed store; do
+            count=$(cargo test -p man-embed --test "$suite" -- --list \
+                    | grep -c ': test$' || true)
+            echo "man-embed/tests/$suite.rs: $count tests"
+            if [ "$count" -ne 0 ]; then
+              echo "::error::tests/$suite.rs ran $count tests; it is gated on have_onnx_model and should be empty here."
+              exit 1
+            fi
+          done
+
+      - name: Summarise
+        if: always()
+        run: |
+          log="$RUNNER_TEMP/test.log"
+          [ -f "$log" ] || { echo "No test log: the build failed first." >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+          # `|| true`: with `-o pipefail` a grep that matches nothing fails
+          # the pipeline, and "no tests ran" is a summary to print, not a step
+          # to abort.
+          total=$( { grep -Eo '^test result: ok\. [0-9]+ passed' "$log" \
+                     | grep -Eo '[0-9]+' \
+                     | awk '{ n += $1 } END { print n + 0 }'; } || echo 0 )
+          {
+            echo "### Tests on a checkout with no ONNX model"
+            echo
+            echo "**${total} passed** (\`--lib --bins --tests\`)."
+            echo "\`tests/embed.rs\` and \`tests/store.rs\` are gated on"
+            echo "\`have_onnx_model\` and contribute none of them, so this number"
+            echo "is not evidence about the encoder."
+            echo
+            echo '```'
+            grep -E '^test result:' "$log" || echo "no test result lines"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  fmt:
+    name: cargo fmt --check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust ${{ env.RUST_VERSION }} with rustfmt
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt
+          rustup default "$RUST_VERSION"
+          cargo fmt --version
+      # No build and no cache: rustfmt parses, it does not compile.
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust ${{ env.RUST_VERSION }} with clippy
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
+          rustup default "$RUST_VERSION"
+          cargo clippy --version
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c
+        with:
+          key: clippy
+
+      # A gate, not advice. The expectation when this file was written was a
+      # backlog of pre-existing lints to grandfather in; there is none. On
+      # ddf387b, with no weights, clippy reports **zero** warnings across every
+      # library, binary and test suite in the workspace. The cheapest moment to
+      # hold a zero is while it is still zero, so this denies warnings outright
+      # rather than counting them and hoping someone reads the count.
+      #
+      # `-D warnings` denies rustc's own warnings too, not just clippy's, which
+      # is the intent. It is safe against lint drift because RUST_VERSION is
+      # pinned: a new clippy release cannot turn this red on its own.
+      - name: cargo clippy --workspace --lib --bins --tests -- -D warnings
+        run: cargo clippy --workspace --lib --bins --tests -- -D warnings
+
+      # Advisory, because today it cannot be measured. `--all-targets` reaches
+      # crates/man-embed/examples/, and on a checkout without weights those do
+      # not compile (the `test` job above reports it). Clippy therefore never
+      # gets to lint them, and a gate here would only restate that build
+      # failure in a second colour. The two warnings it does find — both
+      # `unused_imports`, in the examples that fail to build — are visible in
+      # the job summary.
+      #
+      # Drop `continue-on-error` and fold this into the step above once
+      # `cargo build --workspace --all-targets` is green.
+      - name: cargo clippy --workspace --all-targets (advisory)
+        continue-on-error: true
+        run: |
+          # Non-zero exit is expected while this is advisory, so the count
+          # below is the output that matters. The `|| true` must not hide a
+          # clippy that died outright: a crash produces no JSON and so reports
+          # zero warnings, which the "no diagnostics" branch calls out with
+          # stderr rather than passing silently.
+          cargo clippy --workspace --all-targets --message-format=json \
+            > "$RUNNER_TEMP/clippy.json" 2> "$RUNNER_TEMP/clippy.err" || true
+          lints=$(jq -r 'select(.reason == "compiler-message")
+                         | .message
+                         | select(.level == "warning")
+                         | .code.code // "uncoded"' \
+                    "$RUNNER_TEMP/clippy.json" || true)
+          total=$(printf '%s' "$lints" | grep -c . || true)
+          {
+            echo "### clippy --all-targets (advisory)"
+            echo
+            echo "**${total} warnings.** This step does not gate;"
+            echo "\`--lib --bins --tests\` does, at zero."
+            echo
+            if [ "$total" -gt 0 ]; then
+              echo "| count | lint |"
+              echo "| ----: | :--- |"
+              printf '%s\n' "$lints" | sort | uniq -c | sort -rn \
+                | awk '{ printf "| %s | `%s` |\n", $1, $2 }'
+            else
+              echo "No warning diagnostics were parsed. If that is a surprise,"
+              echo "clippy may have failed outright — stderr:"
+              echo
+              echo '```'
+              tail -n 30 "$RUNNER_TEMP/clippy.err" || true
+              echo '```'
+            fi
+            echo
+            echo "Code behind \`cfg(have_onnx_model)\` is not linted here,"
+            echo "for the same reason it is not compiled here."
+          } >> "$GITHUB_STEP_SUMMARY"
