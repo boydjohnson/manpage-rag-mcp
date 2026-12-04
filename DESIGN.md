@@ -4775,3 +4775,110 @@ Two consequences for their baseline, which is theirs to edit:
   else's set. `kill(1)` contains `quit` too and BM25 still ranked it
   nowhere, which is an unexplained residue and the one place the caller's
   length-normalization lead may yet be right.
+
+## 20. The build a caller is holding
+
+§19 closed with an open question: the caller's output matched neither the
+filtered nor the unfiltered result from here, and the cause was past a
+boundary this session could not see. They found it, and it is not something
+either of us had considered.
+
+Their server process started at 11:11:45. The binary on disk was replaced at
+15:21:36. **A stdio MCP server is spawned once and keeps the build it was
+spawned with for the client's whole session.** The two sessions had never
+been running the same code. Tests here spawn a fresh process per run and so
+always hit current HEAD; a client holds one process for hours.
+
+Their 11:11 build sits after `c3d2cfd`, which made the lexical half confine
+itself, and before `e074e88`, which is §13. So it was running §12.4's exact
+defect: one retriever confined, the other not. `sections: ["2","3"]` gave
+them a section-3 hit at rank 1 with five section-1 pages beneath it, which
+is the signature §12.4 is named for, and their score at my rank — 0.03477 at
+rank 1 where unconfined gives the same chunk 0.03477 at rank 4 — was the
+half-confinement, not a coincidence and not the misspelling.
+
+One correction to their reading, because it inverts the fix: the half that
+leaked was the **semantic** one. `c3d2cfd` had already given the lexical
+retriever its filter, so BM25 could not have returned those section-1 pages;
+they are semantic hits, asked for a global best and fused in whole. §12.4's
+sentence is "the filter shrank the only list it reached while the list that
+decided the answer went unconfined", and the list it reached was the lexical
+one.
+
+### 20.1 The cost, which is the whole baseline
+
+Every number in their rev 1 and rev 2 — all 14 cases, every score, and the
+three-round argument they fed — came from that process. It is attributable
+to no commit. It cannot be diffed against anything built here.
+
+And they could not have caught it, because **no response from this server
+carried any identifier of the code that produced it.** A caller could not
+name the build it was holding, which means a caller's measurements could not
+be contradicted by a build id and could not be confirmed by one either.
+Caller-side measurement was unfalsifiable, and in this exchange it was
+wrong twice in a row without either side being able to tell.
+
+They rated fixing that above the gloss and the rerank. That is right, and it
+is right for a reason worth stating plainly: the gloss and the rerank are
+improvements to retrieval, and this is a precondition for knowing whether
+any improvement happened.
+
+### 20.2 What the build id is, and where it is
+
+`build.rs` stamps `MAN_RAG_BUILD` with the commit — `git rev-parse
+--short=12 HEAD`, plus `-dirty` when the tree carried uncommitted changes,
+and `unknown` where there was no git to ask. The commit leads because the
+commit is what a number has to be diffed against. Cargo decides when to
+re-run a build script, so the `-dirty` marker can go stale where `HEAD` has
+not moved; the commit cannot, which is why the id is built around it.
+
+It surfaces in three places, and the choice of three is the substance:
+
+- **`serverInfo.version`**, as semver build metadata — `0.1.0+f8f5d50…`.
+  Protocol-correct, and the least useful of the three: `initialize` is
+  answered to the *client*, and a model driving that client never sees it.
+  That is exactly why the caller's complaint was right even though MCP
+  already has a version field.
+- **`man://index/stats`**, as `server_build`. This is where a caller
+  freezing a baseline already looks, because it is where the corpus counts
+  are — their rev 1 quotes "16,292 pages / 114,814 chunks" from it. Had the
+  build been there, this would have been caught at rev 1 instead of rev 3.
+- **Every `search_man` response**, as `build`. About a dozen characters per
+  response, and it is the same trade `semantic` already makes in that
+  struct: a fact about *which server answered* belongs with the answer,
+  because a response that has been written into somebody's notes cannot be
+  asked a follow-up question. The two preceding bullets both require the
+  caller to have known in advance that provenance would matter. This one
+  does not, and the whole failure was not knowing in advance.
+
+`INSTRUCTIONS` now tells a caller recording results to record `build` with
+them.
+
+### 20.3 The same lesson for the third time
+
+§18.1 was two scoring criteria compared as if they were one. §19.3 was two
+outputs compared without establishing that the same request produced them.
+This is two builds compared as if they were one commit. Each cost a round,
+and each is the same check: establish provenance before comparing numbers.
+
+What makes this one different is that the check was *impossible* from the
+caller's side rather than merely skipped, and both sessions had been
+reasoning about retrieval for three rounds on numbers that no version of the
+code would reproduce. The lesson is not that the caller should have been
+more careful. It is that a server which cannot tell a caller what it is
+makes careful measurement unavailable, and a measurement nobody can falsify
+is not evidence.
+
+### 20.4 Also corrected here
+
+`INSTRUCTIONS` claimed a resource read "costs no tool call, so it is the
+cheapest way to follow up a hit", which §18.5 found oversold and this
+corrects: a resource read is bounded at 20,000 characters against
+`get_man_section`'s default 8,000 and takes no budget argument, so on a long
+`OPTIONS` section it returns more than a caller usually wants. The
+recommendation now distinguishes the two — `get_man_section` with
+`max_chars` when the budget matters, the URI when the exact section does.
+
+That claim was written from the server's side of the boundary, where "no
+extra tool call" is the only cost visible. The caller's context window is
+where the other cost lands, and it took a caller to see it.

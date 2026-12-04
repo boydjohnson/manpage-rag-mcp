@@ -111,7 +111,21 @@ pub async fn read(index: &Index, uri: &str) -> Result<ReadResourceResponse, Erro
 
 async fn read_stats(index: &Index, uri: &str) -> Result<ReadResourceResponse, ErrorData> {
     let stats = index.with(move |index| index.stats()).await?;
-    let json = serde_json::to_string_pretty(&stats)
+    // The build goes beside the index's own counts rather than inside
+    // `IndexStats`, because it is a fact about the process and not about
+    // what is stored. A caller freezing a baseline reads this resource for
+    // the corpus size anyway (§18), so it is the one place where naming the
+    // build costs nothing and gets recorded by habit.
+    let json = serde_json::to_value(&stats)
+        .and_then(|mut value| {
+            if let Some(object) = value.as_object_mut() {
+                object.insert(
+                    "server_build".to_string(),
+                    serde_json::Value::String(crate::BUILD.to_string()),
+                );
+            }
+            serde_json::to_string_pretty(&value)
+        })
         .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
     Ok(ReadResourceResult::new(vec![ResourceContents::text(json, uri)]).into())
 }

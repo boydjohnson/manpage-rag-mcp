@@ -44,6 +44,9 @@ impl ManServer {
     }
 }
 
+/// The commit this server was built from — see `build.rs` and DESIGN.md §20.
+pub const BUILD: &str = env!("MAN_RAG_BUILD");
+
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for ManServer {
     fn get_info(&self) -> ServerConfig {
@@ -56,7 +59,12 @@ impl ServerHandler for ManServer {
         )
         .with_server_info(Implementation::new(
             env!("CARGO_PKG_NAME"),
-            env!("CARGO_PKG_VERSION"),
+            // Semver build metadata, so the commit travels with the
+            // version rather than beside it. §20: a caller that cannot
+            // name the build it is holding cannot be contradicted, and
+            // `serverInfo` reaches the client rather than the model, so
+            // this is the protocol-correct copy and not the useful one.
+            concat!(env!("CARGO_PKG_VERSION"), "+", env!("MAN_RAG_BUILD")),
         ))
         .with_instructions(INSTRUCTIONS.to_string())
     }
@@ -229,9 +237,12 @@ the page and the flag, `lookup_flag` is exact and cheaper than either. \
 this machine actually has.
 
 Every search hit carries a `chunk_uri`. Reading it as a resource returns \
-that exact section and costs no tool call, so it is the cheapest way to \
-follow up a hit — and the URI is worth keeping in your notes, because it \
-stays valid.
+that exact section, and the URI is worth keeping in your notes because it \
+stays valid. It is not the cheaper call: a resource read is bounded at \
+20,000 characters against `get_man_section`'s default 8,000, and it takes \
+no budget argument, so on a long `OPTIONS` section it returns more than you \
+probably want. Use `get_man_section` with `max_chars` when the budget \
+matters and the URI when the exact section does.
 
 Every tool takes an optional `environment`. Omitted, it means this host's \
 own manual, which is almost always what you want. `list_environments` shows \
@@ -241,4 +252,11 @@ is never confused with `node(1)` here.
 
 Responses are bounded and say when a bound bit: `truncated`, \
 `omitted_chars` and `may_have_more` mean there is more to ask for, not that \
-something went wrong.";
+something went wrong.
+
+Every search response carries `build`, the commit this server was built \
+from. This process keeps the build it was started with for your whole \
+session, so if you are recording results to compare against later, record \
+`build` with them — otherwise the numbers cannot be attributed to any \
+version of the code. `man://index/stats` carries it as `server_build` \
+alongside the corpus counts.";

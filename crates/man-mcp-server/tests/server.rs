@@ -366,6 +366,30 @@ async fn a_search_limit_is_clamped_rather_than_refused() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Every search response names the build that answered it.
+///
+/// DESIGN.md §20. A stdio server keeps the build it was spawned with for
+/// the client's whole session, so a caller can record a page of
+/// measurements from a process that is hours stale. It happened. The only
+/// defence is that each response says which code produced it.
+#[tokio::test]
+async fn a_search_response_names_the_build_that_answered() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let out = served
+        .ok("search_man", json!({ "query": "archive" }))
+        .await?;
+    let build = out["build"].as_str().expect("a search names its build");
+    assert!(!build.is_empty(), "an empty build id is worse than none");
+    assert_eq!(build, man_mcp_server::BUILD);
+
+    // And the same id is on the resource a caller reads when it writes the
+    // corpus size into a baseline, which is where it gets recorded by
+    // habit rather than by remembering to.
+    let stats: Value = serde_json::from_str(&served.read("man://index/stats").await?)?;
+    assert_eq!(stats["server_build"].as_str(), Some(build));
+    Ok(())
+}
+
 /// A misspelled filter name is refused rather than dropped.
 ///
 /// DESIGN.md §19. `sections` and `headings` default to empty, so before

@@ -129,6 +129,20 @@ pub struct SearchOut {
     /// half answered. Prose questions do measurably worse (DESIGN.md §10);
     /// said here rather than left to be inferred from bad results.
     pub semantic: bool,
+    /// The commit this server was built from, `-dirty` if the tree was not
+    /// clean. `unknown` where there was no git to ask.
+    ///
+    /// On every search response rather than only in `man://index/stats`,
+    /// and DESIGN.md §20 is why: a stdio server keeps the build it was
+    /// spawned with for the client's whole session, so a caller can record
+    /// fourteen measurements from a process that is hours stale and have no
+    /// way to notice. It happened, and it cost two sessions three rounds.
+    ///
+    /// The cost is about a dozen characters per response, which is the same
+    /// trade `semantic` above already makes: a fact about *which server
+    /// answered* belongs with the answer, because a response that has been
+    /// written down somewhere cannot be asked about later.
+    pub build: &'static str,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -374,6 +388,7 @@ impl ManServer {
             limit,
             may_have_more,
             semantic,
+            build: crate::BUILD,
         }))
     }
 
