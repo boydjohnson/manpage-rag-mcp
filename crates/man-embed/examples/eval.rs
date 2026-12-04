@@ -43,6 +43,9 @@ fn main() -> anyhow::Result<()> {
     if args.iter().any(|arg| arg == "--window") {
         return sweep(dir, Scan::Window);
     }
+    if args.iter().any(|arg| arg == "--scores") {
+        return sweep(dir, Scan::Scores);
+    }
     if args.iter().any(|arg| arg == "--depth") {
         return depth(dir);
     }
@@ -103,6 +106,16 @@ enum Scan {
     Bonus,
     /// The candidate window alone (DESIGN.md §3.7.11).
     Window,
+    /// `score_weight` × tie-break: what reading the retrievers' own scores
+    /// is worth (DESIGN.md §14).
+    ///
+    /// The scores were gathered and discarded on every search before this
+    /// (§12.3). The arithmetic says the knob cannot fix §12's paraphrase
+    /// miss — min-max confidence puts every list's rank 1 at 1.0 — so what
+    /// this scan asks is the narrower question the labelled set can
+    /// actually answer: does using the scores order the hits the retrievers
+    /// *did* find any better.
+    Scores,
     /// `k` × over-fetch (DESIGN.md §3.7.10).
     ///
     /// §3.7.4 found `k` to be no lever and that finding is now suspect: it
@@ -153,6 +166,37 @@ fn watched(report: &man_index::eval::Report) -> String {
 /// The question the sharpness scan could not answer: whether a page only the
 /// embedder found can be paid for the rank it got without unseating the
 /// agreements. `b = 0` is today.
+/// `score_weight` against the tie-break, at the shipped rule otherwise.
+///
+/// Both because they read the same `confidence()`: the tie-break consults it
+/// only where two fused scores are exactly equal, and the score term folds
+/// it into the score itself. §3.7.4 reports that the shipped weights leave
+/// no cross-list collisions, which would make the tie-break inert — so it is
+/// in the scan to confirm that rather than to be trusted about it.
+#[cfg(have_onnx_model)]
+fn score_scan() -> Vec<(String, Setting)> {
+    use man_index::prior::Prior;
+    use man_index::rrf::{Fusion, TieBreak};
+
+    let mut rows = Vec::new();
+    for tie_break in [TieBreak::Id, TieBreak::Confidence] {
+        for score_weight in [0.0, 0.1, 0.25, 0.5, 0.75, 1.0] {
+            rows.push((
+                format!("c{score_weight:.2} {tie_break:?}"),
+                Setting {
+                    fusion: Fusion {
+                        score_weight,
+                        tie_break,
+                        ..Fusion::default()
+                    },
+                    prior: Prior::default(),
+                },
+            ));
+        }
+    }
+    rows
+}
+
 #[cfg(have_onnx_model)]
 fn bonus_scan() -> Vec<(String, Setting)> {
     use man_index::prior::Prior;
@@ -679,6 +723,7 @@ fn sweep(dir: &str, scan: Scan) -> anyhow::Result<()> {
         Scan::Sharpness => sharpness_scan(),
         Scan::Bonus => bonus_scan(),
         Scan::Window => window_scan(),
+        Scan::Scores => score_scan(),
     };
     let mut rows = Vec::new();
     for (name, setting) in listed {

@@ -3716,7 +3716,9 @@ Ranked by evidence rather than by appeal:
    measured, with a known fix. **Fixed in §13.**
 2. Fusion discards the scores it is handed (§12.3). The margin that would
    distinguish a 0.687-against-0.751 near miss from a 78-rank miss exists at
-   fusion time and is unused.
+   fusion time and is unused. **Measured in §14, and it cannot be used: the
+   boundary that makes the retrievers interchangeable is what makes their
+   scores incomparable.**
 3. `SKIP` leaks ~2,700 boilerplate chunks (§12.5).
 4. Pure-synonym paraphrase is a model limit at the margin, not a wiring
    fault (§12.1). Closing a 0.06 cosine gap across 70 ranks is a reranker's
@@ -3851,3 +3853,136 @@ What tests it instead:
   then ignores it. It asserts both halves of the fix at once: that the index
   told the retriever, in the expanded spelling, and that the guard held
   anyway.
+
+## 14. Reading the scores, and why it does not help
+
+§12.3: `search` builds `lexical_scores` and `semantic_scores`, attaches both
+with `RankedList::with_scores`, and fusion never reads them —
+`confidence()` is consulted only under `TieBreak::Confidence` and the shipped
+rule is `TieBreak::Id`. `flock(2)` at cosine 0.687 against a 0.751 ceiling is
+a 9% deficit; fusion sees a 78-rank one. The obvious inference is that using
+the scores would close the gap.
+
+It would not, and the reason is structural rather than a matter of tuning.
+
+### 14.1 The knob
+
+`Fusion::score_weight`, a convex combination:
+
+```text
+contribution = w · [ (1 - c)/(k + r)  +  c · conf/(k + 1) ]
+```
+
+At `c = 0` the arithmetic is unchanged — bit for bit, which is asserted
+rather than assumed, because every figure recorded above was measured by
+this function and a float that drifts in the last bit makes a tie fall the
+other way. At `c = 1` rank is gone and a list's own normalized score
+decides, scaled so a perfect score is worth what rank 1 was worth. A list
+carrying no scores keeps its rank term whole: treating "cannot score itself"
+as confidence zero would silently demote such a retriever rather than
+measure it.
+
+### 14.2 What the set says
+
+`eval --scores`, 74 cases at 6:
+
+| `score_weight` | found | recall | MRR | tie-break |
+| --- | --- | --- | --- | --- |
+| 0.00 | 57 | 77.0% | 0.588 | either |
+| 0.10 | 57 | 77.0% | 0.595 | either |
+| 0.25 | 56 | 75.7% | 0.579 | either |
+| 0.50 | 56 | 75.7% | 0.577 | either |
+| 0.75 | 55 | 74.3% | 0.559 | either |
+| 1.00 | 55 | 74.3% | 0.562 | either |
+
+Monotonically worse past 0.1, and at full weight it loses two cases and
+0.026 MRR. The one row that looks like a gain, `c = 0.10` at +0.007 MRR on
+identical recall, is a third of the noise floor (§10: one case is 1.4 points
+and MRR differences run to hundredths). It is not a result. **`score_weight`
+ships at 0.0.**
+
+The knob stays rather than being deleted, for the reason `plain_rrf` stays:
+it is the row to beat, and a later reader who has the same idea should find
+the measurement rather than repeat it.
+
+### 14.3 `TieBreak::Confidence` is inert, measured
+
+Every row above is identical between `TieBreak::Id` and
+`TieBreak::Confidence` — same cases found, same recall, same MRR, to three
+decimals, at all six weights. §3.7.4 claimed as much from the other
+direction, that the unequal shipped weights leave no cross-list collisions
+and 53 of 74 cases came back holding tied hits at equal weights where none
+do here. This is that claim measured directly: at the shipped weights the
+tie-break has nothing to arbitrate, so the branch is dead and the scores it
+reads are gathered for nothing. The `tied` column confirms it from the
+inside — zero tied hits at every weight below 1.0, and seven at `c = 1.00`,
+where the score term's own quantization makes new collisions.
+
+### 14.4 Why no weighting could have worked
+
+`confidence()` is min-max within a list. Whatever a list's best hit is, its
+confidence is 1.0. So:
+
+- the junk lexical rank 1 for "make sure only one process touches a file at
+  a time" — `file(1)`, on the word *file* — normalizes to 1.0 by
+  construction, and at weight 0.8 contributes 0.8;
+- `flock(2)` at semantic rank 76, cosine 0.687 against a 0.751 ceiling and a
+  floor near 0.60 across the 640-deep window, normalizes to about 0.58, and
+  at weight 1.0 contributes 0.58.
+
+0.58 does not pass 0.8 at any `c`. `the_score_term_cannot_promote_a_deep_hit_past_another_lists_first`
+asserts this across five weights on a reconstruction of that list shape, so
+the arithmetic is checked and not merely argued.
+
+The fix that suggests itself — divide by the best instead of min-maxing, so
+0.687/0.751 = 0.915 beats 0.8 — cannot be applied here, and the reason is
+the boundary's own design. §9's contract says a `SemanticHit`'s score is
+"higher-is-better on whatever scale the retriever uses — a negated vector
+distance is as good as a similarity — because fusion only ever compares it
+with the other scores from the *same* retriever on the *same* query, after
+rescaling." That is what lets a retriever be swapped without touching
+fusion, and it is exactly what makes `score/best` meaningless: the semantic
+score as passed is `-(1 - cos)/2`, which lives in `[-1, 0]`, while BM25 is
+positive and unbounded. Dividing a negative by a negative inverts the
+ordering. **Min-max is the only transform the boundary permits, and min-max
+is the one that destroys the information the fix would need.**
+
+So the generalization is not "scores are useless" but something narrower and
+more useful: *a rank-fusion rule cannot tell a confident list from a
+confidently wrong one, and no within-list rescaling can, because every
+list's own best is its own 1.0.* §9.5.2 made the same point about a flag
+query handed to the embedder and solved it by not building the list at all.
+The same shape of answer worked in §13: not reweighting the lists but
+shrinking the candidate pool, so the answer's *rank* improved rather than
+its score's influence.
+
+### 14.5 What would be needed
+
+A calibrated score contract, which is a design change and not a knob: both
+retrievers reporting on a common, zero-anchored scale, so that "my best hit
+is poor" is expressible at all. The semantic half could — a cosine is
+already absolute, and `VectorStore` can report `1 + 2·score`. The lexical
+half is the hard one: BM25 is unbounded and query-dependent, so it would
+need a reference, and the natural candidate is the share of the query's own
+IDF mass that a hit actually matched, which is computable and lands in
+`[0, 1]`.
+
+That is worth doing only with something to measure it against, and §12 and
+§13 have now twice shown the labelled set cannot be that thing: all 74 cases
+share vocabulary with their targets, none carries a filter, and none is a
+paraphrase of the kind that fails. A paraphrase set is the prerequisite for
+the next change here, not an optional extra.
+
+One unrelated thing this turned up, recorded because it was measured and
+falsified rather than because it worked. The lexical half runs three passes,
+each looser than the last, and the level that produced the hits is an
+*absolute* quality signal where BM25 scores are not: "I had to drop to a
+single word" is comparable across queries in a way a score is not. It is now
+reported — `lexical::Found` carries `relaxed`, and `ManIndex::lexical_relaxation`
+exposes it — and on the §12 queries it says nothing. All five failing
+paraphrases were answered by `Relax::Nothing`, the strict pass. The reason
+is `min_terms`: two thirds of a query's words, which for "make sure only one
+process touches a file at a time" is five of eight after function words go,
+and a long man page chunk carries five common English words without knowing
+anything about the question. The strict pass is not strict for a long prose
+query. The signal is kept for the diagnostics; it is not a lever.

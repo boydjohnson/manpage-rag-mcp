@@ -306,7 +306,19 @@ impl ManIndex {
     /// [`Self::semantic_search`], and needed with it: which of the two lists
     /// is missing a page decides what kind of fix it needs.
     pub fn lexical_search(&self, request: &SearchRequest) -> Result<Vec<lexical::Scored>> {
-        self.lexical.search(request, self.fusion.over_fetch)
+        Ok(self.lexical.search(request, self.fusion.over_fetch)?.hits)
+    }
+
+    /// How much the lexical half had to relax to answer `request`.
+    ///
+    /// A diagnostic's view of the signal §14 weighs: `Relax::Nothing` means
+    /// two thirds of the query's words were required, and anything else
+    /// means the pass found nothing until it dropped to a single word.
+    pub fn lexical_relaxation(&self, request: &SearchRequest) -> Result<lexical::Relax> {
+        Ok(self
+            .lexical
+            .search(request, self.fusion.over_fetch)?
+            .relaxed)
     }
 
     /// Resolve chunk ids to their rows, for a caller holding ids from one
@@ -1052,7 +1064,8 @@ impl ManIndex {
         // Resolved once and handed to both the semantic retriever and the
         // guard below, so the two cannot disagree about what was asked for.
         let (want_sections, want_headings) = self.resolve_filters(request)?;
-        let lexical_hits = self.lexical.search(request, over_fetch)?;
+        let lexical = self.lexical.search(request, over_fetch)?;
+        let lexical_hits = lexical.hits;
         let (lexical_ids, lexical_scores) = self.reachable(
             env_id,
             lexical_hits.iter().map(|hit| (&hit.chunk_id, hit.score)),
@@ -1091,7 +1104,7 @@ impl ManIndex {
             semantic_hits.iter().map(|hit| (&hit.chunk_id, hit.score)),
         )?;
 
-        let fused = rrf::fuse_with(
+        let fused = rrf::fuse_scored(
             &[
                 rrf::RankedList::weighted(&lexical_ids, self.fusion.lexical_weight)
                     .with_scores(&lexical_scores),
@@ -1101,6 +1114,7 @@ impl ManIndex {
             self.fusion.k,
             self.fusion.tie_break,
             self.fusion.best_bonus,
+            self.fusion.score_weight,
         );
 
         // Resolve more than will be returned, because which hits survive the

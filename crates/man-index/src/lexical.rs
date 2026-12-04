@@ -243,7 +243,7 @@ impl LexicalIndex {
     ///
     /// `over_fetch` asks for more than the caller wants, so that fusion with a
     /// semantic list has something to work with.
-    pub fn search(&self, request: &SearchRequest, over_fetch: usize) -> Result<Vec<Scored>> {
+    pub fn search(&self, request: &SearchRequest, over_fetch: usize) -> Result<Found> {
         let searcher = self.reader.searcher();
         let wanted = request.effective_limit().saturating_mul(over_fetch).max(1);
         // Over-fetch *documents* to end up with `wanted` distinct chunks:
@@ -255,8 +255,10 @@ impl LexicalIndex {
         // Three passes, each looser than the last, and each tried only when
         // the one before it came back empty. Precision first; something
         // rather than nothing in the end.
+        let mut relaxed = Relax::Nothing;
         let mut found = self.run(&searcher, request, Relax::Nothing, limit)?;
         if found.is_empty() {
+            relaxed = Relax::Terms;
             found = self.run(&searcher, request, Relax::Terms, limit)?;
         }
         // `-xzf` is three flags written together, and no page documents it
@@ -264,7 +266,13 @@ impl LexicalIndex {
         // add `-x`, `-z` and `-f` noise to every query that mentions a real
         // multi-letter single-dash flag such as find(1)'s `-name`.
         if found.is_empty() && has_cluster(&request.query) {
+            relaxed = Relax::Clusters;
             found = self.run(&searcher, request, Relax::Clusters, limit)?;
+        }
+        // A pass that found nothing gave nothing up: reporting `Terms` for an
+        // empty list would have fusion discount a list that does not exist.
+        if found.is_empty() {
+            relaxed = Relax::Nothing;
         }
         let mut out: Vec<Scored> = Vec::with_capacity(wanted);
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -295,7 +303,7 @@ impl LexicalIndex {
                 flags,
             });
         }
-        Ok(out)
+        Ok(Found { hits: out, relaxed })
     }
 
     /// Run one pass of `request` at the given looseness.
@@ -468,8 +476,14 @@ impl LexicalIndex {
 }
 
 /// How loose a search pass is. Each variant includes the one before it.
+///
+/// Public because it is the lexical half's own statement about how much it
+/// had to give up to find anything, and that is the one *absolute* quality
+/// signal either retriever produces. BM25 scores and cosines are comparable
+/// only within a query; "I had to drop to a single word" is comparable
+/// across all of them. DESIGN.md §14 is what that is worth.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Relax {
+pub enum Relax {
     /// Require [`min_terms`] of the query's words, and take flags literally.
     Nothing,
     /// Require a single word. For a query whose wording the corpus does not
@@ -477,6 +491,25 @@ enum Relax {
     Terms,
     /// Also match the letters of a bundled flag cluster individually.
     Clusters,
+}
+
+impl Relax {
+    /// Whether this pass found its hits by giving something up.
+    ///
+    /// `Nothing` required two thirds of the query's words. The other two
+    /// required one word, which for a prose query means a hit can share a
+    /// single common noun with the question and still be ranked first —
+    /// `file(1)` for "make sure only one process touches a file at a time".
+    pub fn is_relaxed(self) -> bool {
+        !matches!(self, Self::Nothing)
+    }
+}
+
+/// A lexical pass: its hits, and how loose the pass that found them was.
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub hits: Vec<Scored>,
+    pub relaxed: Relax,
 }
 
 /// How many of a query's words a chunk must carry on the first pass.

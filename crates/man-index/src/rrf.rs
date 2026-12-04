@@ -167,6 +167,33 @@ pub struct Fusion {
     /// but a page no other retriever saw is paid for the rank it did get.
     /// 0.0 is plain RRF.
     pub best_bonus: f32,
+    /// How much of a list's contribution comes from its own score rather
+    /// than from its rank. 0.0 is plain RRF and is what ships.
+    ///
+    /// The scores were always there and never read: `with_scores` feeds
+    /// [`RankedList::confidence`], which only [`TieBreak::Confidence`]
+    /// consulted, and the shipped tie-break is [`TieBreak::Id`]. So every
+    /// search gathered both retrievers' scores, handed them to fusion, and
+    /// discarded them (DESIGN.md §12.3). This is the knob that reads them:
+    ///
+    /// `contribution = w · [ (1 - c)/(k + r)  +  c · conf/(k + 1) ]`
+    ///
+    /// At `c = 1` rank is gone and a list's own normalized score decides,
+    /// scaled so a perfect score is worth what rank 1 was worth. At `c = 0`
+    /// the arithmetic is unchanged, down to the floating-point operations,
+    /// which is what lets this default to off and be swept rather than
+    /// argued about.
+    ///
+    /// What it cannot do is fix §12's paraphrase miss, and the reason is
+    /// worth keeping next to the knob: `confidence` is min-max *within* a
+    /// list, so whatever a list's top hit is, its confidence is 1.0. The
+    /// junk lexical rank 1 for "make sure only one process touches a file
+    /// at a time" is therefore 1.0 by construction, and `flock(2)`'s 0.687
+    /// cosine against a 0.751 ceiling and a ~0.60 floor normalizes to about
+    /// 0.58. No value of `c` promotes 0.58 past 1.0. Cross-list calibration
+    /// is what that would need, and neither BM25 nor this cosine offers one.
+    /// §14 has the measurement; §13 is the fix that did work.
+    pub score_weight: f32,
 }
 
 impl Fusion {
@@ -182,6 +209,7 @@ impl Fusion {
             tie_break: TieBreak::Id,
             over_fetch: 4,
             best_bonus: 0.0,
+            score_weight: 0.0,
         }
     }
 }
@@ -237,25 +265,51 @@ pub fn fuse(lists: &[RankedList<'_>], k: f32, tie_break: TieBreak) -> Vec<(Strin
     fuse_with(lists, k, tie_break, 0.0)
 }
 
-/// [`fuse`] with [`Fusion::best_bonus`].
+/// [`fuse`] with [`Fusion::best_bonus`] and no score term.
 pub fn fuse_with(
     lists: &[RankedList<'_>],
     k: f32,
     tie_break: TieBreak,
     best_bonus: f32,
 ) -> Vec<(String, f32)> {
+    fuse_scored(lists, k, tie_break, best_bonus, 0.0)
+}
+
+/// [`fuse_with`] plus [`Fusion::score_weight`].
+pub fn fuse_scored(
+    lists: &[RankedList<'_>],
+    k: f32,
+    tie_break: TieBreak,
+    best_bonus: f32,
+    score_weight: f32,
+) -> Vec<(String, f32)> {
     let mut scores: std::collections::HashMap<&str, f32> = std::collections::HashMap::new();
     let mut best: std::collections::HashMap<&str, f32> = std::collections::HashMap::new();
     let mut confidence: std::collections::HashMap<&str, f32> = std::collections::HashMap::new();
 
+    // Computed when either the tie-break or the score term needs it, and
+    // skipped otherwise: it is a pass over the list to find its own range.
+    let wants_scores = score_weight > 0.0 || tie_break == TieBreak::Confidence;
     for list in lists {
-        let rescaled = match tie_break {
-            TieBreak::Confidence => list.confidence(),
-            TieBreak::Id => None,
+        let rescaled = if wants_scores {
+            list.confidence()
+        } else {
+            None
         };
         for (index, id) in list.ids.iter().enumerate() {
             let rank = index as f32 + 1.0;
-            let contribution = list.weight / (k + rank);
+            // `score_weight == 0.0` has to leave this *bit for bit* what it
+            // was, or every number DESIGN.md records before §14 is no longer
+            // reproducible by the code that recorded them.
+            let contribution = if score_weight > 0.0 {
+                // A list with no scores has no opinion, so it keeps its rank
+                // term whole rather than being treated as confidence zero.
+                let confidence = rescaled.as_ref().map_or(1.0, |rescaled| rescaled[index]);
+                list.weight
+                    * ((1.0 - score_weight) / (k + rank) + score_weight * confidence / (k + 1.0))
+            } else {
+                list.weight / (k + rank)
+            };
             *scores.entry(id.as_str()).or_insert(0.0) += contribution;
             let seen = best.entry(id.as_str()).or_insert(0.0);
             *seen = seen.max(contribution);
@@ -574,6 +628,128 @@ mod tests {
         for bonus in [0.0, 0.8, 4.0] {
             let fused = fuse_with(&lists, DEFAULT_K, TieBreak::Id, bonus);
             assert_eq!(fused[0].0, "both", "at bonus {bonus}: {fused:?}");
+        }
+    }
+
+    /// `score_weight = 0.0` must leave the arithmetic exactly where it was.
+    ///
+    /// Not "close to": every figure DESIGN.md records before §14 was
+    /// measured by this function, and a float that drifts in the last bit
+    /// makes a tie fall the other way and a recorded rank unreproducible.
+    #[test]
+    fn no_score_weight_is_the_arithmetic_that_was_there_before() {
+        let lexical = ranks(&["a", "b", "c", "d"]);
+        let semantic = ranks(&["c", "a", "e", "f"]);
+        let lists = [
+            RankedList::weighted(&lexical, 0.8).with_scores(&[9.0, 4.0, 2.0, 1.0]),
+            RankedList::weighted(&semantic, 1.0).with_scores(&[-0.1, -0.2, -0.3, -0.9]),
+        ];
+        for bonus in [0.0, 0.8] {
+            for tie_break in [TieBreak::Id, TieBreak::Confidence] {
+                assert_eq!(
+                    fuse_scored(&lists, DEFAULT_K, tie_break, bonus, 0.0),
+                    fuse_with(&lists, DEFAULT_K, tie_break, bonus),
+                    "the score term changed a fusion that does not use it"
+                );
+            }
+        }
+    }
+
+    /// At `score_weight = 1.0` the rank is gone and the score decides.
+    #[test]
+    fn a_full_score_weight_reorders_by_score_and_not_by_rank() {
+        // One list, so there is nothing to fuse and the only question is
+        // whether the order comes from the ranks or from the scores. The
+        // scores disagree with the ranks on purpose: the list is given in
+        // rank order but `b` scores far above the rest.
+        let only = ranks(&["a", "b", "c"]);
+        let lists = [RankedList::weighted(&only, 1.0).with_scores(&[1.0, 1.0, 0.0])];
+
+        let by_rank = fuse_scored(&lists, DEFAULT_K, TieBreak::Id, 0.0, 0.0);
+        assert_eq!(by_rank[0].0, "a", "plain RRF follows the given order");
+
+        // `a` and `b` share the top score, so at full score weight they tie
+        // on the score term and the id breaks it — `a` again. What must
+        // change is that `c`, which scores worst, is now further behind than
+        // one rank of difference would put it.
+        let by_score = fuse_scored(&lists, DEFAULT_K, TieBreak::Id, 0.0, 1.0);
+        let rank_gap = by_rank[0].1 - by_rank[2].1;
+        let score_gap = by_score[0].1 - by_score[2].1;
+        assert!(
+            score_gap > rank_gap * 2.0,
+            "the score term should separate a 1.0 from a 0.0 far harder \
+             than two ranks do: {score_gap} against {rank_gap}"
+        );
+    }
+
+    /// A list that carries no scores keeps its rank term whole.
+    ///
+    /// The alternative — treating "no scores" as confidence zero — would
+    /// have a retriever that cannot score itself lose every comparison with
+    /// one that can, which is a silent demotion rather than a measurement.
+    #[test]
+    fn a_list_without_scores_is_not_punished_for_it() {
+        let scored = ranks(&["a", "b"]);
+        let bare = ranks(&["c", "d"]);
+        let lists = [
+            RankedList::weighted(&scored, 1.0).with_scores(&[1.0, 0.0]),
+            RankedList::weighted(&bare, 1.0),
+        ];
+        let fused = fuse_scored(&lists, DEFAULT_K, TieBreak::Id, 0.0, 1.0);
+        let at = |want: &str| {
+            fused
+                .iter()
+                .find(|(id, _)| id == want)
+                .map(|(_, score)| *score)
+                .expect("present")
+        };
+        // `c` is rank 1 of a list with no opinion; `a` is rank 1 of a list
+        // that is sure. They should be level, and `b` — rank 2 and scored
+        // worst — below both.
+        assert!(
+            (at("a") - at("c")).abs() < f32::EPSILON,
+            "{} against {}",
+            at("a"),
+            at("c")
+        );
+        assert!(at("b") < at("d"), "{} against {}", at("b"), at("d"));
+    }
+
+    /// Min-max confidence puts every list's top hit at 1.0, which is why
+    /// this knob cannot rescue §12's paraphrase miss.
+    ///
+    /// Encoded as a test rather than left in a comment because it is the
+    /// reason the knob ships at 0.0, and a later reader raising it will want
+    /// to know that the arithmetic was checked and not merely asserted.
+    #[test]
+    fn the_score_term_cannot_promote_a_deep_hit_past_another_lists_first() {
+        // The real shape: a lexical list whose every hit is junk, and a
+        // semantic list holding the answer 76 deep at a cosine near its own
+        // ceiling. 0.687 against a 0.751 best and a 0.60 floor.
+        let junk: Vec<String> = (0..80).map(|at| format!("junk{at}")).collect();
+        let junk_scores: Vec<f32> = (0..80).map(|at| 10.0 - at as f32 / 10.0).collect();
+        let mut semantic: Vec<String> = (0..75).map(|at| format!("other{at}")).collect();
+        semantic.push("flock".to_string());
+        let semantic_scores: Vec<f32> = (0..76)
+            .map(|at| 0.751 - (0.751 - 0.687) * at as f32 / 75.0)
+            .collect();
+
+        for weight in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let lists = [
+                RankedList::weighted(&junk, 0.8).with_scores(&junk_scores),
+                RankedList::weighted(&semantic, 1.0).with_scores(&semantic_scores),
+            ];
+            let fused = fuse_scored(&lists, DEFAULT_K, TieBreak::Id, 0.8, weight);
+            let at = fused
+                .iter()
+                .position(|(id, _)| id == "flock")
+                .expect("present");
+            assert!(
+                at > 0,
+                "score weight {weight} promoted the deep hit to first, \
+                 which min-max confidence cannot do: its competitor's rank \
+                 1 normalizes to 1.0 whatever it scores"
+            );
         }
     }
 }

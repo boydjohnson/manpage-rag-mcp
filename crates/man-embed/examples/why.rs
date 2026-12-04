@@ -221,6 +221,11 @@ fn main() -> anyhow::Result<()> {
             .into_iter()
             .map(|hit| hit.chunk_id)
             .collect();
+        // How much the lexical half gave up to produce that `lex` column.
+        // A relaxed pass required one word of the query instead of two
+        // thirds, so its rank 1 can be a chunk sharing a single common noun
+        // with the question.
+        let relaxed = lexical.lexical_relaxation(&request)?;
         let shown: String = query.chars().take(52).collect();
         if std::env::var_os("MAN_RAG_LENS").is_some() {
             println!(
@@ -240,6 +245,7 @@ fn main() -> anyhow::Result<()> {
             rank_of(&deep_fused),
             rank_of(&fused),
         );
+        println!("        lexical pass: {relaxed:?}");
         if !sections.is_empty() {
             println!(
                 "        {outside} of {} returned hits are outside the asked-for sections",
