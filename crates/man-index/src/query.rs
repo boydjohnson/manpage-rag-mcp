@@ -279,6 +279,14 @@ pub struct IndexStats {
     /// `(environment, name, section)` rows: every name that reaches a page,
     /// counted once per environment that can reach it.
     pub claims: usize,
+    /// Whether the lexical half confines a query to its environment itself,
+    /// rather than being filtered afterwards.
+    ///
+    /// The one difference between a rebuilt index and one carried over that
+    /// nothing else reports: an index written before the `environments`
+    /// field existed cannot be labelled in place, answers correctly all the
+    /// same, and pays the over-fetch for it. Worth being able to ask.
+    pub confines_lexically: bool,
     /// Page count per section, highest first.
     pub per_section: Vec<(String, usize)>,
     pub embedding_model: Option<String>,

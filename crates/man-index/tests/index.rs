@@ -1229,6 +1229,95 @@ Use wildcards when matching member names against the archive.
     Ok(())
 }
 
+/// The lexical half confines a query to one environment by itself.
+///
+/// Asked through [`ManIndex::lexical_search`], which is the retriever's own
+/// list with no claims filter applied to it — so anything missing from it
+/// was excluded inside tantivy, which is the whole claim. DESIGN.md §10.5.
+#[test]
+fn the_lexical_half_answers_only_where_it_was_asked() -> anyhow::Result<()> {
+    const GNU_TAR: &str = r#".TH TAR 1 "2024-01-01" "GNU tar 1.35"
+.SH NAME
+tar \- an archiving utility
+.SH DESCRIPTION
+GNU tar saves many files together into a single tape or disk archive.
+.SH OPTIONS
+.TP
+.B \-\-wildcards
+Use wildcards when matching member names against the archive.
+"#;
+
+    let mut fixture =
+        Fixture::with_pages(&[("man1", "tar.1", TAR), ("man1", "rsync.1", RSYNC)])?;
+    let elsewhere = fixture.root.parent().unwrap().join("host-b").join("man");
+    std::fs::create_dir_all(elsewhere.join("man1"))?;
+    std::fs::write(elsewhere.join("man1").join("tar.1"), GNU_TAR)?;
+    fixture
+        .index
+        .register_environment("host-b", vec![elsewhere])?;
+    // The second pass writes one page and skips two, which is the case the
+    // labelling gate has to get right from the other side: the corpus was
+    // fully labelled by the first pass, so an incremental pass must leave
+    // the clause on rather than re-earn it.
+    let report = fixture.reindex(false)?;
+    assert_eq!((report.indexed, report.skipped), (1, 2));
+
+    // One query per environment, each naming a flag only the *other*
+    // environment's pages document. Both tars are tar(1), so a page name
+    // cannot tell them apart, and prose cannot either: a query's words are
+    // relaxed until something matches, so "wildcards when matching member
+    // names" finds this host's tar(1) on "matching member names" alone.
+    // A flag token is matched exactly or not at all, which makes an empty
+    // list mean what the test needs it to mean.
+    let only_there = SearchRequest::new("--wildcards");
+    let only_here = SearchRequest::new("--bwlimit");
+
+    assert!(
+        !fixture
+            .index
+            .lexical_search(&only_there.clone().in_environment("host-b"))?
+            .is_empty(),
+        "the other machine's tar documents exactly this"
+    );
+    assert!(
+        fixture.index.lexical_search(&only_there)?.is_empty(),
+        "no page this host can reach says it, and the clause — not the \
+         claims filter — is what has to notice"
+    );
+    assert!(
+        !fixture.index.lexical_search(&only_here)?.is_empty(),
+        "this host has rsync(1)"
+    );
+    assert!(
+        fixture
+            .index
+            .lexical_search(&only_here.in_environment("host-b"))?
+            .is_empty(),
+        "the other machine has no rsync page"
+    );
+
+    // The labelling outlives the process that did it: a reopened index
+    // reads whether the corpus is fully labelled rather than re-deriving
+    // it, and confines on the answer.
+    let reopened = ManIndex::open(fixture.index.directory())?;
+    assert!(
+        reopened
+            .lexical_search(&SearchRequest::new("--wildcards"))?
+            .is_empty(),
+        "a reopened index forgot that it could confine"
+    );
+
+    // And an environment nobody registered is still an error rather than
+    // an empty answer, which a bare term filter would have made it.
+    assert!(matches!(
+        fixture
+            .index
+            .search(&SearchRequest::new("wildcards").in_environment("host-c")),
+        Err(man_index::Error::NoSuchEnvironment { .. })
+    ));
+    Ok(())
+}
+
 /// A retriever that reports a fixed recall, and counts how often it was
 /// asked.
 struct Measured {

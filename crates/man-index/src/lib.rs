@@ -74,7 +74,8 @@ pub enum Error {
     Semantic(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
-/// The most the over-fetch is multiplied by for a narrow environment.
+/// The most the over-fetch is multiplied by for a narrow environment, on an
+/// index whose lexical half cannot confine itself.
 ///
 /// Eight, because the inverse of a small share is a scan: the host's own
 /// manual is the whole index and scales by one, `system` holds most of it,
@@ -82,6 +83,13 @@ pub enum Error {
 /// candidate bitmap is for. A cap is a wrong answer where no cap is a slow
 /// one, and a slow retriever that no longer answers in bounded time is the
 /// worse failure for a tool an agent calls in a loop.
+///
+/// Dead on a labelled index, which is every index this build creates: both
+/// retrievers confine themselves, nothing is thinned after ranking, and
+/// `search` takes the flat over-fetch. It is reached only by an index
+/// written before the `environments` field existed, where the post-filter
+/// is still doing the work and this is still the right trade. DESIGN.md
+/// §10.5.
 const MAX_REACH_SCALE: f32 = 8.0;
 
 /// How many probes the post-reindex recall check runs, and how deep.
@@ -94,6 +102,18 @@ const MAX_REACH_SCALE: f32 = 8.0;
 /// that finds nothing.
 const RECALL_PROBES: usize = 32;
 const RECALL_WINDOW: usize = 50;
+
+/// The environment labelling the lexical half's filter clause needs.
+///
+/// A key in `index_meta` rather than a question asked of the index, because
+/// the thing that has to be true is not "the field exists" but "every
+/// document carries a value" — a required clause over a field excludes
+/// every document that has none, and no query can tell the difference
+/// between a document that was left unlabelled and one that genuinely
+/// belongs to no environment. Only a reindex that wrote the whole corpus
+/// knows, and it is the one that writes this.
+const LEXICAL_SCHEME: &str = "lexical_scheme";
+const LEXICAL_ENV_SCHEME: &str = "env-v1";
 
 /// Below either of these, the check warns rather than informs.
 ///
@@ -139,7 +159,10 @@ impl ManIndex {
             source,
         })?;
         let meta = MetaStore::open(&dir.join("meta.db"))?;
-        let lexical = LexicalIndex::open(&dir.join("tantivy"))?;
+        let mut lexical = LexicalIndex::open(&dir.join("tantivy"))?;
+        lexical.set_confining(
+            meta.get_meta(LEXICAL_SCHEME)?.as_deref() == Some(LEXICAL_ENV_SCHEME),
+        );
         Ok(Self {
             dir,
             meta,
@@ -247,6 +270,13 @@ impl ManIndex {
     /// dropping it afterwards gives the right set of hits in an order that
     /// charges them for pages the caller was never going to be shown.
     /// DESIGN.md §10.5 has what that cost, measured.
+    ///
+    /// Kept now that both retrievers confine themselves, where it should
+    /// find nothing to remove. It is the only check that does not depend on
+    /// a retriever's own copy of the environment being current — a bitmap
+    /// or a labelled document is state written by the last reindex, and
+    /// `claims` is the thing those were derived from. A redundant indexed
+    /// probe per candidate is the cheapest insurance in this file.
     fn reachable<'a>(
         &self,
         env_id: i64,
@@ -393,6 +423,13 @@ impl ManIndex {
             .iter()
             .map(|rows| claim_digest(rows, &env_names))
             .collect();
+        // The same claims as a set of environment names, which is all the
+        // lexical half needs: it filters by environment, not by the name a
+        // page is claimed under.
+        let labels: Vec<Vec<String>> = claims
+            .iter()
+            .map(|rows| env_labels(rows, &env_names))
+            .collect();
 
         // Decide everything with read-only queries first, so the write
         // transactions below stay short.
@@ -480,7 +517,8 @@ impl ManIndex {
                             },
                             indexed_at,
                         )?;
-                        self.lexical.add_page(&writer, &page, &group.names)?;
+                        self.lexical
+                            .add_page(&writer, &page, &group.names, &labels[*at])?;
                         parsed.push(page);
                     }
                     Err(error) => {
@@ -544,6 +582,17 @@ impl ManIndex {
                 }
             }
         }
+        // Every live page was written this pass, so every document in the
+        // lexical index carries its environments and the clause can be
+        // required. A pass that skipped pages says nothing either way:
+        // those pages were labelled by whichever pass last wrote them, and
+        // if that pass predates the field they carry no label at all. So
+        // the flag is only ever set by a complete pass, and once set it
+        // stays — every later write labels too.
+        if report.skipped == 0 && self.lexical.can_confine() {
+            self.meta.set_meta(LEXICAL_SCHEME, LEXICAL_ENV_SCHEME)?;
+            self.lexical.set_confining(true);
+        }
         self.meta.set_meta("updated_at", &indexed_at.to_string())?;
         if let Some(model) = self.semantic.model_id() {
             self.meta.set_meta("embedding_model", &model)?;
@@ -558,16 +607,24 @@ impl ManIndex {
         let limit = request.effective_limit();
         let env_name = request.environment.as_deref().unwrap_or(man_parser::HOST);
         let env_id = self.env(Some(env_name))?;
-        // Both retrievers rank over every chunk in the index and the
-        // environment is applied to what they hand back, so a narrow
+        // A retriever that cannot be told about the environment ranks over
+        // the whole index and is filtered afterwards, so a narrow
         // environment has to be asked for proportionally more before the
-        // filter thins it to nothing. Scaling the over-fetch is the cheap
-        // half of that; the other half is giving each retriever the
-        // environment itself — a tantivy clause and arroy's candidate
-        // bitmap — which DESIGN.md §10.5 records as the next move. It is
-        // capped, so an environment narrower than [`MAX_REACH_SCALE`] can
-        // return fewer than `limit` hits even though it holds more.
-        let over_fetch = {
+        // filter thins it to nothing — and the scale is capped, so an
+        // environment narrower than [`MAX_REACH_SCALE`] could return fewer
+        // than `limit` hits even though it held more. That is a wrong
+        // answer bounded by a constant, which is the kind of bug that never
+        // shows up in a mean.
+        //
+        // Once both halves filter inside themselves — arroy's candidate
+        // bitmap and the lexical clause — the lists come back already
+        // confined, nothing is thinned after ranking, and there is nothing
+        // for the scale to compensate for. So it goes, cap and all: a
+        // retriever asked for `limit * over_fetch` hits in an environment
+        // now returns that many if the environment holds them.
+        let over_fetch = if self.lexical.confining() {
+            self.fusion.over_fetch
+        } else {
             let reach = self.meta.claim_share(env_id)?;
             let scale = (1.0 / reach).clamp(1.0, MAX_REACH_SCALE);
             ((self.fusion.over_fetch as f32) * scale).ceil() as usize
@@ -857,6 +914,7 @@ impl ManIndex {
         if stats.embedding_model.is_none() {
             stats.embedding_model = self.semantic.model_id();
         }
+        stats.confines_lexically = self.lexical.confining();
         Ok(stats)
     }
 }
@@ -910,6 +968,22 @@ fn claim_digest(
         }
     }
     hasher.finalize().to_hex()[..24].to_string()
+}
+
+/// The distinct environments a page's claims belong to.
+fn env_labels(
+    rows: &[(i64, String, Section)],
+    names: &std::collections::HashMap<i64, String>,
+) -> Vec<String> {
+    let mut labels: Vec<String> = Vec::new();
+    for (id, _, _) in rows {
+        if let Some(name) = names.get(id)
+            && !labels.contains(name)
+        {
+            labels.push(name.clone());
+        }
+    }
+    labels
 }
 
 fn now_secs() -> i64 {

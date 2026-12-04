@@ -34,6 +34,19 @@ pub struct Fields {
     pub entry_flags: tantivy::schema::Field,
     pub body: tantivy::schema::Field,
     pub summary: tantivy::schema::Field,
+    /// Multi-valued environment names this chunk's page is claimed in
+    /// (DESIGN.md §10.5), so a query can be confined inside the retriever
+    /// rather than filtered after it.
+    ///
+    /// `None` for an index written before the field existed. A tantivy
+    /// index carries its own schema, so such an index opens with the old
+    /// one and would otherwise fail to resolve this field at all — and
+    /// refusing to open a perfectly good index over a filter it does not
+    /// need would be the worse failure. Unlabelled, it filters nothing and
+    /// the claims filter in [`crate::ManIndex::search`] keeps answering
+    /// correctly; the next full reindex writes the field and turns the
+    /// clause on.
+    pub environments: Option<tantivy::schema::Field>,
 }
 
 /// Build the schema and its field handles.
@@ -50,6 +63,7 @@ pub fn build() -> (Schema, Fields) {
     let entry_flags = builder.add_text_field("entry_flags", STRING);
     let body = builder.add_text_field("body", TEXT);
     let summary = builder.add_text_field("summary", TEXT);
+    let environments = builder.add_text_field("environments", STRING);
 
     let schema = builder.build();
     let fields = Fields {
@@ -63,6 +77,7 @@ pub fn build() -> (Schema, Fields) {
         entry_flags,
         body,
         summary,
+        environments: Some(environments),
     };
     (schema, fields)
 }
@@ -80,5 +95,6 @@ pub fn fields_of(schema: &Schema) -> Result<Fields, tantivy::TantivyError> {
         entry_flags: schema.get_field("entry_flags")?,
         body: schema.get_field("body")?,
         summary: schema.get_field("summary")?,
+        environments: schema.get_field("environments").ok(),
     })
 }

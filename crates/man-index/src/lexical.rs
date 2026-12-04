@@ -31,6 +31,7 @@ pub struct LexicalIndex {
     index: Index,
     reader: IndexReader,
     fields: Fields,
+    confining: bool,
 }
 
 impl LexicalIndex {
@@ -59,7 +60,37 @@ impl LexicalIndex {
             index,
             reader,
             fields,
+            confining: false,
         })
+    }
+
+    /// Whether this index can carry environment labels at all.
+    ///
+    /// False for a tantivy directory written before the field existed: the
+    /// schema lives in the directory and [`Index::open`] uses the one it
+    /// finds, so the field cannot be added to an index in place. Such an
+    /// index keeps answering over everything and the claims filter in
+    /// [`crate::ManIndex::search`] keeps the answers right; rebuilding is
+    /// what turns the clause on.
+    pub fn can_confine(&self) -> bool {
+        self.fields.environments.is_some()
+    }
+
+    /// Start (or stop) confining queries to the environment they name.
+    ///
+    /// Separate from [`Self::can_confine`] because the field existing is not
+    /// enough: a `Must` clause over it excludes every document that carries
+    /// no label, so it is only safe once *every* document has one. The
+    /// caller owns that question — it is the one that knows whether a
+    /// reindex wrote the whole corpus — and [`crate::ManIndex`] records the
+    /// answer in its metadata so a later process does not have to re-derive
+    /// it.
+    pub fn set_confining(&mut self, confining: bool) {
+        self.confining = confining && self.can_confine();
+    }
+
+    pub fn confining(&self) -> bool {
+        self.confining
     }
 
     pub fn writer(&self) -> Result<IndexWriter> {
@@ -80,11 +111,17 @@ impl LexicalIndex {
     /// for `tar` must reach the page `tar.1` symlinks to, and a search for
     /// `slogin` must reach ssh(1). Only the canonical name is reported back
     /// on a hit; these are for matching.
+    /// `environments` is every environment whose resolution reaches this
+    /// page, so a query can be confined to one inside the retriever instead
+    /// of filtered after it. Written on both the chunk and the flag-entry
+    /// documents, because both are retrievable and either can be the one
+    /// that has to be excluded.
     pub fn add_page(
         &self,
         writer: &IndexWriter,
         page: &ManPage,
         names: &[(String, man_parser::Section)],
+        environments: &[String],
     ) -> Result<()> {
         let summary = page.summary.clone().unwrap_or_default();
         let aliases: Vec<&str> = names
@@ -93,7 +130,7 @@ impl LexicalIndex {
             .filter(|name| *name != page.id.name)
             .collect();
         for chunk in &page.chunks {
-            writer.add_document(self.document(chunk, &summary, &aliases))?;
+            writer.add_document(self.document(chunk, &summary, &aliases, environments))?;
             // And one document per flag entry, resolving to the same chunk.
             //
             // The two halves of this index had different granularity, and it
@@ -106,7 +143,7 @@ impl LexicalIndex {
             // Field-length normalization buried it, and `git-check-ignore(1)`
             // won on having "ignore" in its name. DESIGN.md §3.7.8.
             for entry in &chunk.flag_entries {
-                writer.add_document(self.entry_document(chunk, entry))?;
+                writer.add_document(self.entry_document(chunk, entry, environments))?;
             }
         }
         Ok(())
@@ -117,6 +154,7 @@ impl LexicalIndex {
         chunk: &ManSectionChunk,
         summary: &str,
         aliases: &[&str],
+        environments: &[String],
     ) -> TantivyDocument {
         let f = &self.fields;
         let mut document = doc!(
@@ -144,7 +182,20 @@ impl LexicalIndex {
                 document.add_text(f.entry_flags, flag);
             }
         }
+        self.label(&mut document, environments);
         document
+    }
+
+    /// One environment name per value, untokenized.
+    ///
+    /// A no-op on an index whose schema predates the field, which is what
+    /// keeps such an index openable rather than refused.
+    fn label(&self, document: &mut TantivyDocument, environments: &[String]) {
+        if let Some(field) = self.fields.environments {
+            for environment in environments {
+                document.add_text(field, environment);
+            }
+        }
     }
 
     /// One flag entry as its own retrievable document.
@@ -158,6 +209,7 @@ impl LexicalIndex {
         &self,
         chunk: &ManSectionChunk,
         entry: &man_parser::FlagEntry,
+        environments: &[String],
     ) -> TantivyDocument {
         let f = &self.fields;
         let body = if entry.body.trim().is_empty() {
@@ -178,6 +230,7 @@ impl LexicalIndex {
             document.add_text(f.flags, flag);
             document.add_text(f.entry_flags, flag);
         }
+        self.label(&mut document, environments);
         document
     }
 
@@ -288,6 +341,9 @@ impl LexicalIndex {
         if let Some(filter) = self.heading_filter(&request.headings) {
             clauses.push((Occur::Must, filter));
         }
+        if let Some(filter) = self.environment_filter(request.environment.as_deref()) {
+            clauses.push((Occur::Must, filter));
+        }
         Ok(Box::new(BooleanQuery::new(clauses)))
     }
 
@@ -369,6 +425,9 @@ impl LexicalIndex {
     }
 
     /// Exact sections and numeric groups are one set of alternatives.
+    ///
+    /// Scored zero, as every filter here is: see
+    /// [`Self::environment_filter`].
     fn section_filter(&self, filters: &[SectionFilter]) -> Option<Box<dyn Query>> {
         if filters.is_empty() {
             return None;
@@ -387,7 +446,14 @@ impl LexicalIndex {
                 }
             }
         }
-        Some(Box::new(TermSetQuery::new(terms)))
+        Some(filter(terms))
+    }
+
+    /// Confine the pass to one environment, scoring nothing.
+    fn environment_filter(&self, environment: Option<&str>) -> Option<Box<dyn Query>> {
+        let field = self.fields.environments.filter(|_| self.confining)?;
+        let name = environment.unwrap_or(man_parser::HOST);
+        Some(filter(vec![Term::from_field_text(field, name)]))
     }
 
     fn heading_filter(&self, headings: &[String]) -> Option<Box<dyn Query>> {
@@ -397,7 +463,7 @@ impl LexicalIndex {
             .filter(|heading| !heading.is_empty())
             .map(|heading| Term::from_field_text(self.fields.heading, &heading))
             .collect();
-        (!terms.is_empty()).then(|| Box::new(TermSetQuery::new(terms)) as Box<dyn Query>)
+        (!terms.is_empty()).then(|| filter(terms))
     }
 }
 
@@ -479,6 +545,22 @@ fn boosted(query: Box<dyn Query>, boost: tantivy::Score) -> Box<dyn Query> {
 
 fn const_score(query: Box<dyn Query>, score: tantivy::Score) -> Box<dyn Query> {
     Box::new(tantivy::query::ConstScoreQuery::new(query, score))
+}
+
+/// A required clause that decides eligibility and contributes nothing to
+/// the order of what is eligible.
+///
+/// The zero is the point. A bare [`TermSetQuery`] combines its matches with
+/// tantivy's `DoNothingCombiner` and scores a constant 1.0, so each one used
+/// as a `Must` clause adds 1.0 to every surviving score. That reorders
+/// nothing here — an affine shift survives [`crate::rrf`], which min-max
+/// rescales each list before it compares anything — but the number does not
+/// stay inside the ranking: it is what [`crate::ManIndex::lexical_search`]
+/// reports, and a BM25 score inflated by however many filters the request
+/// happened to carry is a diagnostic that lies about the retriever it is
+/// there to explain.
+fn filter(terms: Vec<Term>) -> Box<dyn Query> {
+    const_score(Box::new(TermSetQuery::new(terms)), 0.0)
 }
 
 fn term_query(field: tantivy::schema::Field, token: &str) -> Box<dyn Query> {

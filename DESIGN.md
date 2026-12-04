@@ -1515,6 +1515,13 @@ the worst probe steady at 0.74 — so the check has its own seed noise and it
 is an order of magnitude below the floors. Reading a change of a point as a
 regression would be reading the seed.
 
+A fourth rebuild, later, came in at 0.951 and **0.700** (§10.5), which
+widens both halves of that: the mean has a span of about 1.5 points and the
+worst probe of 6, so the worst probe is the noisier number by roughly five
+to one *as well as* the more sensitive one. The labelled set was identical
+across the 0.951 and 0.962 forests. Both figures are still well clear of the
+floors, which is the only question the check is asked.
+
 **The worst probe is the signal, not the mean.** The configuration that
 silently lost three answers reports a mean of 0.872 — which reads as healthy,
 and is why it was never questioned — and a worst probe of **0.300**, which
@@ -2323,21 +2330,27 @@ is a more likely answer than `gh-search-repos(1)`.
    blocked on was collected first, in §3.4. Two things it did not need turned
    out to matter more than the two it did: the `contents`/`claims` split the
    proposal called for is unnecessary, because the content fold already
-   guarantees one page per distinct content; and the retriever-level filters
-   are not built, because a post-filter on `claims` keeps environment
-   membership out of the documents and so out of the re-embed. What remains
-   open is the cost of that choice — the over-fetch is scaled by the inverse
-   of an environment's share and capped at ×8, so an environment narrower
-   than an eighth of the corpus can return fewer hits than it holds — for
-   the lexical half, which has no environment clause yet. The semantic half
-   does: per-environment candidate bitmaps are built and confine the search
-   inside arroy, which gives an environment under half the corpus exact
-   search instead of 85% of a window. They recovered nothing on `host`,
-   where there is nothing to confine, and the three cases that *did* go
-   missing turned out to be §3.7.12's approximate loss reshuffled by a
+   guarantees one page per distinct content; and the first version shipped a
+   post-filter on `claims` rather than retriever-level filters, to keep
+   environment membership out of the documents and so out of the re-embed.
+   Both retrievers now filter themselves anyway — per-environment candidate
+   bitmaps inside arroy, and a zero-scored required clause on a multi-valued
+   `environments` field in tantivy — so nothing is thinned after ranking and
+   the over-fetch scaling and its ×8 cap are gone, along with the wrong
+   answers that cap bounded. The vector store got a bitmap and the lexical
+   index got a field for the same reason: a tantivy document is cheap to
+   rewrite and carries no embedding. The clause's three hazards were none of
+   them about environments — a tantivy index carries its own schema so the
+   field cannot be added in place, a required clause excludes every
+   unlabelled document so it may only be switched on by a pass that wrote
+   the whole corpus, and a bare `TermSetQuery` scores 1.0 rather than
+   nothing — and §10.5 records each. The bitmaps recovered nothing on
+   `host`, where there is nothing to confine, and the three cases that *did*
+   go missing turned out to be §3.7.12's approximate loss reshuffled by a
    bigger corpus — now bought back by defaulting oversampling to ×4. Two
    wrong explanations are recorded in §10.5 with the right one, because both
-   were plausible and each implied a different fix.
+   were plausible and each implied a different fix. What stays open is
+   `reindex_man_pages` taking an environment instead of walking every root.
 
 ### 10.4 What the set cannot do
 
@@ -2470,13 +2483,13 @@ entry rows), so the new id of every existing passage can be computed without
 the model and the 285,875 vectors copied under their new keys. Minutes, not
 the 110 of §9.4's full build.
 
-#### Filtering: a post-filter now, a retriever filter later
+#### Filtering: a post-filter first, then both retrievers
 
-Both retrievers *can* take a filter, and neither is given one yet. What ships
-is a post-filter: the two lists are fused as before, and the environment is
-applied where fused chunk ids become rows — a chunk whose page no claim in
-this environment reaches has no row, and so never becomes a hit. One
-`EXISTS` against `claims(env_id, page_id)`, which is an indexed probe per
+Both retrievers *can* take a filter, and the first version gave neither one.
+What shipped was a post-filter: the two lists were fused as before, and the
+environment applied where fused chunk ids become rows — a chunk whose page
+no claim in this environment reaches has no row, and so never becomes a hit.
+One `EXISTS` against `claims(env_id, page_id)`, an indexed probe per
 candidate.
 
 The reason to start there rather than at the retrievers is that it keeps
@@ -2486,21 +2499,16 @@ into each chunk's tantivy document and each vector's metadata would mean
 passages whose text did not change, which is the expensive half of a build
 (§3.7). A claim row is a row.
 
-What it costs is over-fetch. The retrievers rank over every chunk in the
-index and know nothing of the environment, so a narrow environment must be
-asked for proportionally more before the filter thins it: the over-fetch is
-scaled by the inverse of the environment's share of the indexed pages, capped
-at ×8. The cap is a wrong answer where no cap is a slow one — an environment
-narrower than an eighth of the corpus can return fewer than `limit` hits
-though it holds more — and for a tool an agent calls in a loop, bounded time
-is worth more than the tail.
+What that cost was over-fetch. A retriever that ranks over every chunk in
+the index and knows nothing of the environment has to be asked for
+proportionally more before the filter thins it, so the over-fetch was scaled
+by the inverse of the environment's share of the indexed pages and capped at
+×8. The cap was a wrong answer bounded by a constant: an environment
+narrower than an eighth of the corpus could return fewer than `limit` hits
+though it held more. Preferable to unbounded latency in a tool an agent
+calls in a loop, and not something to keep if it can be removed.
 
-That scaling does nothing for the host's own environment, which is 97.8% of
-the index and scales by ×1.02. It did not need to: "What it cost" below is
-the measurement, and what went missing there was not the filter's fault.
-
-The cap is what the retriever-level filter lifts, and the semantic half of
-that is built:
+It can be, and both retrievers now filter themselves:
 
 - **arroy** takes `candidates(&RoaringBitmap)` on the query builder, and it
   is a filter inside the search rather than on its result — the descent
@@ -2518,14 +2526,70 @@ that is built:
   catastrophe the `page_names` backfill was written against (§3.7). A store
   that *has* environments and not the one asked for answers nothing, which
   is true.
-- **tantivy** needs a required clause on an environment field, and is not
-  built. It does put membership back into the document — acceptable there,
-  because a tantivy document is cheap to rewrite and carries no embedding.
-  IDF would stay global, which is the right choice rather than a concession:
-  how rare a term is, is a property of the manual, not of the subset being
-  asked about, and a global statistic is computed over more text. Until it
-  exists, the lexical half is what the over-fetch scaling and its cap are
-  for.
+- **tantivy** takes a required clause on a multi-valued `environments`
+  field, one untokenized value per environment whose resolution reaches the
+  page, written on the chunk document and on each flag-entry document alike
+  (both are retrievable, so either can be the one that has to be excluded).
+  This does put membership back into the document — acceptable here, because
+  a tantivy document is cheap to rewrite and carries no embedding, which is
+  the whole reason the vector store got a bitmap instead. IDF stays global,
+  which is the right choice rather than a concession: how rare a term is, is
+  a property of the manual, not of the subset being asked about, and a
+  global statistic is computed over more text.
+
+With both halves confined, nothing is thinned after ranking and there is
+nothing left for the over-fetch scaling to compensate for. **It is gone, cap
+and all.** A retriever asked for `limit × over_fetch` hits inside an
+environment now returns that many whenever the environment holds them, at
+any width — which is the first thing in this section that is simply better
+rather than a trade.
+
+#### Three things the lexical clause had to get right
+
+None of them is about environments, and each would have been a silent
+failure.
+
+**A tantivy index carries its own schema, so the field cannot be added to
+one.** `Index::open` reads the schema from the directory and `fields_of`
+resolves every field by name with `?`, so a build that requires an
+`environments` field refuses to open every index written before it existed —
+over a filter that index does not need, which is the worse failure by some
+distance. The handle is `Option<Field>`: resolved with `.ok()`, written only
+when present, filtered only when present. An old index opens, confines
+nothing, and the claims post-filter keeps its answers right. Rebuilding is
+what turns the clause on, and that is honest rather than a limitation —
+§10.5's own id-scheme change already made a rebuild the price of entry.
+
+**The field existing is not enough to filter on.** A required clause over a
+field excludes every document carrying no value, and no query can tell a
+document that was left unlabelled from one that genuinely belongs to no
+environment. A *partially* labelled index — a fresh tantivy directory beside
+a populated `meta.db`, where the fingerprint check skips most pages — would
+therefore answer a confined query with a fraction of its corpus, plausibly
+and silently. So the gate is not "does the field exist" but "did one reindex
+write the whole corpus": `index_meta` gains `lexical_scheme = env-v1`, set
+only by a pass with `skipped == 0`, read back at open. Once set it stays,
+because every later write labels too.
+
+**A `TermSetQuery` is not a filter.** It combines its matches with
+tantivy's `DoNothingCombiner` and scores a constant 1.0, so each one used as
+a required clause adds 1.0 to every surviving score. This turned out not to
+be a ranking bug and is still worth fixing, which is the interesting part.
+It reorders nothing: an affine shift survives RRF, because `rrf` min-max
+rescales each list (`RankedList::confidence`) before it compares anything,
+and both `score - worst` and the span are unchanged by a constant. The
+reason to make it zero anyway is that the number does not stay inside the
+ranking — it is what `lexical_search` reports, and that is the diagnostic
+§3.7 keeps reaching for to decide whether a page matched badly or was
+crowded out. A BM25 score inflated by however many filters the request
+happened to carry is a diagnostic that lies about the retriever it exists to
+explain.
+
+So all three filters — section, heading, environment — now go through one
+`filter()` helper that wraps the term set in a `ConstScoreQuery` at 0.0. The
+section and heading filters had been shifting scores since §3.2; finding
+that was a side effect of having to reason about the third one, and it is
+the honest account of why they changed in this commit.
 
 #### Shape
 
@@ -2680,9 +2744,10 @@ supposed to be describing. The six extra `node` environments differing from
 holds its own `node(1)` and nothing else of its own.
 
 The seven `node(1)`s are now seven answers rather than six discarded ones,
-and `system` at 15.6% of the corpus is the first environment the over-fetch
-cap actually bites on: ×32 becomes ×205 before the filter, which is the
-latency the candidate bitmap is there to remove.
+and `system` at 15.6% of the corpus is the environment that showed what the
+post-filter cost: a ×32 over-fetch became ×205 before anything was thinned.
+Both retrievers confine themselves now, and "What the clause came to" below
+is what that was worth.
 
 #### What it cost, and the two wrong explanations
 
@@ -2755,6 +2820,63 @@ That is a measurement nobody can take with this labelled set, because every
 case in it means `host`. It is the second thing §10.5 cannot be scored
 against, and it is why the bitmap is justified by what arroy does rather
 than by a number.
+
+#### What the clause came to
+
+Rebuilt from scratch, because a tantivy index cannot be labelled in place.
+The corpus is identical to the row above it, to the page, the chunk, the
+flag entry and the claim — 16,292 / 114,814 / 79,996 / 101,341 over 16
+environments, 3,092 shadowed, 0 failed — which is the first thing to check
+and the least interesting: a filter that changed what was indexed would be a
+bug.
+
+On the labelled set, at `host`:
+
+| | recall@6 | MRR@6 |
+| --- | --- | --- |
+| claims + bitmaps + oversampling ×4 | 77.0% | 0.587 |
+| …plus the lexical clause, over-fetch scaling removed | **77.0%** | **0.588** |
+
+Nothing, and nothing is the right answer. `host` claims 97.8% of the index,
+the post-filter was already applying the same predicate to the same
+candidates, and the clause only moves *when* that happens. The 0.001 of MRR
+is the over-fetch going from ×33 to ×32 — the scaling's own contribution at
+`host`, now visible as what it always was, a rounding artefact.
+
+Where it shows is latency in a narrow environment, which is the thing
+§10.5's filtering argument was about and the thing the labelled set has no
+case for. Warm mean over 12 queries, same six questions, both indexes:
+
+| environment | post-filter, scaled over-fetch | both halves confining |
+| --- | --- | --- |
+| `system` (15.6% of the corpus) | 67 ms | **40 ms** |
+| `host` (97.8%) | 93 ms | 76 ms |
+
+Read the ratio rather than the columns. `host` moved too, and `host` is the
+one environment where the clause can only *add* work, so between two
+separate builds there is segment layout and page cache in these numbers as
+well as the change. What survives that is `system` going from 72% of the
+host's cost to 53% of it: a narrow environment is now cheaper than a wide
+one in proportion to how narrow it is, which is what asking the retriever
+for `limit × 32` instead of `limit × 205` is supposed to buy.
+
+And the cap it removed never bit on this host. The narrowest environment
+here is `system` at 15.6%, which scaled by ×6.4 against a cap of ×8. So the
+removal is not a recovered measurement, it is a class of wrong answer that
+can no longer happen — an environment under an eighth of the corpus
+returning fewer hits than it holds — plus the latency above. Saying that
+plainly is better than finding a number to dress it in.
+
+One thing the rebuild did measure, unasked. The post-reindex recall check
+came back at **0.951 mean, 0.700 worst**, against 0.962 and 0.760 from the
+previous build of the same vectors at the same seed and tree count. Same
+corpus, same configuration, 1.1 points of mean and 6 of worst probe apart —
+wider than the 0.960/0.962/0.966 spread §3.7.14 recorded across seeds, and
+the worst probe is the noisier half of the pair by a factor of five. The
+labelled set did not move at all between those two forests. That is the
+check's resolution, stated from the only angle that can state it: it
+separates a forest that split badly (0.872 / **0.300**, §10.5) from one that
+did not, and it cannot be read to a point either way.
 
 #### What this cannot be scored against
 

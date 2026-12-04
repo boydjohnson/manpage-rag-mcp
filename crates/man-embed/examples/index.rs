@@ -210,12 +210,14 @@ fn query(dir: &str, extra: &[String]) -> anyhow::Result<()> {
 
     let stats = index.stats()?;
     println!(
-        "pages {} chunks {} flag entries {} environments {} claims {} model {:?}",
+        "pages {} chunks {} flag entries {} environments {} claims {} \
+         confined lexically {} model {:?}",
         stats.pages,
         stats.chunks,
         stats.flag_entries,
         stats.environments,
         stats.claims,
+        stats.confines_lexically,
         stats.embedding_model
     );
 
@@ -413,12 +415,14 @@ fn build(dir: &str) -> anyhow::Result<()> {
     }
     let stats = index.stats()?;
     println!(
-        "pages {} chunks {} flag entries {} environments {} claims {} model {:?}",
+        "pages {} chunks {} flag entries {} environments {} claims {} \
+         confined lexically {} model {:?}",
         stats.pages,
         stats.chunks,
         stats.flag_entries,
         stats.environments,
         stats.claims,
+        stats.confines_lexically,
         stats.embedding_model
     );
 
