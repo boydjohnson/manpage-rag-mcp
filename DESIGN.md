@@ -3971,7 +3971,9 @@ That is worth doing only with something to measure it against, and §12 and
 §13 have now twice shown the labelled set cannot be that thing: all 74 cases
 share vocabulary with their targets, none carries a filter, and none is a
 paraphrase of the kind that fails. A paraphrase set is the prerequisite for
-the next change here, not an optional extra.
+the next change here, not an optional extra. **§15 builds it, and re-runs
+this sweep against it: one case gained there against one lost here, which is
+the noise floor in both.**
 
 One unrelated thing this turned up, recorded because it was measured and
 falsified rather than because it worked. The lexical half runs three passes,
@@ -3986,3 +3988,140 @@ process touches a file at a time" is five of eight after function words go,
 and a long man page chunk carries five common English words without knowing
 anything about the question. The strict pass is not strict for a long prose
 query. The signal is kept for the diagnostics; it is not a lever.
+
+## 15. The paraphrase set
+
+§10.4 said the labelled set is "one person's judgment" and cannot say the
+system is good. It understated the problem. The set was written alongside
+this system, so its intents share their targets' vocabulary, and three
+changes in a row have now been invisible to it: §12's paraphrase misses,
+§13's filter that confined nothing, §14's scores that were never read.
+
+`crates/man-index/paraphrases.txt` is the other instrument: 38 intents
+phrased the way somebody who does *not* know the answer would phrase them,
+in the words of the problem rather than the words of the manual. Same
+format, same parser, same scorer, loaded by `eval::paraphrases()` and
+selected with `eval --paraphrases`, which applies to the scoring run and to
+every sweep.
+
+### 15.1 The property is audited, not asserted
+
+A set claiming its queries avoid their targets' words is worthless until
+"share a word" means something checkable. `eval --audit` reports, per case,
+how many of the intent's content words appear anywhere in the target page's
+text — using `ManIndex::content_words`, which is `split_query` plus the body
+field's own analyzer plus the same stopword list `text_query` uses, so a
+word means here what it means to the retriever. Overlap is measured against
+whichever accepted page shares the *most* words, so the figure is the
+highest a retriever could exploit rather than an average that hides it.
+
+The first version of that audit was wrong, and the way it was wrong is the
+useful part. Counting shared words equally, it reported 54% mean overlap and
+flagged 30 of 38 cases, ranking genuine paraphrases above borrowed ones —
+because "file" counted the same as "screenful". So the verdict is now the
+**rarest** shared word and the share of the corpus carrying it, and that
+exposed a second mistake: at a 2% threshold it still flagged 30 of 38,
+because a manual is terse technical prose and *ordinary English is rare in
+it*. "thing" is in 0.46% of these pages, "stop" 0.58%, "child" 0.49%.
+Corpus rarity cannot by itself tell a page's own term from everyday wording
+the page happens to use.
+
+0.2% — about 33 of 16,292 pages — separates them here. Below it the audit
+found `screenful` shared with less(1), `occurrence` with sed(1), `incoming`
+with netstat(1), `packets` with traceroute(8), `pick` with curl(1): words
+somebody writing the question *from the page* would reach for. Five intents
+were reworded, two of their replacements were caught in turn (`swap` with
+sed(1), `carry` with wget(1)) and reworded again, and the set now has none.
+
+The threshold flags cases for a person to reread. It is not a filter the set
+is built by, and nothing was reworded to make a retriever look better: a
+case BM25 already ranks is marked `LEX` in the audit and **kept**, because
+dropping it would tilt the set toward flattering the semantic half.
+
+### 15.2 What the two sets look like side by side
+
+| | cases | mean word overlap | sharing a word in <0.2% of pages | in BM25's own top 6 |
+| --- | --- | --- | --- | --- |
+| `cases.txt` | 74 | 77% | 18 | 36 |
+| `paraphrases.txt` | 38 | 53% | **0** | **3** |
+
+That is §10.4's self-criticism as a measurement. Eighteen of the labelled
+set's intents share a distinctive word with the page that answers them —
+"terminal multiplexer" with tmux(1), "make a disk image mountable" with
+hdiutil(1), "get the time with nanosecond resolution" with
+clock_gettime(3) — and BM25's own ranking answers 36 of the 74 before
+fusion or the prior touch it.
+
+One honest footnote on that last column: 3 of 38 is BM25's raw order, while
+scoring the lexical half *as a configuration* answers 6 of 38. The prior
+finds the other three. The audit asks about BM25's ranking, which is what a
+vocabulary question wants; it is not a claim about what a lexical-only
+server would return.
+
+### 15.3 The number
+
+| set | lexical | hybrid |
+| --- | --- | --- |
+| labelled, 74 cases | 55.4% / 0.426 | 77.0% / 0.588 |
+| paraphrase, 38 cases | 15.8% / 0.090 | **26.3% / 0.170** |
+
+Nothing is skipped on this host in either set. So when an agent asks in its
+own words rather than the manual's, this system finds an accepted page about
+a quarter of the time, against three quarters when the wording is shared.
+That is the number §10.4 said the set could not produce, and it is the one
+to quote about the system as a caller meets it.
+
+The shape of the hybrid gain is the same in both: +10.5 points and +0.080
+MRR here against +21.6 and +0.162 there, with 7 of the 38 found only by
+hybrid. The semantic half is doing proportionally *more* of the work on
+paraphrase queries — which is what it is for — and the absolute result is
+still poor.
+
+### 15.4 Two sweeps re-run against it
+
+**`score_weight` (§14).** On the paraphrase set it gains one case, 10 to 11,
+flat across `c` from 0.10 to 0.75, with MRR peaking at 0.182 against 0.170.
+On the labelled set the same settings lose one or two. One case is 2.6
+points on 38 and 1.4 on 74 — the noise floor in both — so the honest reading
+is that it trades a case each way and earns nothing. It stays at 0.0. §14
+could only say "no gain on the set that cannot see it"; this says no gain on
+the set that can.
+
+**The weight ratio (§3.7.4).** This was the sweep most likely to find
+something, because lexical 0.8 against semantic 1.0 was chosen on the set
+that over-rewards the lexical half, and §12.3 found the lexical half
+contributing nothing but noise on exactly these queries. It does not
+deliver. Across the ratio at the plain-RRF base the paraphrase set gives 11,
+11, 12, 13, 13, 12, 11, 11 cases from 1.00/1.00 down to 0.50/1.00 — a
+plateau at 0.85–0.90 that is two cases above the ends, with the extremes in
+both directions worse. Demoting the lexical half *further* than 0.8 does not
+help, so §12.3's framing needs a correction: the trouble is less that the
+lexical half wins wrongly than that the semantic half's answer is deep, and
+reweighting cannot reach a rank of 76. §13 is still the only change that
+moved those queries, and it moved them by shrinking the pool.
+
+`TieBreak::Confidence` is bit-identical to `TieBreak::Id` on all twelve rows
+of the paraphrase sweep too, which is §14.3 confirmed on a second set.
+
+### 15.5 What this set cannot do either
+
+It is 38 cases, so one case is 2.6 points and nothing smaller than about
+three cases is worth discussing.
+
+I wrote 32 of them, knowing the corpus — the audit constrains the wording
+but cannot constrain which *questions* I thought to ask, and a question I
+would not think to ask is exactly the kind this set should contain. Six are
+not mine: three come verbatim from the model that drove the server in §11.6
+before reading any of this, and they are the only cases here authored by
+somebody who did not know the implementation. Provenance is marked per case
+in the file, `[caller]`, `[probe]` or `[new]`, so the weight each deserves
+is visible.
+
+No case carries a section or heading filter, because the format has none.
+That means this set cannot see §13's fix any more than the labelled one can,
+and adding filters to the format is the obvious next extension.
+
+And the targets are still my judgment of what answers a question. §12.6's
+open question stands and this set does not settle it: `open(2)` on
+`O_EXLOCK` outranking `flock(2)`, or `lockf(1)` at semantic rank 18, may
+well be better answers than the label allows.

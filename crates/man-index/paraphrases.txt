@@ -1,0 +1,150 @@
+# Paraphrase cases: the same format as `cases.txt`, and the opposite
+# vocabulary.
+#
+#   intent = page(section) page(section) ...
+#
+# `cases.txt` was written alongside this system, so every one of its 74
+# intents shares words with the page that answers it, and §10.4 says so.
+# What that set cannot see, it has now failed to see three times: §12's
+# paraphrase misses, §13's filter that confined nothing, §14's scores that
+# were never read. This file is the other instrument. Every intent here is
+# phrased the way somebody who does *not* know the answer would phrase it —
+# in the words of the problem rather than the words of the manual.
+#
+# The property is audited, not asserted: `eval --audit` reports, per case,
+# how many of the intent's content words appear anywhere in the target
+# page's own text, using the same tokenizer, stopword list and definition
+# of "a word" that the lexical retriever uses. A case carrying a word the
+# target page also uses is not forbidden — "file" is the subject of half of
+# these and cannot be avoided — but it is *visible*, and a case that shares
+# the page's distinctive vocabulary belongs in `cases.txt` instead.
+#
+# Provenance matters here more than in `cases.txt`, because the failure
+# mode is me writing a query I already know the answer to and unconsciously
+# borrowing the answer's words. Marked per case:
+#
+#   [caller]  written by a model using the MCP server as a real caller,
+#             before it had read any of this (DESIGN.md §11.6). The only
+#             cases here nobody authored knowing the corpus.
+#   [probe]   written while investigating §12, knowing the target but
+#             deliberately avoiding its wording.
+#   [new]     written for this file, target chosen after the question.
+#
+# A target is accepted only if it genuinely answers the question, judged by
+# reading the page. Where two pages both answer, both are listed, as in
+# `cases.txt`.
+#
+# Five intents were reworded after the first audit, because it caught them
+# sharing a word with their target that is in under 0.2% of this corpus —
+# `screenful` with less(1), `occurrence` then `swap` with sed(1),
+# `incoming` with netstat(1), `packets` with traceroute(8), `pick` then
+# `carry` with curl(1) and wget(1). Those are
+# words somebody writing the question *from the page* would reach for, and
+# finding them is the audit doing its job. Nothing was reworded to make a
+# retriever look better: a case the lexical half finds is marked `LEX` in
+# the audit and kept, because dropping it would tilt the set toward
+# flattering the semantic half.
+
+## File locking — §12's original failures, kept verbatim.
+
+# [caller] The three that made §11.6 report that prose search never reached
+# flock(2). Verbatim, including the awkward phrasing.
+stop two programs from writing to the same file at the same time, one at a time only = flock(2) fcntl(2) lockf(3)
+ensure only one process at a time may modify a file while others wait their turn = flock(2) fcntl(2) lockf(3)
+claim a file for yourself so no other process can touch it until you release it = flock(2) fcntl(2) lockf(3)
+
+# [probe] Mine from the same investigation.
+stop two programs writing the same file at once = flock(2) fcntl(2) lockf(3)
+make sure only one process touches a file at a time = flock(2) fcntl(2) lockf(3)
+prevent simultaneous writes from clobbering each other = flock(2) fcntl(2) lockf(3)
+
+## Memory and address space
+
+# [probe] §12 found this one goes to mmap(2), which is right.
+read a huge file without copying it into memory = mmap(2)
+# [new] The question somebody asks after a program is killed for growing.
+stop a program from growing past a certain size = setrlimit(2) ulimit(1)
+# [new] Asked when free() is not giving memory back to the system.
+hand memory back to the operating system = munmap(2) free(3)
+
+## Processes
+
+# [new] The words of the problem: nothing about signals or termination.
+ask a program to stop politely before forcing it = kill(1) kill(2) signal(3)
+# [new] Somebody who does not know the word "zombie" or "reap".
+wait for a child to finish and find out how it went = wait(2) waitpid(2)
+# [new] Does not say exec, replace, image or overlay.
+start a different program in place of this one without a new process = execve(2) exec(3)
+# [new] Does not say daemon, fork or detach.
+keep something running after the terminal that started it closes = nohup(1) daemon(3) disown(1)
+# [new] Does not say priority, nice or scheduling.
+make a job take the machine less seriously so other work gets through = nice(1) renice(8)
+
+## Files and directories
+
+# [new] Does not say link, symbolic or hard.
+make a second name for a file that points at the original instead of copying it = ln(1) link(2) symlink(2)
+# [new] Does not say disk usage, size or du.
+find out how much room everything under a folder is really taking up = du(1)
+# [new] Does not say permissions, mode or chmod.
+let everybody read something but only me change it = chmod(1) chmod(2)
+# [new] Does not say owner, chown or group.
+hand a file over to somebody else on the machine = chown(8) chown(2) chgrp(1)
+# [new] Does not say temporary, mktemp or unique.
+get a scratch filename nothing else will pick at the same moment = mktemp(1) mkstemp(3)
+# [new] Does not say truncate, sparse or seek.
+make a big empty file without writing all the bytes = truncate(1) truncate(2) mkfile(8)
+
+## Finding things
+
+# [new] Does not say grep, search, pattern or regex.
+go through every file under here looking for a word = grep(1)
+# [new] Does not say which, whereis or PATH.
+work out where the thing I just typed actually lives = which(1) type(1) whereis(1)
+# [new] Does not say lsof, fuser or open.
+find out what is keeping me from unmounting a disk = fuser(1) lsof(8)
+# [new] Does not say sort, uniq or duplicate.
+collapse repeated lines down to one each = uniq(1) sort(1)
+
+## Network
+
+# [new] Does not say resolve, DNS, lookup or hostname.
+turn a machine's name into the number the network uses = getaddrinfo(3) host(1) dig(1)
+# [new] Does not say listen, bind, port or socket.
+see which programs here can be reached from another machine = netstat(1) lsof(8) sockstat(1)
+# [new] Does not say route, traceroute or hop.
+work out which machine in between is losing what I send = traceroute(8) ping(8)
+# [new] Does not say bandwidth, throttle, rate or limit.
+keep a copy from eating the whole connection = rsync(1) curl(1) openrsync(1)
+
+## Text handling
+
+# [new] Does not say substitute, replace, sed or in-place.
+put one word in place of another everywhere in a file = sed(1) ed(1)
+# [new] Does not say column, field, awk or cut.
+pull the third thing out of every line = awk(1) cut(1)
+# [new] Does not say hex, dump, xxd or od.
+look at what is actually in a file byte by byte = xxd(1) od(1) hexdump(1)
+# [new] Does not say diff, compare or patch.
+work out what somebody changed between two versions of a file = diff(1) cmp(1)
+
+## Archives and transfer
+
+# [new] Does not say archive, tar, compress or bundle.
+turn a whole folder into one thing I can send = tar(1) zip(1) cpio(1)
+# [new] Does not say resume, continue or partial.
+keep going with a big file after the network dropped = curl(1) wget(1)
+
+## Time and scheduling
+
+# [new] Does not say cron, schedule or periodic.
+have the machine do something every morning without me = crontab(1) crontab(5) launchd(8)
+# [new] Does not say timeout, kill or deadline.
+give up on a command if it has not finished soon enough = timeout(1)
+
+## Terminals
+
+# [new] Does not say pager, less or more.
+move through a long file a bit at a time = less(1) more(1)
+# [new] Does not say echo, stty or terminal settings.
+stop what I type from showing up on screen while I type it = stty(1) termios(4)

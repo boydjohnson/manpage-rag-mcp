@@ -309,6 +309,49 @@ impl ManIndex {
         Ok(self.lexical.search(request, self.fusion.over_fetch)?.hits)
     }
 
+    /// The words the lexical half will look for in `query`, after flag
+    /// tokens, query syntax and function words are removed.
+    ///
+    /// For the §15 audit, which has to ask "does this query share a word
+    /// with its target page" in the same terms the retriever would.
+    pub fn content_words(&self, query: &str) -> Result<Vec<String>> {
+        self.lexical.content_words(query)
+    }
+
+    /// How many of the index's documents carry `word`, and how many there
+    /// are. For weighting the §15 audit by how telling a shared word is.
+    pub fn word_frequency(&self, word: &str) -> Result<(u64, u64)> {
+        self.lexical.frequency(word)
+    }
+
+    /// Every word of a page's own text, as the index tokenized it.
+    ///
+    /// The other half of the same audit: the set of words a query could
+    /// overlap with. Built from the page's chunks rather than from the file,
+    /// so it is what was indexed and not what was on disk.
+    pub fn page_words(&self, name: &str, section: Option<&Section>) -> Result<Vec<String>> {
+        let env_id = self.env(None)?;
+        let exact = section.map(|section| query::SectionFilter::Exact(section.clone()));
+        let Some(page) = self.meta.find_page(env_id, name, exact.as_ref())? else {
+            return Ok(Vec::new());
+        };
+        let ids = self.meta.chunk_ids_for_page(page.page_id)?;
+        let rows = self.meta.chunks_by_id(&ids, None)?;
+        let mut text = String::new();
+        // The name and headings too: a query word landing on the page name
+        // is the strongest lexical match there is (`text_query` boosts it
+        // fourfold), so leaving it out would understate the overlap.
+        text.push_str(name);
+        text.push(' ');
+        for row in rows.values() {
+            text.push_str(&row.heading);
+            text.push(' ');
+            text.push_str(&row.body);
+            text.push(' ');
+        }
+        self.lexical.content_words(&text)
+    }
+
     /// How much the lexical half had to relax to answer `request`.
     ///
     /// A diagnostic's view of the signal §14 weighs: `Relax::Nothing` means

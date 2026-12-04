@@ -46,6 +46,15 @@ use man_parser::Section;
 /// for well-formedness by a test rather than at the start of a long run.
 const CASES: &str = include_str!("../cases.txt");
 
+/// The paraphrase set: the same format, the opposite vocabulary.
+///
+/// Separate from [`CASES`] rather than merged into it, because the two
+/// measure different things and averaging them would hide both. `cases.txt`
+/// asks whether a query phrased in the manual's own words finds the manual;
+/// this asks whether a query phrased in the problem's words does. A single
+/// number over both would move when either moved and say which neither.
+const PARAPHRASES: &str = include_str!("../paraphrases.txt");
+
 /// One intent, and the pages that answer it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Case {
@@ -93,6 +102,156 @@ fn accepted(index: &ManIndex, case: &Case) -> Result<Vec<(String, Section)>> {
 /// rather than a condition a caller can do anything about; a test parses it.
 pub fn cases() -> Vec<Case> {
     parse(CASES).expect("the bundled case file is well-formed")
+}
+
+/// The bundled paraphrase cases (DESIGN.md §15).
+///
+/// Panics on a malformed file for the same reason [`cases`] does; the same
+/// test parses both.
+pub fn paraphrases() -> Vec<Case> {
+    parse(PARAPHRASES).expect("the bundled paraphrase file is well-formed")
+}
+
+/// How much one case's intent shares with the page that answers it.
+///
+/// The paraphrase set's whole claim is that its queries do not use their
+/// targets' words, and a claim like that is worthless unasserted — so this
+/// counts, in the retriever's own terms, how many of the intent's content
+/// words appear anywhere in the target page's text. `shared` of `total`.
+///
+/// Overlap is not forbidden. "file" is the subject of a third of these
+/// cases and no honest phrasing avoids it. What matters is that the number
+/// is visible, and that a case sharing most of its words with its target is
+/// recognised as belonging in `cases.txt` instead.
+///
+/// `PartialEq` but not `Eq`: a corpus share is a float.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Overlap {
+    pub intent: String,
+    /// The target the overlap was measured against, or `None` when this
+    /// host carries none of the accepted pages.
+    pub against: Option<(String, Section)>,
+    pub shared: Vec<String>,
+    pub total: usize,
+    /// The rarest word the intent and the target both use, with the share
+    /// of the corpus carrying it.
+    ///
+    /// This, not the count, is the audit's verdict. A case whose rarest
+    /// shared word is `file` — a third of the corpus — shares no vocabulary
+    /// in any sense a retriever can use. A case whose rarest shared word is
+    /// `screenful` was written by reading the page. `None` when nothing is
+    /// shared at all.
+    pub rarest: Option<(String, f32)>,
+    /// Whether an accepted page is in the lexical half's own top `limit`,
+    /// in BM25 order, before fusion or the page prior touch it.
+    ///
+    /// Narrower than "the lexical-only configuration finds it", and the gap
+    /// between the two is worth knowing: on the paraphrase set this says 3
+    /// of 38 while scoring the lexical half as a configuration says 6 of
+    /// 38. The prior finds the other three. So this is a statement about
+    /// BM25's own ranking, which is what a vocabulary audit wants, and not
+    /// about what a lexical-only server would answer.
+    pub lexical_found: bool,
+}
+
+impl Overlap {
+    /// Whether the intent and its target share a word uncommon enough to be
+    /// evidence the query was written out of the page.
+    ///
+    /// The threshold is a judgment, it is stated as one, and the first
+    /// value chosen for it was wrong in a way worth recording. At 2% of the
+    /// corpus it flagged 30 of 38 cases, because a manual is terse
+    /// technical prose and ordinary English is *rare* in it: "thing" is in
+    /// 0.46% of these pages, "stop" 0.58%, "child" 0.49%. Corpus rarity
+    /// cannot tell a page's own technical term from everyday wording the
+    /// page happens to use.
+    ///
+    /// 0.2% — about 33 of 16,292 pages — separates them on this corpus:
+    /// below it sit `screenful`, `occurrence`, `incoming`, `packets`, which
+    /// are words somebody writing the query from the page would use, and
+    /// above it sit the ordinary ones. It flags cases for a person to
+    /// reread and reword. It never scores a retriever, and it is not a
+    /// property the set is filtered on — see §15.
+    pub fn borrows_vocabulary(&self) -> bool {
+        self.rarest
+            .as_ref()
+            .is_some_and(|(_, share)| *share < 0.002)
+    }
+
+    pub fn share(&self) -> f32 {
+        if self.total == 0 {
+            return 0.0;
+        }
+        self.shared.len() as f32 / self.total as f32
+    }
+}
+
+/// Measure every case's vocabulary overlap with its best-matching target.
+///
+/// "Best-matching" is deliberate and it is the conservative choice: a case
+/// accepting `flock(2)`, `fcntl(2)` and `lockf(3)` is audited against
+/// whichever of them shares the *most* words with the intent, so the
+/// reported overlap is the highest a retriever could exploit rather than an
+/// average that hides it.
+pub fn audit(index: &ManIndex, cases: &[Case], limit: usize) -> Result<Vec<Overlap>> {
+    let mut out = Vec::with_capacity(cases.len());
+    for case in cases {
+        let words = index.content_words(&case.intent)?;
+        let mut worst: Option<(Vec<String>, (String, Section))> = None;
+        for (name, section) in accepted(index, case)? {
+            let page: std::collections::HashSet<String> = index
+                .page_words(&name, Some(&section))?
+                .into_iter()
+                .collect();
+            let shared: Vec<String> = words
+                .iter()
+                .filter(|word| page.contains(*word))
+                .cloned()
+                .collect();
+            if worst
+                .as_ref()
+                .is_none_or(|(seen, _)| shared.len() > seen.len())
+            {
+                worst = Some((shared, (name, section)));
+            }
+        }
+        let lexical = index.lexical_search(&SearchRequest::new(&case.intent).with_limit(limit))?;
+        let ids: Vec<String> = lexical
+            .iter()
+            .take(limit)
+            .map(|hit| hit.chunk_id.clone())
+            .collect();
+        let rows = index.chunks(&ids)?;
+        let accepted_pages = accepted(index, case)?;
+        let lexical_found = ids.iter().take(limit).any(|id| {
+            rows.get(id)
+                .is_some_and(|row| Case::answers(&accepted_pages, &row.page_name, &row.section))
+        });
+        let (shared, against) = match worst {
+            Some((shared, against)) => (shared, Some(against)),
+            None => (Vec::new(), None),
+        };
+        let mut rarest: Option<(String, f32)> = None;
+        for word in &shared {
+            let (carrying, total) = index.word_frequency(word)?;
+            if total == 0 {
+                continue;
+            }
+            let share = carrying as f32 / total as f32;
+            if rarest.as_ref().is_none_or(|(_, seen)| share < *seen) {
+                rarest = Some((word.clone(), share));
+            }
+        }
+        out.push(Overlap {
+            intent: case.intent.clone(),
+            against,
+            shared,
+            total: words.len(),
+            rarest,
+            lexical_found,
+        });
+    }
+    Ok(out)
 }
 
 /// Parse the case format: `intent = page(section) page(section) ...`.
@@ -281,6 +440,40 @@ mod tests {
         assert!(cases.len() >= 40, "only {} cases", cases.len());
         for case in &cases {
             assert!(!case.accept.is_empty(), "{case:?}");
+        }
+    }
+
+    /// Both bundled sets, and they must not overlap.
+    ///
+    /// An intent in both files would be scored twice and argued about
+    /// once — and worse, a paraphrase that drifted into `cases.txt` would
+    /// quietly make the vocabulary-sharing set look better than it is.
+    #[test]
+    fn the_bundled_paraphrases_parse_and_are_not_in_the_other_set() {
+        let paraphrases = paraphrases();
+        assert!(
+            paraphrases.len() >= 30,
+            "only {} paraphrase cases",
+            paraphrases.len()
+        );
+        for case in &paraphrases {
+            assert!(!case.accept.is_empty(), "{case:?}");
+            // A paraphrase is a sentence, not a keyword: the shortest here
+            // is six words, and anything shorter is a `cases.txt` entry
+            // that landed in the wrong file.
+            assert!(
+                case.intent.split_whitespace().count() >= 5,
+                "too short to be a paraphrase: {:?}",
+                case.intent
+            );
+        }
+        let labelled: Vec<String> = cases().into_iter().map(|case| case.intent).collect();
+        for case in &paraphrases {
+            assert!(
+                !labelled.contains(&case.intent),
+                "{:?} is in both sets",
+                case.intent
+            );
         }
     }
 

@@ -364,6 +364,35 @@ impl LexicalIndex {
     /// to be scrubbed before the parser will accept it. And the parser can
     /// only AND every word or OR every word, which is the whole problem
     /// [`min_terms`] exists to solve.
+    /// How many body documents carry `word`, and how many there are.
+    ///
+    /// The audit's weighting. A shared word is only evidence of shared
+    /// vocabulary if the word is uncommon: a paraphrase case and its target
+    /// both saying "file" says nothing, since a third of this corpus says
+    /// "file", while both saying "screenful" says the query was written out
+    /// of the manual. Counting shared words equally made the first audit
+    /// report 54% mean overlap and rank a genuine paraphrase above a
+    /// borrowed one.
+    pub fn frequency(&self, word: &str) -> Result<(u64, u64)> {
+        let searcher = self.reader.searcher();
+        let term = Term::from_field_text(self.fields.body, word);
+        Ok((searcher.doc_freq(&term)?, searcher.num_docs()))
+    }
+
+    /// The words this half will actually look for in `query`.
+    ///
+    /// `split_query` strips flag tokens and query syntax, the body field's
+    /// own analyzer splits and lowercases what is left, and the stopword
+    /// list drops the function words. Exposed because a claim about
+    /// vocabulary overlap is otherwise unfalsifiable: DESIGN.md §15 is a
+    /// case set whose defining property is that its queries do not share
+    /// their targets' words, and "share a word" has to mean the same thing
+    /// there as it does in `text_query` or the property is decoration.
+    pub fn content_words(&self, query: &str) -> Result<Vec<String>> {
+        let (text, _flags) = split_query(query);
+        Ok(drop_stopwords(self.tokenize(&text)?))
+    }
+
     fn text_query(&self, text: &str, relax: Relax) -> Result<Option<Box<dyn Query>>> {
         let words = drop_stopwords(self.tokenize(text)?);
         if words.is_empty() {

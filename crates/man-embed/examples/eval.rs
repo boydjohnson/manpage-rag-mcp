@@ -15,6 +15,21 @@
 
 use std::time::Instant;
 
+/// Which labelled set to score against.
+///
+/// A flag rather than two binaries because the point of §15 is that these
+/// are the same measurement over different vocabulary, and a change has to
+/// be shown against both. `--paraphrases` applies to the scoring run and to
+/// every sweep.
+#[cfg(have_onnx_model)]
+fn chosen_cases(args: &[String]) -> (&'static str, Vec<man_index::eval::Case>) {
+    if args.iter().any(|arg| arg == "--paraphrases") {
+        ("paraphrase", man_index::eval::paraphrases())
+    } else {
+        ("labelled", man_index::eval::cases())
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dir = args
@@ -23,33 +38,37 @@ fn main() -> anyhow::Result<()> {
         .map_or("target/man-rag", String::as_str);
     let verbose = args.iter().any(|arg| arg == "--verbose");
     if args.iter().any(|arg| arg == "--sweep") {
-        return sweep(dir, Scan::Rules);
+        return sweep(dir, Scan::Rules, chosen_cases(&args).1);
     }
     if args.iter().any(|arg| arg == "--weights") {
-        return sweep(dir, Scan::Weights);
+        return sweep(dir, Scan::Weights, chosen_cases(&args).1);
     }
     if args.iter().any(|arg| arg == "--priors") {
-        return sweep(dir, Scan::Priors);
+        return sweep(dir, Scan::Priors, chosen_cases(&args).1);
     }
     if args.iter().any(|arg| arg == "--grid") {
-        return sweep(dir, Scan::Grid);
+        return sweep(dir, Scan::Grid, chosen_cases(&args).1);
     }
     if args.iter().any(|arg| arg == "--sharpness") {
-        return sweep(dir, Scan::Sharpness);
+        return sweep(dir, Scan::Sharpness, chosen_cases(&args).1);
     }
     if args.iter().any(|arg| arg == "--bonus") {
-        return sweep(dir, Scan::Bonus);
+        return sweep(dir, Scan::Bonus, chosen_cases(&args).1);
     }
     if args.iter().any(|arg| arg == "--window") {
-        return sweep(dir, Scan::Window);
+        return sweep(dir, Scan::Window, chosen_cases(&args).1);
     }
     if args.iter().any(|arg| arg == "--scores") {
-        return sweep(dir, Scan::Scores);
+        return sweep(dir, Scan::Scores, chosen_cases(&args).1);
+    }
+    if args.iter().any(|arg| arg == "--audit") {
+        return audit(dir);
     }
     if args.iter().any(|arg| arg == "--depth") {
         return depth(dir);
     }
-    run(dir, verbose)
+    let (label, cases) = chosen_cases(&args);
+    run(dir, verbose, label, cases)
 }
 
 /// `--oversample N` multiplies arroy's `search_k`.
@@ -300,8 +319,8 @@ fn depth(dir: &str) -> anyhow::Result<()> {
 
     const DEEP: usize = 50;
 
-    let dir = std::path::Path::new(dir);
     let cases = eval::cases();
+    let dir = std::path::Path::new(dir);
     let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("models/bge-small-en-v1.5/tokenizer.json");
     let store = open_store(dir, BgeSmall::new(&tokenizer)?)?;
@@ -364,7 +383,7 @@ fn depth(dir: &str) -> anyhow::Result<()> {
 }
 
 #[cfg(not(have_onnx_model))]
-fn sweep(_dir: &str, _scan: Scan) -> anyhow::Result<()> {
+fn sweep(_dir: &str, _scan: Scan, _cases: Vec<man_index::eval::Case>) -> anyhow::Result<()> {
     eprintln!("no model: see crates/man-embed/models/README.md");
     Ok(())
 }
@@ -657,14 +676,13 @@ fn grid() -> Vec<(String, Setting)> {
 }
 
 #[cfg(have_onnx_model)]
-fn sweep(dir: &str, scan: Scan) -> anyhow::Result<()> {
+fn sweep(dir: &str, scan: Scan, cases: Vec<man_index::eval::Case>) -> anyhow::Result<()> {
     use man_embed::BgeSmall;
     use man_index::ManIndex;
     use man_index::eval;
     use man_index::query::DEFAULT_SEARCH_LIMIT;
 
     let dir = std::path::Path::new(dir);
-    let cases = eval::cases();
     let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("models/bge-small-en-v1.5/tokenizer.json");
     let store = open_store(dir, BgeSmall::new(&tokenizer)?)?;
@@ -768,22 +786,31 @@ fn sweep(dir: &str, scan: Scan) -> anyhow::Result<()> {
 }
 
 #[cfg(not(have_onnx_model))]
-fn run(_dir: &str, _verbose: bool) -> anyhow::Result<()> {
+fn run(
+    _dir: &str,
+    _verbose: bool,
+    _label: &str,
+    _cases: Vec<man_index::eval::Case>,
+) -> anyhow::Result<()> {
     eprintln!("no model: see crates/man-embed/models/README.md");
     Ok(())
 }
 
 #[cfg(have_onnx_model)]
-fn run(dir: &str, verbose: bool) -> anyhow::Result<()> {
+fn run(
+    dir: &str,
+    verbose: bool,
+    label: &str,
+    cases: Vec<man_index::eval::Case>,
+) -> anyhow::Result<()> {
     use man_embed::BgeSmall;
     use man_index::ManIndex;
     use man_index::eval;
     use man_index::query::DEFAULT_SEARCH_LIMIT;
 
     let dir = std::path::Path::new(dir);
-    let cases = eval::cases();
     println!(
-        "{} cases, recall and MRR at {DEFAULT_SEARCH_LIMIT}",
+        "{} {label} cases, recall and MRR at {DEFAULT_SEARCH_LIMIT}",
         cases.len()
     );
 
@@ -881,6 +908,91 @@ fn run(dir: &str, verbose: bool) -> anyhow::Result<()> {
         println!("\n=== skipped");
         for outcome in hyb.outcomes.iter().filter(|outcome| outcome.skipped) {
             println!("  ~  {}", outcome.intent);
+        }
+    }
+    Ok(())
+}
+
+/// Audit the paraphrase set's defining property (DESIGN.md §15).
+///
+/// Per case: how many of the intent's content words appear in the target
+/// page's own text, and whether the lexical half alone already finds it.
+/// Both in the retriever's own terms — the same tokenizer, the same stopword
+/// list, the same definition of a word as `text_query` uses — because a
+/// claim about vocabulary overlap measured any other way is a claim about a
+/// different index.
+#[cfg(not(have_onnx_model))]
+fn audit(_dir: &str) -> anyhow::Result<()> {
+    eprintln!("no model: see crates/man-embed/models/README.md");
+    Ok(())
+}
+
+#[cfg(have_onnx_model)]
+fn audit(dir: &str) -> anyhow::Result<()> {
+    use man_index::ManIndex;
+    use man_index::eval;
+    use man_index::query::DEFAULT_SEARCH_LIMIT;
+
+    let index = ManIndex::open(std::path::Path::new(dir).join("index"))?;
+    for (label, cases) in [
+        ("paraphrases", eval::paraphrases()),
+        ("cases", eval::cases()),
+    ] {
+        let rows = eval::audit(&index, &cases, DEFAULT_SEARCH_LIMIT)?;
+        let scoreable: Vec<&eval::Overlap> =
+            rows.iter().filter(|row| row.against.is_some()).collect();
+        let leaking: Vec<&&eval::Overlap> =
+            scoreable.iter().filter(|row| row.lexical_found).collect();
+        let mean = if scoreable.is_empty() {
+            0.0
+        } else {
+            scoreable.iter().map(|row| row.share()).sum::<f32>() / scoreable.len() as f32
+        };
+        let borrowing = scoreable
+            .iter()
+            .filter(|row| row.borrows_vocabulary())
+            .count();
+        println!(
+            "\n=== {label}: {} cases, {} scoreable here, mean word overlap \
+             {:.0}%, {borrowing} sharing a word in under 0.2% of pages, \
+             {} in BM25's own top six",
+            rows.len(),
+            scoreable.len(),
+            mean * 100.0,
+            leaking.len()
+        );
+        // Worst overlap first: the cases most likely to be in the wrong file.
+        // Rarest shared word first: the count of shared words is dominated
+        // by common ones, so it ranks a genuine paraphrase above a borrowed
+        // one. What a case has to answer for is sharing something *telling*.
+        let mut sorted = scoreable.clone();
+        sorted.sort_by(|a, b| {
+            let key = |row: &eval::Overlap| row.rarest.as_ref().map_or(1.0, |(_, share)| *share);
+            key(a)
+                .partial_cmp(&key(b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for row in sorted.iter().take(if label == "cases" { 6 } else { 60 }) {
+            let (name, section) = row.against.as_ref().expect("scoreable");
+            let (rarest, share) = row.rarest.clone().unwrap_or(("-".to_string(), 1.0));
+            println!(
+                "  {}{} rarest {rarest:?} in {:.2}% of pages, {}/{} words shared  -> {}({})",
+                if row.borrows_vocabulary() {
+                    "BORROWS "
+                } else {
+                    ""
+                },
+                if row.lexical_found { "LEX" } else { "   " },
+                share * 100.0,
+                row.shared.len(),
+                row.total,
+                name,
+                section,
+            );
+            println!("         {}", row.intent);
+        }
+        for row in rows.iter().filter(|row| row.against.is_none()) {
+            println!("  skipped (no such page here): {}", row.intent);
         }
     }
     Ok(())
