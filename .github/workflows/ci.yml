@@ -10,8 +10,16 @@
 # It is not a hypothetical. On ddf387b, with no weights, on the pinned
 # toolchain below:
 #
-#   cargo test  --workspace --lib --bins --tests   ok, 253 passed
+#   cargo test  --workspace --lib --bins --tests   ok, 260 passed
 #   cargo build --workspace --all-targets          exit 101, 15 errors
+#
+# That pair is the whole argument for this file: the same tree, the same
+# absent weights, one command green and the other not. (The first figure read
+# 253 in an earlier revision of this comment. That was a bad measurement taken
+# against a target directory shared with two other worktrees; `cargo test --
+# --list` reports 260 at ddf387b and at bf3271d alike. Recorded rather than
+# silently corrected, because a number nobody can attribute is the thing §20
+# is about.)
 #
 # The 15 errors are three examples in crates/man-embed/examples/ that call
 # gated helpers from ungated code: eval.rs (13x E0425, `chosen_cases`),
