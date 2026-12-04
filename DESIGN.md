@@ -4479,3 +4479,175 @@ of these questions is about a heading. A heading filter is plausibly more
 dangerous than a section one — `headings OPTIONS` on a question answered in
 `DESCRIPTION` excludes the answer while looking entirely reasonable — and
 nothing here measures it.
+
+## 18. A caller's report, decomposed
+
+A second session drove the installed server as an ordinary MCP caller, with no
+sight of this document, and sent back a frozen set of 14 paraphrase queries
+with recorded ranks and scores. It is the first evidence here that did not
+come from an instrument written by the same person who wrote the retriever,
+and it is worth the section because two of its three headline conclusions do
+not survive decomposition — while the observation underneath them is sound
+and points somewhere this document had not looked.
+
+Its claims, in its own order: that prose search misses a commonplace target
+systematically; that retrieval "behaves as essentially lexical", succeeding
+only where the caller's everyday words already appear in the page and so
+usually in EXAMPLES; and that fused scores invert, two total misses
+outscoring both correct hits, so no absolute confidence gate is available.
+
+All 15 queries (14 plus a control) were re-run through the same installed
+binary over stdio, against the same index, and then decomposed against the
+raw retrievers with `why`.
+
+### 18.1 Two cases were scored wrong, and the reason generalizes
+
+`flock(2)/DESCRIPTION` comes back at **rank 3** on the one filtered query in
+the set, recorded there as absent. That was the only query exercising §13,
+which makes it the one row whose error mattered most.
+
+The second is not an error but a difference in criterion, and it is the
+source of an apparent disagreement that cost both sessions a round. Case 3,
+"claim a file for yourself so no other process can touch it until you release
+it", returns `fcntl(2)/DESCRIPTION` at rank 4. `fcntl` with `F_SETLK` answers
+that question; §15's case for the identical query accepts `flock(2)`,
+`fcntl(2)` and `lockf(3)`, any of which counts. The caller scored one target
+per case and recorded a miss.
+
+Both criteria are defensible and they are not comparable. Single-target
+scoring is what a caller with one page in mind actually experiences, and it
+reads systematically lower than §10's any-accepted-page rule on every case
+with co-answers — which, among locking, signalling and linking questions, is
+most of them. Neither number is wrong; quoting one against the other is.
+
+### 18.2 "Essentially lexical" is the opposite of what is happening
+
+`exact` is the target's true rank over all 88,661 vectors; `lex` is its rank
+in BM25's own list, before fusion or the prior:
+
+| target | semantic rank | lexical | final |
+|---|---|---|---|
+| grep(1) | 2 | — | 1 |
+| sleep(1) | 12 | — | 6 |
+| du(1) | 13 | — | — (fused 11) |
+| chmod(1) | 45 | **1** | 1 |
+| diff(1) | 100 | — | — |
+| kill(1) | 112 | — | — |
+| ps(1) | 195 | — | — |
+| stat(1) | 207 | — | — |
+| ln(1) | 2854 | — | — |
+| tee(1) | 3825 | — | — |
+| nohup(1) | 10642 | — | — |
+
+The lexical half finds **one of eleven** targets. Every other correct answer
+that reached the caller came from the embedding with no lexical contribution
+at all: grep(1) from semantic rank 2, sleep(1) from 12.
+
+So the inference "if the embedding were contributing at ranking time, kill(1)
+could not lose to a music-typesetting tool's version flag" is exactly
+inverted. The embedding is the only retriever reaching these pages. It loses
+because it ranks kill(1) 112th, and §3.7.4's weights put a lexical rank-1 hit
+at 0.8/61 — between semantic ranks 16 and 17 — so anything the embedding
+ranks deeper than about 16 loses to *any* lexical rank-1 hit, boilerplate
+included. That is §12.3's arithmetic arriving from the caller's side, and the
+caller's three artifacts — "quit" inside `--version ... and quit`, `-p Pause`,
+the perlNNNdelta pages — are all the lexical half supplying confident noise
+rather than the lexical half doing the reachable work.
+
+The EXAMPLES correlation splits in two under the same decomposition: chmod's
+rank 1 is lexical, on near-verbatim overlap, and grep's is semantic. Two
+cases, two mechanisms, no pattern. But a real version of the observation
+survives: for grep, du and stat the query's nearest chunk *inside the target
+page* was EXAMPLES. EXAMPLES is the plain-language surface of a man page. It
+is simply not what decides whether the page is found.
+
+### 18.3 The score contains no signal, by construction
+
+The shipped fusion is `k: 60`, `lexical_weight: 0.8`, `semantic_weight: 1.0`,
+`best_bonus: 0.8`, **`score_weight: 0.0`**. That last value means no
+similarity is ever read into a fused score: it is a sum of `weight/(60+rank)`
+terms, plus a best-rank bonus, times the page prior. Rank-derived throughout.
+
+So the caller's inversion is not an overlap of two noisy distributions. The
+number provably carries no information about match quality, and comparing it
+between two different queries is meaningless. A caller looking for a
+confidence gate in it is reading a quantity that was never a confidence.
+
+§14 is the record of trying to fix exactly this and failing: with
+`score_weight > 0` the labelled set got monotonically worse, because
+`confidence()` is min-max within a list, so every list's top hit normalizes to
+1.0 and a confidently wrong list cannot be discounted. §17.4 hit the same wall
+from the filter side — the best available wrong-filter warning caught 12 of 24
+mistakes while firing on 5 of 24 correct filters. This is the third
+independent arrival at the same missing primitive, and the first from outside.
+§14.5 stops being a nice-to-have at this point: a calibrated absolute score is
+the blocker for a no-match signal, a rerank, and a wrong-filter warning
+alike.
+
+### 18.4 The headroom, which decides which fix is worth building
+
+Cosine of the best-matching chunk inside the target page against the
+best-matching chunk anywhere, same query:
+
+| target | semantic rank | target | best | gap |
+|---|---|---|---|---|
+| grep(1) | 2 | 0.695 | 0.710 | 0.015 |
+| du(1) | 13 | 0.631 | 0.646 | 0.015 |
+| diff(1) | 100 | 0.699 | 0.750 | 0.051 |
+| kill(1) | 112 | 0.644 | 0.701 | 0.057 |
+| stat(1) | 207 | 0.665 | 0.736 | 0.071 |
+| ps(1) | 195 | 0.606 | 0.685 | 0.079 |
+| ln(1) | 2854 | 0.615 | 0.723 | 0.108 |
+| tee(1) | 3825 | 0.598 | 0.734 | 0.136 |
+| nohup(1) | 10642 | 0.534 | 0.715 | 0.181 |
+
+About 0.0008 of cosine per rank, which is §12.2's figure unchanged on a
+different set of queries. Two consequences, and they bound two different
+fixes:
+
+- **A rerank of the fetched window** — `over_fetch: 32`, so roughly 192 deep
+  — can reach kill(1) at 112, diff(1) at 100 and ps(1) at 195 on the edge. It
+  cannot touch ln(1), tee(1) or nohup(1). Ceiling about 3 of 9. It would need
+  a cross-encoder, which also produces the absolute score §18.3 says is
+  missing, so the two open items are one piece of work.
+- **Only changing what is indexed** can move nohup(1) from 10,642. No
+  reranking, reweighting or filtering reaches it.
+
+The caller proposed a per-chunk plain-language gloss and reasoned that the
+lexical index already does the reachable work, so a gloss would give BM25
+plain words to match. The table above says the reasoning should be flipped
+while the proposal is kept: the lexical half is not finding these pages under
+any phrasing a caller used, so a gloss would earn its cost by giving the
+**embedding** a plain-language passage to sit near. Same change, different
+mechanism, and the difference decides how to build and measure it.
+
+### 18.5 Two incidental findings, one real
+
+The caller reported resource reads as completely unbounded. They are not:
+`RESOURCE_CHARS` is 20,000 with truncation appended. The substance of the
+complaint survives the correction, though — 20,000 is 2.5× the tool's own
+default, the resource path accepts no caller-settable budget, truncation
+arrives as a prose note rather than a field a caller can branch on, and
+`INSTRUCTIONS` calls that path "the cheapest way to follow up a hit" while it
+carries the loosest bound in the server. The wording oversells it.
+
+The roff and rst debris is real and now counted: 1,737 chunks carry `NNNu
+NNNu` indent units, 1,489 of them exactly `204u 120u`, and 1,900 carry a
+`• 2` bullet marker. 1.5% of 114,814 chunks, concentrated on rst-generated
+pages.
+
+### 18.6 What the exercise says about the instruments
+
+Every number in §18.1 to §18.4 came from `why` and from the installed binary,
+not from anything new. The caller could see that prose search failed and could
+not see why; this side could decompose a failure and had not thought to ask
+whether the response was usable. Neither view was sufficient and neither was
+wrong about what it could see.
+
+The one methodological lesson is cheaper than the rest and applies to both
+sets: a query's scoring criterion has to be stated with the query. Two
+sessions measured the same index on overlapping questions and reached numbers
+that looked like a disagreement about retrieval, when the difference was
+single-target against any-accepted-page in one case and page vocabulary in the
+other. §15's audit exists for the second of those. Nothing yet catches the
+first.
