@@ -129,6 +129,10 @@ fn main() -> anyhow::Result<()> {
         let (label, cases) = chosen_cases(&args);
         return filters(dir, verbose, &label, cases);
     }
+    if args.iter().any(|arg| arg == "--calibrate") {
+        let (label, cases) = chosen_cases(&args);
+        return calibrate(dir, verbose, &label, cases);
+    }
     if args.iter().any(|arg| arg == "--misdirect") {
         let (label, cases) = chosen_cases(&args);
         return misdirect(dir, verbose, &label, cases);
@@ -1134,6 +1138,165 @@ fn filters(
         for (intent, was, now) in &moved {
             let arrow = if now < was { "up" } else { "down" };
             println!("  {arrow:>4}  {was} -> {now}  {intent}");
+        }
+    }
+    Ok(())
+}
+
+/// The cosine behind a `SemanticHit`'s score.
+///
+/// `VectorStore` reports scores the way arroy does, `-(1 - cos) / 2`, which
+/// is monotone in the cosine and not readable as one — printing it raw made
+/// a healthy 0.834 look like a broken -0.083 once already (§12.2). That
+/// this conversion has to live in a diagnostic, duplicated from `why.rs`,
+/// is itself the thing §14.5 is about: the absolute quantity exists, and
+/// the contract at `SemanticIndex::search` does not carry it, so every
+/// consumer re-derives it from knowledge of which retriever answered.
+#[cfg(have_onnx_model)]
+fn cosine(score: f32) -> f32 {
+    1.0 + 2.0 * score
+}
+
+/// Does an absolute similarity tell a case that was answered from one that
+/// was not?
+///
+/// Four findings now want the same missing thing — §14.5's calibrated
+/// score, §17.4's wrong-filter warning, §18.3's uninformative fused score,
+/// §21.1's doubly-incommensurable ranks — and the obvious cheap answer is
+/// that the semantic half already computes an absolute quantity and throws
+/// it away. arroy reports `-(1 - cos)/2`, so the cosine is recoverable, and
+/// `confidence()` min-maxing it within a list is what destroys the scale.
+///
+/// So: is a no-match gate available from that cosine alone, before anything
+/// as expensive as a cross-encoder? This prints the top cosine of the
+/// semantic list beside whether the whole system answered the case, and
+/// summarises the two groups. A gate exists only if the worst cosine among
+/// the answered cases is above the best among the unanswered — and the
+/// program says so rather than leaving it to be eyeballed.
+#[cfg(not(have_onnx_model))]
+fn calibrate(
+    _dir: &str,
+    _verbose: bool,
+    _label: &str,
+    _cases: Vec<man_index::eval::Case>,
+) -> anyhow::Result<()> {
+    eprintln!("no model: see crates/man-embed/models/README.md");
+    Ok(())
+}
+
+#[cfg(have_onnx_model)]
+fn calibrate(
+    dir: &str,
+    verbose: bool,
+    label: &str,
+    cases: Vec<man_index::eval::Case>,
+) -> anyhow::Result<()> {
+    use man_embed::BgeSmall;
+    use man_index::ManIndex;
+    use man_index::eval;
+    use man_index::query::DEFAULT_SEARCH_LIMIT;
+
+    let dir = std::path::Path::new(dir);
+    let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("models/bge-small-en-v1.5/tokenizer.json");
+    let store = open_store(dir, BgeSmall::new(&tokenizer)?)?;
+    let index = ManIndex::open(dir.join("index"))?.with_semantic(Box::new(store));
+
+    let report = eval::score(&index, &cases, DEFAULT_SEARCH_LIMIT)?;
+    println!(
+        "{} {label} cases: {} answered, {} not, {} skipped\n",
+        cases.len(),
+        report.found,
+        report.scored - report.found,
+        report.skipped
+    );
+
+    // The top of the *semantic* list, because that is the number a server
+    // would gate on: the lexical half has no comparable quantity at all,
+    // which is half of why §14.5 is still open.
+    let mut answered: Vec<(f32, f32, &str)> = Vec::new();
+    let mut missed: Vec<(f32, f32, &str)> = Vec::new();
+    for (case, outcome) in cases.iter().zip(&report.outcomes) {
+        if outcome.skipped {
+            continue;
+        }
+        let hits = index.semantic_search(&case.intent, DEFAULT_SEARCH_LIMIT)?;
+        let Some(best) = hits.first() else { continue };
+        let top = cosine(best.score);
+        // The margin the caller suggested as an alternative basis: how far
+        // the best hit stands above the last one the caller is shown.
+        let margin = hits.last().map_or(0.0, |worst| top - cosine(worst.score));
+        let row = (top, margin, case.intent.as_str());
+        if outcome.rank.is_some() {
+            answered.push(row);
+        } else {
+            missed.push(row);
+        }
+    }
+
+    for (name, rows) in [("answered", &answered), ("not answered", &missed)] {
+        if rows.is_empty() {
+            continue;
+        }
+        let tops: Vec<f32> = rows.iter().map(|row| row.0).collect();
+        let margins: Vec<f32> = rows.iter().map(|row| row.1).collect();
+        let mean = |values: &[f32]| values.iter().sum::<f32>() / values.len() as f32;
+        let low = |values: &[f32]| values.iter().copied().fold(f32::MAX, f32::min);
+        let high = |values: &[f32]| values.iter().copied().fold(f32::MIN, f32::max);
+        println!(
+            "{name:<13} n={:<3} top cosine {:.3}..{:.3} mean {:.3}   margin \
+             {:.3}..{:.3} mean {:.3}",
+            rows.len(),
+            low(&tops),
+            high(&tops),
+            mean(&tops),
+            low(&margins),
+            high(&margins),
+            mean(&margins)
+        );
+    }
+
+    // The verdict, stated rather than left to be read off the ranges.
+    for (what, pick) in [("top cosine", 0usize), ("rank-1-to-rank-n margin", 1usize)] {
+        if answered.is_empty() || missed.is_empty() {
+            continue;
+        }
+        let value = |row: &(f32, f32, &str)| if pick == 0 { row.0 } else { row.1 };
+        let worst_answered = answered.iter().map(value).fold(f32::MAX, f32::min);
+        let best_missed = missed.iter().map(value).fold(f32::MIN, f32::max);
+        if worst_answered > best_missed {
+            println!(
+                "\n{what}: SEPARATES — every answered case above {worst_answered:.3}, \
+                 every unanswered below {best_missed:.3}. A gate exists in \
+                 ({best_missed:.3}, {worst_answered:.3})."
+            );
+        } else {
+            let overlap = missed
+                .iter()
+                .map(value)
+                .filter(|v| *v > worst_answered)
+                .count();
+            println!(
+                "\n{what}: does NOT separate — worst answered {worst_answered:.3} \
+                 sits below {overlap} of {} unanswered cases, the best at \
+                 {best_missed:.3}. No absolute gate on this quantity.",
+                missed.len()
+            );
+        }
+    }
+
+    if verbose {
+        println!("\n=== answered, by top cosine");
+        let mut rows = answered.clone();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (top, margin, intent) in &rows {
+            println!("  {top:.3}  margin {margin:.3}  {intent}");
+        }
+        println!("\n=== not answered, by top cosine");
+        let mut rows = missed.clone();
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (top, margin, intent) in &rows {
+            println!("  {top:.3}  margin {margin:.3}  {intent}");
         }
     }
     Ok(())

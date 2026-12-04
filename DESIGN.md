@@ -4964,3 +4964,86 @@ single one was found by the other session rather than by the one that made
 it. Neither session was careless and neither could see its own blind spot.
 That is the argument for the arrangement, and it belongs in the record
 rather than being left implicit in numbers that now agree.
+
+## 22. The cheap calibration does not work
+
+Four findings now ask for the same missing thing: §14.5's calibrated score,
+§17.4's wrong-filter warning, §18.3's fused score that carries no
+match-quality information, §21.1's doubly-incommensurable ranks. Before
+reaching for a cross-encoder, the cheap answer deserved a measurement,
+because it looked almost free.
+
+The argument for it: the semantic half already computes an absolute
+quantity and throws it away. arroy reports `-(1 - cos)/2`, so the cosine is
+recoverable exactly; `confidence()` min-maxes it within a list, which is
+what destroys the scale; and `SemanticIndex::search`'s contract says
+"whatever scale the retriever uses", which is what forces the min-max. Fix
+the contract, carry the cosine through, and a no-match gate falls out —
+"the best thing in the corpus is 0.59 away from your question, so there is
+no answer here."
+
+`eval --calibrate` tests that, by printing the top cosine of the semantic
+list beside whether the whole system answered the case.
+
+| set | group | n | top cosine | mean | rank-1-to-n margin | mean |
+|---|---|---|---|---|---|---|
+| paraphrase | answered | 10 | 0.666–0.769 | **0.718** | 0.006–0.094 | 0.027 |
+| paraphrase | not answered | 28 | 0.638–0.801 | **0.720** | 0.007–0.066 | 0.029 |
+| labelled | answered | 57 | 0.681–0.919 | 0.787 | 0.008–0.174 | 0.053 |
+| labelled | not answered | 17 | 0.670–0.835 | 0.773 | 0.012–0.066 | 0.036 |
+
+**It does not separate.** On the paraphrase set the answered cases average
+0.718 and the unanswered 0.720 — the wrong way round, and by a twentieth of
+the spread. The worst answered case sits below 24 of the 28 unanswered ones.
+On the labelled set there is a hair of signal in the means, 0.787 against
+0.773, and the ranges still overlap across almost their whole width: the
+worst answered case is below 16 of 17 unanswered ones.
+
+The caller's suggested alternative basis fails too. A rank-1-to-rank-n
+margin is 0.027 against 0.029 on the paraphrase set and 0.053 against 0.036
+on the labelled one, and in both the worst answered case sits below *every*
+unanswered case. No threshold exists on either quantity.
+
+### 22.1 Why, and what it rules out
+
+A bi-encoder's top cosine answers "how close is the nearest thing in the
+corpus to this sentence". On 88,661 passages of technical English there is
+always something at about 0.72 from any English question, whether or not it
+is the answer. The number measures the density of the corpus around the
+query, not the relevance of what it found. `nohup` at 0.534 and a wrong
+page at 0.801 are both unsurprising, and neither is evidence about the other.
+
+So the absolute scale is real and it is not a relevance judgment. That kills
+the cheap version of §14.5 outright: carrying the cosine through the
+contract would buy cross-query comparability of a quantity that does not
+answer the question anyone is asking it.
+
+That is worth having for other reasons — §21.1's complaint that a filtered
+query's ranks are not commensurable with an unfiltered one's is real, and a
+calibrated similarity would fix the reporting even where it cannot gate —
+but it is not the no-match signal, and nothing should be built as though it
+were.
+
+### 22.2 What it leaves
+
+A cross-encoder is now the only remaining candidate, and the reason is the
+one §22.1 gives rather than the one §18.4 gave. §18.4 recommended it for the
+recall headroom, bounded at about 3 of 9 on the paraphrase misses, which is
+a thin reason to add a model. The real reason is that a cross-encoder scores
+`(query, passage)` **jointly**, so its output is a relevance judgment and
+not a nearest-neighbour distance — it is a different kind of quantity, and
+the only one in reach that could carry an absolute threshold.
+
+Whether it does carry one is, of course, the next measurement rather than
+the next assumption. The honest statement of what is known today: the
+quantity the system already has provably does not separate, so the question
+is open, not solved.
+
+A note on where this leaves the diagnostic's own code. `eval --calibrate`
+has to convert arroy's score to a cosine itself, with a copy of the same
+helper that `why.rs` carries, because the boundary does not pass the
+quantity through. Two diagnostics now re-derive a retriever-specific
+convention from knowledge of which retriever answered. That duplication is
+§14.5 showing up as a maintenance fact rather than a measurement, and it is
+the part of the cheap fix worth doing regardless of whether a gate ever
+comes out of it.
