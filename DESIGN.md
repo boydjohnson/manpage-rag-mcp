@@ -4883,6 +4883,11 @@ That claim was written from the server's side of the boundary, where "no
 extra tool call" is the only cost visible. The caller's context window is
 where the other cost lands, and it took a caller to see it.
 
+The corrected wording is itself superseded by §24: the read path now takes
+`?max_chars=` and defaults to the tool's 8,000, so the distinction this
+paragraph drew — the tool when the budget matters, the URI when the section
+does — no longer has a budget to hang on.
+
 ## 21. Verified from the other side
 
 The caller cycled its server process and re-measured all 15 against
@@ -5196,3 +5201,122 @@ What is not known is everything the model decides.
 The boundary is written so that each of those is a measurement against
 something that already compiles and is already tested, rather than a change
 to the search path made while also debugging a model.
+
+## 24. Three things the resource path said and did not do
+
+§18.5 recorded a caller's complaint that resource reads are unbounded,
+corrected it — `RESOURCE_CHARS` was 20,000 with truncation appended — and
+then conceded that the substance survived the correction: 20,000 is 2.5×
+the tool's own default, the path accepts no budget, and truncation arrives
+as a parenthesis rather than a field. Nothing was done about it for six
+sections, because it was filed as wording.
+
+It was not wording. Reading the server's published surface back from a
+client turned up a third defect of the same family, and the three together
+are one shape: this path states things about itself that it does not then
+do.
+
+### 24.1 A type advertised and not applied
+
+`resources/list` declares `man://index/stats` as `application/json` and both
+URI templates as `text/markdown`. Every read delivered `text/plain`, for
+three resources out of three, because `ResourceContents::text` fills that
+field in and nothing overrode it:
+
+```rust
+pub fn text(text: impl Into<String>, uri: impl Into<String>) -> Self {
+    Self::TextResourceContents {
+        mime_type: Some("text/plain".into()),   // rmcp 3.12.1
+```
+
+This is §11.2's bound advertised and not applied, wearing a type. The
+failure mode is the same and so is the fix: the mime types are now two
+constants that the declaration and the read both name, so the two cannot
+disagree without someone editing one line and not the other. A test reads
+every listed resource and compares what arrived against what was published,
+which is the general form rather than the three instances.
+
+Worth being plain about why this went unnoticed for as long as it did. The
+server's own tests assert on bodies, and a body is correct whatever the
+header says. No test had ever compared the catalogue to the thing the
+catalogue describes, which is exactly the class of bug §11.2 was written
+about: the schema, the serialization and the errors are the only things a
+caller sees, and a test that reaches past them passes while they are wrong.
+
+### 24.2 A budget that could not be asked for
+
+`resources/read` carries one parameter, `uri`, so "no caller-settable
+budget" was read here as a protocol limitation. It is not. A query string is
+*in* the URI, and §7's argument against carrying `environment` beside a URI
+does not reach it:
+
+  * `environment` decides **which** page a path resolves to, so the same
+    string would name different things in different calls — which is what
+    makes a URI worth writing down and what §7 refuses to give up.
+  * `max_chars` decides **how much** of the named thing comes back. Two
+    reads of one path at two budgets are still reads of one resource, and
+    the string still reads back the same tomorrow.
+
+So the budget is now `man://1/tar/OPTIONS?max_chars=20000`, clamped to the
+same `200..=40_000` the tool publishes, from the same constants. The default
+drops from 20,000 to `SECTION_CHARS_DEFAULT`, 8,000. That is the half of
+§18.5 that was about the number: one body reachable through two doors had
+two budgets, and the only way to learn the difference was to diff two
+responses. A caller who wants the old generosity now asks for it and can go
+further than before — 40,000 against 20,000 — which is the half that was
+about having no say.
+
+### 24.3 Truncation as a fact rather than a sentence
+
+A cut read appended `*(truncated: N more characters)*` to the markdown. A
+model reads that; a program cannot branch on it without parsing prose it
+was never promised. There is no field for it in `ReadResourceResult` —
+contents are a uri, a type and a body — so it goes in `_meta`, which is
+where the protocol puts facts about a result that the result's own shape has
+no room for:
+
+```json
+"_meta": {
+  "man-rag/max_chars": 8000,
+  "man-rag/truncated": true,
+  "man-rag/omitted_chars": 9173
+}
+```
+
+The prose note stays. §18.5 asked for a field *as well as* it, and the note
+is legible in the one place that matters — where the text stops. The keys
+are prefixed because an unprefixed `_meta` key belongs to the protocol, and
+a server squatting on one breaks on a spec revision it had no part in.
+
+`max_chars` is in there even when nothing was cut, and that is the §11.2
+habit rather than a convenience: a response that applied a bound should say
+which bound it applied, because the alternative is a caller inferring it
+from the length of what came back.
+
+### 24.4 What this says about where defects hide
+
+Three defects, one file, all three of the form "says one thing, does
+another", and all three sat through the four rounds of §18 to §21 — which
+were a sustained, two-sided audit of this exact server — without being
+found. The reason they survived is that every instrument pointed at the
+answer: the labelled sets measure retrieval, the tool tests assert on
+structured content, and the caller-side sessions were reading bodies. The
+catalogue, the parameter grammar and the metadata are the parts a caller
+reads *before* it ever sees a body, and nothing was looking at them.
+
+§21.3's argument was that neither session could see its own blind spot and
+each found the other's. This is a third kind: a blind spot both sessions
+shared, because both were looking at the same half of the response. It took
+reading the surface back from a client — not the source, the surface — to
+see it, which is the cheapest audit in this document so far and the only one
+that found three things at once.
+
+### 24.5 What is still true and unfixed
+
+`build` is on `SearchOut` and `server_build` is in `man://index/stats`, and
+nowhere else. A caller that records `lookup_flag` or `get_man_section`
+output has no way to attribute it to a commit, which is §20's failure
+exactly, surviving on the three page tools because §20 was written while
+looking at search. It is a dozen characters per response, the trade is the
+one already made twice, and the only reason it is not in this change is that
+it is a different file.

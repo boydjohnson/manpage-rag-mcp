@@ -32,17 +32,22 @@ const SEARCH_LIMIT_DEFAULT: usize = 6;
 const SEARCH_LIMIT_MAX: usize = 20;
 
 /// Characters of page text returned before truncation, by default.
-const SECTION_CHARS_DEFAULT: usize = 8_000;
+///
+/// Shared with the resource path, which reaches the same text through a
+/// URI and used to stop at 20,000 instead (DESIGN.md §24). Two defaults
+/// for one body is a difference a caller discovers by diffing two
+/// responses, which is not a way to learn a bound.
+pub(crate) const SECTION_CHARS_DEFAULT: usize = 8_000;
 /// And the most a caller may raise that to. A page is not a file to be
 /// read whole through this tool; `get_man_section` with explicit headings is
 /// how you read more of one, a heading at a time.
-const SECTION_CHARS_MAX: usize = 40_000;
+pub(crate) const SECTION_CHARS_MAX: usize = 40_000;
 /// The least it may be lowered to, which is `man-index`'s own floor
 /// (`SectionRequest::effective_max_chars`): below a couple of hundred
 /// characters a clipped body is not an answer, only evidence that one
 /// exists. Stated here because a bound this server does not enforce is a
 /// bound it would otherwise advertise and silently fail to apply.
-const SECTION_CHARS_MIN: usize = 200;
+pub(crate) const SECTION_CHARS_MIN: usize = 200;
 
 /// Near matches offered when a flag is not found exactly.
 const NEAR_MATCHES_MAX: usize = 8;
