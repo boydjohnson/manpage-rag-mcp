@@ -5,6 +5,7 @@
 //! breaks are the seams between them, not inside any one of them.
 
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use man_index::ManIndex;
 use man_index::query::{FlagRequest, ReindexRequest, SearchRequest, SectionFilter, SectionRequest};
@@ -248,6 +249,13 @@ impl Fixture {
 struct Hostile {
     junk: Vec<String>,
     asked: std::sync::Mutex<Vec<String>>,
+    /// The sections and headings it was asked to confine to, per query.
+    ///
+    /// Recorded and then ignored, which is the second hostile thing about
+    /// it: a retriever that cannot confine itself must not be able to break
+    /// the caller's filter, and the only way to test that is to have one
+    /// that doesn't.
+    confined: std::sync::Mutex<Vec<(Vec<String>, Vec<String>)>>,
 }
 
 impl Hostile {
@@ -256,11 +264,17 @@ impl Hostile {
         Self {
             junk,
             asked: std::sync::Mutex::new(Vec::new()),
+            confined: std::sync::Mutex::new(Vec::new()),
         }
     }
 
     fn queries(&self) -> Vec<String> {
         self.asked.lock().expect("not poisoned").clone()
+    }
+
+    /// What it was told to confine to, per query.
+    fn confinements(&self) -> Vec<(Vec<String>, Vec<String>)> {
+        self.confined.lock().expect("not poisoned").clone()
     }
 }
 
@@ -272,13 +286,18 @@ impl man_index::semantic::SemanticIndex for Shared {
         &self,
         query: &str,
         limit: usize,
-        _environment: Option<&str>,
+        confine: &man_index::semantic::Confinement<'_>,
     ) -> man_index::Result<Vec<man_index::semantic::SemanticHit>> {
         self.0
             .asked
             .lock()
             .expect("not poisoned")
             .push(query.to_string());
+        self.0
+            .confined
+            .lock()
+            .expect("not poisoned")
+            .push((confine.sections.to_vec(), confine.headings.to_vec()));
         // Confident about all of it, which is the hostile part: a retriever
         // that knew it was guessing would be easy to discount.
         Ok(self
@@ -1893,7 +1912,7 @@ impl man_index::semantic::SemanticIndex for SharedCounted {
         &self,
         _query: &str,
         _limit: usize,
-        _environment: Option<&str>,
+        _confine: &man_index::semantic::Confinement<'_>,
     ) -> man_index::Result<Vec<man_index::semantic::SemanticHit>> {
         Ok(Vec::new())
     }
@@ -1937,7 +1956,7 @@ impl man_index::semantic::SemanticIndex for SharedMeasured {
         &self,
         _query: &str,
         _limit: usize,
-        _environment: Option<&str>,
+        _confine: &man_index::semantic::Confinement<'_>,
     ) -> man_index::Result<Vec<man_index::semantic::SemanticHit>> {
         Ok(Vec::new())
     }
@@ -2019,3 +2038,109 @@ fn the_recall_check_is_reported_and_kept() -> anyhow::Result<()> {
     Ok(())
 }
 // probe appended to the test file
+
+/// A retriever that cannot confine itself must not be able to break the
+/// caller's filter.
+///
+/// DESIGN.md §12.4: `sections` and `headings` were read in one place each,
+/// inside the lexical retriever, and nowhere else. The semantic half ranked
+/// over everything, its hits won fusion, and a search confined to sections 2
+/// and 3 came back six-for-six in section 1. Confinement is what makes the
+/// answer good; this is what makes it correct, for any retriever — including
+/// one that ignores the confinement it is handed, which is exactly what
+/// `Hostile` does.
+#[test]
+fn a_filter_holds_against_a_retriever_that_ignores_it() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    // Junk from the one page outside section 1, so a filter naming section 1
+    // has something to exclude that the retriever is determined to serve.
+    let junk = fixture.chunk_ids(SearchRequest::new("DBI").with_limit(4));
+    assert!(!junk.is_empty(), "the fixture should have DBI chunks");
+
+    let hostile = std::sync::Arc::new(Hostile::new(junk));
+    let index = ManIndex::open(fixture.index_dir())?
+        .with_semantic(Box::new(Shared(std::sync::Arc::clone(&hostile))));
+
+    let request = SearchRequest::new("database handle")
+        .in_sections([SectionFilter::from_str("1").expect("a section group")]);
+    let hits = index.search(&request)?;
+    assert!(
+        hits.iter().all(|hit| hit.section.as_str() == "1"),
+        "a search confined to section 1 returned something else: {:?}",
+        hits.iter()
+            .map(|hit| format!("{}({})", hit.page_name, hit.section))
+            .collect::<Vec<_>>()
+    );
+
+    // And the retriever really was told, so a retriever that *can* confine
+    // itself has what it needs. Both halves of §12.4's fix, in one test:
+    // the telling and the guard.
+    let confinements = hostile.confinements();
+    assert_eq!(
+        confinements,
+        vec![(vec!["1".to_string()], Vec::new())],
+        "the group should arrive expanded to the sections this index holds"
+    );
+    Ok(())
+}
+
+/// A filter naming a section this index does not have returns nothing.
+///
+/// The failure mode this guards is specific: a section group is expanded
+/// against the index's own sections, and an empty expansion means "every
+/// section" to a retriever. Were the guard reading that expansion rather
+/// than the caller's own filter, `sections: ["9"]` would quietly widen into
+/// an unfiltered search — the loudest possible version of §12.4's bug.
+#[test]
+fn a_section_this_host_lacks_returns_nothing_rather_than_everything() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    let request = SearchRequest::new("extract an archive")
+        .in_sections([SectionFilter::from_str("9").expect("a section group")]);
+    let hits = fixture.index.search(&request)?;
+    assert!(
+        hits.is_empty(),
+        "section 9 is not in this fixture, so nothing should match: {:?}",
+        hits.iter()
+            .map(|hit| format!("{}({})", hit.page_name, hit.section))
+            .collect::<Vec<_>>()
+    );
+    // The same query unconfined does find something, so the emptiness above
+    // is the filter and not the query.
+    assert!(
+        !fixture
+            .index
+            .search(&SearchRequest::new("extract an archive"))?
+            .is_empty()
+    );
+    Ok(())
+}
+
+/// A heading filter is honoured too, in the caller's own spelling.
+#[test]
+fn a_heading_filter_holds_and_tolerates_the_callers_spelling() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    let junk = fixture.chunk_ids(SearchRequest::new("DBI").with_limit(4));
+    let hostile = std::sync::Arc::new(Hostile::new(junk));
+    let index = ManIndex::open(fixture.index_dir())?
+        .with_semantic(Box::new(Shared(std::sync::Arc::clone(&hostile))));
+
+    // "exit codes" is not a heading any page here carries; `EXIT STATUS` is
+    // what it canonicalizes to, and the filter has to be applied in that
+    // spelling on both sides.
+    let request = SearchRequest::new("what does it return").in_headings(["exit codes"]);
+    let hits = index.search(&request)?;
+    assert!(
+        hits.iter().all(|hit| hit.heading == "EXIT STATUS"),
+        "a search confined to EXIT STATUS returned another heading: {:?}",
+        hits.iter()
+            .map(|hit| format!("{}/{}", hit.page_name, hit.heading))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        hostile.confinements(),
+        vec![(Vec::new(), vec!["EXIT STATUS".to_string()])],
+        "the retriever should be told the canonical spelling, not the \
+         caller's"
+    );
+    Ok(())
+}

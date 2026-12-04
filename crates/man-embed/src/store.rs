@@ -5,7 +5,7 @@ use std::path::Path;
 use arroy::distances::Cosine;
 use heed::types::{Bytes, Str, U32};
 use heed::{CommitOrAbort, Database, Env, EnvOpenOptions};
-use man_index::semantic::{RecallCheck, SemanticHit, SemanticIndex};
+use man_index::semantic::{Confinement, RecallCheck, SemanticHit, SemanticIndex};
 use man_parser::ManPage;
 use rand::SeedableRng;
 use roaring::RoaringBitmap;
@@ -18,6 +18,14 @@ const SPACE: u16 = 0;
 /// LMDB maps its whole file; this is a ceiling, not an allocation.
 /// 300,000 × 384 × `f32` is 440 MiB of vectors, and arroy's trees roughly
 /// double that, so 4 GiB leaves room to grow without a resize dance.
+/// Key prefixes in the `facets` database, one per axis.
+///
+/// Two axes in one database so that a query narrowing both reads one db
+/// twice rather than two dbs once, and so that `clear` on a reindex cannot
+/// leave one axis stale while the other is rewritten.
+const SECTION_KEY: &str = "s:";
+const HEADING_KEY: &str = "h:";
+
 const MAP_SIZE: usize = 4 * 1024 * 1024 * 1024;
 
 /// How many vectors to hold in memory before writing a batch to LMDB.
@@ -58,6 +66,8 @@ pub struct VectorStore<E> {
     /// roaring bitmap — arroy's own candidate type, so the query path does
     /// no conversion. DESIGN.md §10.5.
     candidates: Database<'static, Str, Bytes>,
+    /// Section and heading reach, keyed `s:<section>` and `h:<heading>`.
+    facets: Database<'static, Str, Bytes>,
     embedder: E,
     /// Multiplies arroy's `search_k`, which decides how much of the corpus a
     /// query actually scores. See [`Self::with_oversampling`].
@@ -90,14 +100,18 @@ impl<E: Embedder> VectorStore<E> {
         let env = unsafe {
             EnvOpenOptions::new()
                 .map_size(MAP_SIZE)
-                .max_dbs(5)
+                // Six: vectors, owner, passages, state, candidates, facets.
+                // LMDB fixes this at open time and does not persist it, so
+                // raising it needs no migration — but a store opened with a
+                // smaller number than it holds cannot see the rest.
+                .max_dbs(6)
                 .open(dir)
         }?;
 
         // heed 0.23 hands out databases only from inside this closure, and
         // only makes them `'static` once the creating transaction commits.
         let wtxn = env.write_txn()?;
-        let (vectors, owner, passages, state, candidates) = env
+        let (vectors, owner, passages, state, candidates, facets) = env
             .create_databases_and_commit(wtxn, |dbo, wtxn| {
                 let vectors = dbo
                     .database_options()
@@ -108,8 +122,15 @@ impl<E: Embedder> VectorStore<E> {
                 let passages = dbo.create_database::<Str, Bytes>(wtxn, Some("passages"))?;
                 let state = dbo.create_database::<Str, Str>(wtxn, Some("state"))?;
                 let candidates = dbo.create_database::<Str, Bytes>(wtxn, Some("candidates"))?;
+                // Separate from `candidates` rather than sharing its keyspace
+                // under a prefix: an environment name is an arbitrary string
+                // the user chooses, so an environment called `2` and the
+                // section `2` would collide, and the collision would present
+                // as a query confined to the wrong thing rather than as an
+                // error.
+                let facets = dbo.create_database::<Str, Bytes>(wtxn, Some("facets"))?;
                 Ok::<_, heed::Error>(CommitOrAbort::<_, ()>::Commit((
-                    vectors, owner, passages, state, candidates,
+                    vectors, owner, passages, state, candidates, facets,
                 )))
             })?
             .unwrap_commit();
@@ -139,6 +160,7 @@ impl<E: Embedder> VectorStore<E> {
             passages,
             state,
             candidates,
+            facets,
             embedder,
             oversampling: std::num::NonZeroUsize::new(OVERSAMPLING),
             tree_count: None,
@@ -246,9 +268,18 @@ impl<E: Embedder> SemanticIndex for VectorStore<E> {
         &self,
         query: &str,
         limit: usize,
-        environment: Option<&str>,
+        confine: &Confinement<'_>,
     ) -> man_index::Result<Vec<SemanticHit>> {
-        self.hits_with(query, limit, None, environment)
+        self.hits_with(query, limit, None, confine)
+            .map_err(|error| man_index::Error::Semantic(Box::new(error)))
+    }
+
+    fn set_facets(
+        &mut self,
+        sections: &[(String, Vec<String>)],
+        headings: &[(String, Vec<String>)],
+    ) -> man_index::Result<()> {
+        self.record_facets(sections, headings)
             .map_err(|error| man_index::Error::Semantic(Box::new(error)))
     }
 
@@ -361,7 +392,7 @@ impl<E: Embedder> VectorStore<E> {
         query: &str,
         limit: usize,
         search_k: Option<std::num::NonZeroUsize>,
-        environment: Option<&str>,
+        confine: &Confinement<'_>,
     ) -> Result<Vec<SemanticHit>> {
         if limit == 0 {
             return Ok(Vec::new());
@@ -373,10 +404,23 @@ impl<E: Embedder> VectorStore<E> {
         let vector = self.embedder.embed_query(query)?;
         // Declared before the query builder that borrows it, so it outlives
         // the borrow.
-        let candidates = match environment {
+        //
+        // The three axes intersect: an environment's reach, then the
+        // sections asked for, then the headings. Each is `None` when it does
+        // not narrow anything — no environment given, no values asked for,
+        // or nothing recorded to narrow by — and `None` intersected with a
+        // set is that set, so a query that narrows nothing reaches arroy
+        // with no candidate list at all and pays nothing for the feature.
+        let candidates = match confine.environment {
             Some(name) => self.candidates_for(&rtxn, name)?,
             None => None,
         };
+        let sections = self.facet_candidates(&rtxn, SECTION_KEY, confine.sections)?;
+        let headings = self.facet_candidates(&rtxn, HEADING_KEY, confine.headings)?;
+        let candidates = [candidates, sections, headings]
+            .into_iter()
+            .flatten()
+            .reduce(|left, right| left & right);
 
         // Over-fetch, because several passages of one chunk may all match and
         // they collapse to one result. A page documenting twenty flags would
@@ -623,6 +667,88 @@ impl<E: Embedder> VectorStore<E> {
         self.candidates.put(&mut wtxn, name, &raw)?;
         wtxn.commit()?;
         Ok(())
+    }
+
+    /// Replace every section and heading bitmap in one transaction.
+    ///
+    /// Written whole rather than as a delta, and cleared first, because a
+    /// section that no longer has any chunks must stop confining to the
+    /// chunks it used to have. One transaction because there are around
+    /// 6,700 of these on this host — 25 sections and the rest headings — and
+    /// a write txn each would make a no-op reindex slower than the reindex.
+    fn record_facets(
+        &mut self,
+        sections: &[(String, Vec<String>)],
+        headings: &[(String, Vec<String>)],
+    ) -> Result<()> {
+        // Same reason as `record_environment`: passages buffered but not
+        // flushed have no ids to be named by, so a page embedded earlier in
+        // this reindex would be missing from its own section's bitmap.
+        self.flush()?;
+        let mut wtxn = self.env.write_txn()?;
+        self.facets.clear(&mut wtxn)?;
+        let mut raw = Vec::new();
+        for (prefix, entries) in [(SECTION_KEY, sections), (HEADING_KEY, headings)] {
+            for (value, chunk_ids) in entries {
+                let mut bitmap = RoaringBitmap::new();
+                for chunk_id in chunk_ids {
+                    bitmap.extend(read_ids(self.passages.get(&wtxn, chunk_id)?));
+                }
+                // A value every one of whose chunks has no passages — every
+                // chunk of it skipped by `passage::SKIP`, say — is still
+                // written, as an empty bitmap. Dropping it would make it
+                // indistinguishable from a value this store has never heard
+                // of, and those two have to answer differently: the first
+                // confines to nothing, the second cannot confine at all.
+                raw.clear();
+                raw.reserve(bitmap.serialized_size());
+                bitmap
+                    .serialize_into(&mut raw)
+                    .map_err(|source| Error::Io {
+                        path: value.into(),
+                        source,
+                    })?;
+                let key = format!("{prefix}{value}");
+                self.facets.put(&mut wtxn, &key, &raw)?;
+            }
+        }
+        wtxn.commit()?;
+        Ok(())
+    }
+
+    /// The union of the named facet bitmaps, or `None` to confine nothing.
+    ///
+    /// `None` when nothing has been recorded at all, which is a store written
+    /// before facets existed: it cannot honour the axis, and saying so lets
+    /// the caller fall back rather than silently answering the empty set.
+    /// A key that is absent from a populated db contributes nothing, because
+    /// a section this corpus does not have really does reach no chunks.
+    fn facet_candidates(
+        &self,
+        rtxn: &heed::RoTxn,
+        prefix: &str,
+        values: &[String],
+    ) -> Result<Option<RoaringBitmap>> {
+        if values.is_empty() || self.facets.is_empty(rtxn)? {
+            return Ok(None);
+        }
+        let mut union = RoaringBitmap::new();
+        for value in values {
+            let key = format!("{prefix}{value}");
+            if let Some(raw) = self.facets.get(rtxn, &key)? {
+                union |= RoaringBitmap::deserialize_from(raw).map_err(|source| Error::Io {
+                    path: value.into(),
+                    source,
+                })?;
+            }
+        }
+        Ok(Some(union))
+    }
+
+    /// Whether this store has facet bitmaps to confine by.
+    pub fn has_facets(&self) -> Result<bool> {
+        let rtxn = self.env.read_txn()?;
+        Ok(!self.facets.is_empty(&rtxn)?)
     }
 
     fn drop_environment(&mut self, name: &str) -> Result<()> {

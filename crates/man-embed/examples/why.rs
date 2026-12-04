@@ -110,6 +110,24 @@ fn main() -> anyhow::Result<()> {
     // The same index without the semantic half, to say what BM25 alone sees.
     let lexical = ManIndex::open(dir.join("index"))?;
 
+    // The confinement the index will apply, in the spellings a retriever
+    // compares by equality: exact section names and canonical headings.
+    let section_names: Vec<String> = sections
+        .iter()
+        .map(|filter| match filter {
+            man_index::query::SectionFilter::Exact(section) => section.as_str().to_string(),
+            // A bare group cannot be expanded without the index's own list
+            // of sections, and this is a diagnostic: say so rather than
+            // confine to something that is not what was asked.
+            man_index::query::SectionFilter::Group(group) => group.to_string(),
+        })
+        .collect();
+    let heading_names: Vec<String> = headings
+        .iter()
+        .map(|heading| man_parser::headings::canonicalize_query(heading))
+        .filter(|heading| !heading.is_empty())
+        .collect();
+
     let limit = 6usize;
     let window = limit * index.fusion().over_fetch;
     // Big enough to order the whole corpus: `exact_hits` scans every vector
@@ -150,6 +168,13 @@ fn main() -> anyhow::Result<()> {
         // window has a rank and a score there too, and "absent" is the one
         // answer that cannot distinguish a near miss from a model that
         // never had the passage anywhere near the question.
+        // The same confinement `search` will use, so `ann` and `final` are
+        // asked the same question. `exact` stays unconfined: it is the
+        // denominator, and what it answers is "where is this page in the
+        // whole corpus", which a filter would change the meaning of.
+        let confinement = man_index::semantic::Confinement::default()
+            .with_sections(&section_names)
+            .with_headings(&heading_names);
         let whole = raw.exact_hits(query, corpus)?;
         let exact: Vec<String> = whole.iter().map(|hit| hit.chunk_id.clone()).collect();
         let deep = whole
@@ -158,7 +183,7 @@ fn main() -> anyhow::Result<()> {
             .map(|at| (at + 1, whole[at].score, whole[at].chunk_id.clone()));
         let ceiling = whole.first().map(|hit| hit.score).unwrap_or(0.0);
         let ann: Vec<String> = raw
-            .hits_with(query, window, None, None)?
+            .hits_with(query, window, None, &confinement)?
             .into_iter()
             .map(|hit| hit.chunk_id)
             .collect();
@@ -296,9 +321,9 @@ impl man_index::semantic::SemanticIndex for Shared {
         &self,
         query: &str,
         limit: usize,
-        environment: Option<&str>,
+        confine: &man_index::semantic::Confinement<'_>,
     ) -> man_index::Result<Vec<man_index::semantic::SemanticHit>> {
-        self.0.search(query, limit, environment)
+        self.0.search(query, limit, confine)
     }
 }
 

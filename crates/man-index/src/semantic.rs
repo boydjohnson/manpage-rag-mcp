@@ -65,13 +65,69 @@ pub struct RecallCheck {
 ///
 /// Every write method defaults to doing nothing, so a lexical-only index
 /// needs no vector store and pays nothing for the possibility of one.
-pub trait SemanticIndex: Send + Sync {
-    /// Hits for `query`, best first, at most `limit`.
+/// What a query is allowed to see.
+///
+/// Every axis here has to reach the retriever, and the reason is DESIGN.md
+/// §12.4: before this existed, `sections` and `headings` were read in one
+/// place each inside the lexical retriever and nowhere else. The semantic
+/// half was asked for its own global best, those hits won fusion, and
+/// `sections: ["2","3"]` came back six-for-six in section 1. Narrowing a
+/// prose query made it *worse*, because the filter shrank the only list it
+/// reached while the list that decided the answer went unconfined.
+///
+/// It is one struct rather than three arguments so that adding an axis is a
+/// change every retriever has to look at, and it is passed by reference into
+/// [`SemanticIndex::search`] rather than offered as an optional second
+/// method, so no implementation can ignore an axis by simply not overriding
+/// anything. A retriever that cannot confine itself on some axis must say
+/// so; it must not silently answer a wider question.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Confinement<'a> {
+    /// Which resolution to answer in. `None` searches everything, which is
+    /// what the recall diagnostics want.
+    pub environment: Option<&'a str>,
+    /// Exact section names, already expanded from whatever the caller wrote:
+    /// a bare `3` has become every section in group 3 that this host has.
+    /// Empty means every section.
+    pub sections: &'a [String],
+    /// Canonical headings, already resolved through
+    /// `man_parser::headings::canonicalize_query`, so `exit codes` arrives
+    /// as `EXIT STATUS` and a retriever can compare them by equality.
+    /// Empty means every heading.
+    pub headings: &'a [String],
+}
+
+impl<'a> Confinement<'a> {
+    /// Confined to an environment and nothing else.
+    pub fn in_environment(environment: Option<&'a str>) -> Self {
+        Self {
+            environment,
+            sections: &[],
+            headings: &[],
+        }
+    }
+
+    pub fn with_sections(mut self, sections: &'a [String]) -> Self {
+        self.sections = sections;
+        self
+    }
+
+    pub fn with_headings(mut self, headings: &'a [String]) -> Self {
+        self.headings = headings;
+        self
+    }
+
+    /// Whether anything but the environment narrows this query.
     ///
-    /// `environment` confines the search to the chunks that environment can
-    /// reach, as last given to [`Self::set_environment`]. `None` searches
-    /// everything, which is what the recall diagnostics want and what a
-    /// retriever with no environments recorded does anyway.
+    /// A retriever that confines only by environment can use this to tell a
+    /// query it answers correctly from one it would answer too widely.
+    pub fn is_faceted(&self) -> bool {
+        !self.sections.is_empty() || !self.headings.is_empty()
+    }
+}
+
+pub trait SemanticIndex: Send + Sync {
+    /// Hits for `query`, best first, at most `limit`, within `confine`.
     ///
     /// The confinement has to happen *here* rather than by filtering the
     /// result, and DESIGN.md §10.5 has the measurement that says so: an
@@ -79,11 +135,19 @@ pub trait SemanticIndex: Send + Sync {
     /// cannot see consumes a slot before anything downstream exists to
     /// remove it. Two copies of one page sit at nearly the same distance
     /// from a query and fill that top-N together.
+    ///
+    /// §12.4 is the same argument arriving a second time, and it is why
+    /// [`Confinement`] carries sections and headings too. Filtering those
+    /// afterwards cannot work even in principle: `flock(2)` sits at semantic
+    /// rank 76 for "make sure only one process touches a file at a time", so
+    /// a window filtered down to section 2 would have to be 76 deep before
+    /// it held the answer at all, where a window confined to section 2
+    /// holds it first.
     fn search(
         &self,
         query: &str,
         limit: usize,
-        environment: Option<&str>,
+        confine: &Confinement<'_>,
     ) -> Result<Vec<SemanticHit>>;
 
     /// Record which chunks an environment can reach.
@@ -101,6 +165,31 @@ pub trait SemanticIndex: Send + Sync {
     /// Forget an environment's candidate set.
     fn forget_environment(&mut self, name: &str) -> Result<()> {
         let _ = name;
+        Ok(())
+    }
+
+    /// Record which chunks carry each section and each heading.
+    ///
+    /// Called once at the end of a reindex with the whole corpus, in the
+    /// same place and for the same reason as [`Self::set_environment`]: a
+    /// retriever that buffers has assigned its passages nothing to be named
+    /// by until it flushes, and the axes are cheap to recompute whole where
+    /// tracking them incrementally would be a second place for the two
+    /// halves of the index to disagree.
+    ///
+    /// Both arguments are `(value, chunk ids)`, the values being exact
+    /// section names and canonical headings — the same spellings
+    /// [`Confinement`] carries, so a retriever can match them by equality.
+    ///
+    /// The default does nothing, which is honest for a retriever that does
+    /// not confine itself on these axes; it is [`Confinement::is_faceted`]
+    /// that such a retriever must then answer for.
+    fn set_facets(
+        &mut self,
+        sections: &[(String, Vec<String>)],
+        headings: &[(String, Vec<String>)],
+    ) -> Result<()> {
+        let _ = (sections, headings);
         Ok(())
     }
 
@@ -175,7 +264,14 @@ pub trait SemanticIndex: Send + Sync {
 pub struct NoSemantics;
 
 impl SemanticIndex for NoSemantics {
-    fn search(&self, _query: &str, _limit: usize, _env: Option<&str>) -> Result<Vec<SemanticHit>> {
+    /// Empty whatever the confinement, which is the one answer that cannot
+    /// be too wide.
+    fn search(
+        &self,
+        _query: &str,
+        _limit: usize,
+        _confine: &Confinement<'_>,
+    ) -> Result<Vec<SemanticHit>> {
         Ok(Vec::new())
     }
 }
@@ -185,9 +281,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_environment_alone_is_not_a_facet() {
+        assert!(!Confinement::in_environment(Some("host")).is_faceted());
+        let sections = vec!["2".to_string()];
+        assert!(
+            Confinement::in_environment(Some("host"))
+                .with_sections(&sections)
+                .is_faceted(),
+            "a section filter has to be visible to a retriever that cannot \
+             honour it"
+        );
+        let headings = vec!["OPTIONS".to_string()];
+        assert!(Confinement::default().with_headings(&headings).is_faceted());
+    }
+
+    #[test]
     fn the_placeholder_retriever_returns_nothing_and_is_not_ready() {
         let semantic = NoSemantics;
-        assert!(semantic.search("anything", 10, None).unwrap().is_empty());
+        let confine = Confinement::in_environment(None);
+        assert!(
+            semantic
+                .search("anything", 10, &confine)
+                .unwrap()
+                .is_empty()
+        );
         assert!(!semantic.is_ready());
         assert!(semantic.model_id().is_none());
     }

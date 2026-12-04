@@ -39,6 +39,8 @@ impl man_embed::Embedder for Cheap {
     }
 }
 
+use man_index::semantic::Confinement;
+
 fn vector(text: &str) -> Vec<f32> {
     // A small splitmix of the text's hash, rather than a dependency: the
     // only properties needed are determinism and spread.
@@ -70,12 +72,22 @@ fn padded(name: &str, flags: usize) -> String {
 
 /// Parse one generated page. Parsing is cheap; it is embedding that is not.
 fn page(dir: &std::path::Path, name: &str, flags: usize) -> anyhow::Result<ManPage> {
-    let path = dir.join(format!("{name}.1"));
+    page_in(dir, name, flags, "1")
+}
+
+/// The same, in a named section, for the facet tests.
+fn page_in(
+    dir: &std::path::Path,
+    name: &str,
+    flags: usize,
+    section: &str,
+) -> anyhow::Result<ManPage> {
+    let path = dir.join(format!("{name}.{section}"));
     std::fs::write(&path, padded(name, flags))?;
     Ok(ManParser::new().parse(&ManFile {
         root: dir.to_path_buf(),
         name: name.to_string(),
-        section: Section::new("1"),
+        section: Section::new(section),
         size: std::fs::metadata(&path)?.len(),
         mtime: 0,
         path,
@@ -135,8 +147,13 @@ fn the_node_budget_reaches_the_query() -> anyhow::Result<()> {
     // budget that reached nothing would return the same list as no budget at
     // all, which is how a knob wired to nothing looks.
     let query = "the 2nd way to change how padded7 reads its input";
-    let generous = store.hits_with(query, 40, None, None)?;
-    let miserly = store.hits_with(query, 40, std::num::NonZeroUsize::new(4), None)?;
+    let generous = store.hits_with(query, 40, None, &Confinement::default())?;
+    let miserly = store.hits_with(
+        query,
+        40,
+        std::num::NonZeroUsize::new(4),
+        &Confinement::default(),
+    )?;
     assert!(!generous.is_empty());
     assert!(
         miserly.len() < generous.len(),
@@ -169,12 +186,12 @@ fn an_environment_confines_the_search_to_its_own_chunks() -> anyhow::Result<()> 
     store.commit()?;
 
     let query = "the 2nd way to change how padded7 reads its input";
-    let whole = store.search(query, 20, None)?;
+    let whole = store.search(query, 20, &Confinement::default())?;
     assert!(!whole.is_empty());
 
     // Nothing recorded yet: a named environment is not an empty one.
     assert_eq!(
-        store.search(query, 20, Some("host"))?,
+        store.search(query, 20, &Confinement::in_environment(Some("host")))?,
         whole,
         "a store with no environments recorded searches all of it"
     );
@@ -197,7 +214,7 @@ fn an_environment_confines_the_search_to_its_own_chunks() -> anyhow::Result<()> 
         store.len()
     );
 
-    let confined = store.search(query, 20, Some("half"))?;
+    let confined = store.search(query, 20, &Confinement::in_environment(Some("half")))?;
     assert!(!confined.is_empty());
     for hit in &confined {
         assert!(
@@ -208,12 +225,19 @@ fn an_environment_confines_the_search_to_its_own_chunks() -> anyhow::Result<()> 
     }
 
     // Now that one is recorded, an unknown environment reaches nothing.
-    assert!(store.search(query, 20, Some("elsewhere"))?.is_empty());
+    assert!(
+        store
+            .search(query, 20, &Confinement::in_environment(Some("elsewhere")))?
+            .is_empty()
+    );
 
     // And forgetting it puts the store back to searching all of it, because
     // it was the only one.
     store.forget_environment("half")?;
-    assert_eq!(store.search(query, 20, Some("half"))?, whole);
+    assert_eq!(
+        store.search(query, 20, &Confinement::in_environment(Some("half")))?,
+        whole
+    );
     Ok(())
 }
 
@@ -352,7 +376,249 @@ fn an_environment_recorded_before_the_flush_still_sees_its_pages() -> anyhow::Re
         Some(reach),
         "and the flush did not change what it reaches"
     );
-    let hits = store.search("how padded7 reads its input", 5, Some("pending"))?;
+    let hits = store.search(
+        "how padded7 reads its input",
+        5,
+        &Confinement::in_environment(Some("pending")),
+    )?;
     assert!(!hits.is_empty(), "the semantic half must answer too");
+    Ok(())
+}
+
+/// A section filter confines the search inside arroy, which is the only
+/// place it can work.
+///
+/// DESIGN.md §12.4 is the measurement that makes this necessary rather than
+/// tidy. Filtering the window afterwards cannot find what the window does
+/// not hold: `flock(2)` sits at semantic rank 76 for "make sure only one
+/// process touches a file at a time", so a top-6 window filtered to section
+/// 2 is empty and a window *confined* to section 2 has the answer first.
+///
+/// So the test is not "the results are in the right section" — a filter
+/// applied after the fact passes that and still returns nothing useful. It
+/// is that confinement reaches a chunk the unconfined window never held.
+#[test]
+fn a_section_confines_the_search_rather_than_filtering_its_result() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("man");
+    std::fs::create_dir_all(&source)?;
+
+    // Many pages in section 1 and few in section 3, so the unconfined window
+    // fills with section 1 — the shape of the real failure, where every one
+    // of the top twenty hits was a section-1 page.
+    let mut pages = Vec::new();
+    for at in 0..200 {
+        pages.push(page_in(&source, &format!("padded{at}"), 3, "1")?);
+    }
+    for at in 0..5 {
+        pages.push(page_in(&source, &format!("libthing{at}"), 3, "3")?);
+    }
+
+    let dir = temp.path().join("vectors");
+    let mut store = VectorStore::open(&dir, Cheap)?;
+    store.index_pages(&pages)?;
+    store.commit()?;
+    assert!(!store.has_facets()?, "nothing recorded yet");
+
+    let in_section = |want: &str| -> Vec<String> {
+        pages
+            .iter()
+            .filter(|page| page.id.section.as_str() == want)
+            .flat_map(|page| page.chunks.iter().map(|chunk| chunk.chunk_id.clone()))
+            .collect()
+    };
+    let ones = in_section("1");
+    let threes = in_section("3");
+
+    // `Cheap` hashes the whole passage, so similarity here is uncorrelated
+    // with what the text says and "the top twenty happen to be section 1"
+    // is a coin flip rather than a property. The query is therefore chosen
+    // rather than assumed: the first one whose unconfined window holds no
+    // section 3 at all. Deterministic — fixed seed, fixed corpus — and it
+    // states the premise instead of hoping for it.
+    let window = 20;
+    let threes_set: std::collections::HashSet<&String> = threes.iter().collect();
+    let (query, whole) = (0..200)
+        .map(|at| format!("the 2nd way to change how padded{at} reads its input"))
+        .try_fold(None, |found: Option<(String, Vec<_>)>, candidate| {
+            if found.is_some() {
+                return Ok::<_, man_index::Error>(found);
+            }
+            let hits = store.search(&candidate, window, &Confinement::default())?;
+            let clean =
+                hits.len() == window && !hits.iter().any(|hit| threes_set.contains(&hit.chunk_id));
+            Ok(clean.then_some((candidate, hits)))
+        })?
+        .expect("some query's unconfined window is all section 1");
+
+    // Before anything is recorded, a section filter cannot be honoured and
+    // must not pretend to be: no bitmaps means no confinement, not the
+    // empty set.
+    let sections = vec!["3".to_string()];
+    assert_eq!(
+        store.search(
+            &query,
+            window,
+            &Confinement::default().with_sections(&sections)
+        )?,
+        whole,
+        "a store with no facets recorded searches all of it"
+    );
+
+    let by_section = vec![("1".to_string(), ones), ("3".to_string(), threes.clone())];
+    let by_heading: Vec<(String, Vec<String>)> = Vec::new();
+    store.set_facets(&by_section, &by_heading)?;
+    assert!(store.has_facets()?);
+
+    // Restating what the query was chosen for, because every assertion
+    // below depends on it: filtering this window to section 3 yields
+    // nothing, so anything confinement finds, filtering could not have.
+    assert!(!whole.iter().any(|hit| threes.contains(&hit.chunk_id)));
+
+    let confined = store.search(
+        &query,
+        window,
+        &Confinement::default().with_sections(&sections),
+    )?;
+    assert!(
+        !confined.is_empty(),
+        "confining to section 3 found nothing, where filtering the window \
+         would also have found nothing — the whole point is that these differ"
+    );
+    for hit in &confined {
+        assert!(
+            threes.contains(&hit.chunk_id),
+            "{} is outside section 3",
+            hit.chunk_id
+        );
+    }
+
+    // A section the corpus does not have reaches nothing, now that some are
+    // recorded. The absent key is not a missing feature, it is an empty set.
+    let absent = vec!["9".to_string()];
+    assert!(
+        store
+            .search(
+                &query,
+                window,
+                &Confinement::default().with_sections(&absent)
+            )?
+            .is_empty()
+    );
+
+    // Two sections union rather than intersect.
+    let both = vec!["1".to_string(), "3".to_string()];
+    assert_eq!(
+        store
+            .search(&query, window, &Confinement::default().with_sections(&both))?
+            .len(),
+        window,
+        "every chunk is in one of these two sections"
+    );
+    Ok(())
+}
+
+/// Sections and headings intersect, and an environment intersects both.
+#[test]
+fn the_confinement_axes_intersect() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("man");
+    std::fs::create_dir_all(&source)?;
+    let pages: Vec<ManPage> = (0..60)
+        .map(|at| {
+            page_in(
+                &source,
+                &format!("padded{at}"),
+                3,
+                if at % 2 == 0 { "1" } else { "3" },
+            )
+        })
+        .collect::<anyhow::Result<_>>()?;
+
+    let dir = temp.path().join("vectors");
+    let mut store = VectorStore::open(&dir, Cheap)?;
+    store.index_pages(&pages)?;
+    store.commit()?;
+
+    // Every generated page has exactly these two headings.
+    let chunks_with = |heading: &str| -> Vec<String> {
+        pages
+            .iter()
+            .flat_map(|page| page.chunks.iter())
+            .filter(|chunk| chunk.heading == heading)
+            .map(|chunk| chunk.chunk_id.clone())
+            .collect()
+    };
+    let in_section = |want: &str| -> Vec<String> {
+        pages
+            .iter()
+            .filter(|page| page.id.section.as_str() == want)
+            .flat_map(|page| page.chunks.iter().map(|chunk| chunk.chunk_id.clone()))
+            .collect()
+    };
+    let options = chunks_with("OPTIONS");
+    let ones = in_section("1");
+    assert!(!options.is_empty() && !ones.is_empty());
+
+    store.set_facets(
+        &[
+            ("1".to_string(), ones.clone()),
+            ("3".to_string(), in_section("3")),
+        ],
+        &[
+            ("NAME".to_string(), chunks_with("NAME")),
+            ("OPTIONS".to_string(), options.clone()),
+        ],
+    )?;
+
+    let query = "the 1st way to change how padded4 reads its input";
+    let sections = vec!["1".to_string()];
+    let headings = vec!["OPTIONS".to_string()];
+    let hits = store.search(
+        query,
+        20,
+        &Confinement::default()
+            .with_sections(&sections)
+            .with_headings(&headings),
+    )?;
+    assert!(!hits.is_empty());
+    for hit in &hits {
+        assert!(
+            ones.contains(&hit.chunk_id) && options.contains(&hit.chunk_id),
+            "{} satisfies only one of the two axes",
+            hit.chunk_id
+        );
+    }
+
+    // Axes that cannot both be satisfied reach nothing — an intersection,
+    // not a union, which is the one way these could be wired that would
+    // silently widen a narrow question.
+    let impossible = vec!["3".to_string()];
+    let names = vec!["NAME".to_string()];
+    assert!(
+        store
+            .search(
+                query,
+                20,
+                &Confinement::in_environment(None)
+                    .with_sections(&impossible)
+                    .with_headings(&headings),
+            )?
+            .iter()
+            .all(|hit| !ones.contains(&hit.chunk_id)),
+        "a section-3 confinement returned section-1 chunks"
+    );
+    assert!(
+        store
+            .search(
+                query,
+                20,
+                &Confinement::default()
+                    .with_sections(&sections)
+                    .with_headings(&names),
+            )?
+            .iter()
+            .all(|hit| !options.contains(&hit.chunk_id))
+    );
     Ok(())
 }

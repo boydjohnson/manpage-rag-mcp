@@ -233,6 +233,63 @@ impl ManIndex {
         self.prior
     }
 
+    /// A request's section and heading filters, as the retrievers need them.
+    ///
+    /// Sections are expanded from groups to the exact names this index holds
+    /// — a bare `3` becomes every section in group 3 that is here — and
+    /// headings are canonicalized, so `exit codes` becomes `EXIT STATUS`.
+    /// Both so a retriever can compare by equality rather than reimplement
+    /// the matching rules; see [`semantic::Confinement`].
+    ///
+    /// A section filter matching nothing this index holds comes back empty,
+    /// and empty means "every section" to a retriever — so this alone would
+    /// turn `sections: ["42"]` into no filter at all. That is why
+    /// [`Self::outside_request`] reads the caller's own filter rather than
+    /// this expansion: the retriever is told what to confine to, the guard
+    /// is told what was asked for, and a section this host has never heard
+    /// of returns nothing rather than everything.
+    fn resolve_filters(&self, request: &SearchRequest) -> Result<(Vec<String>, Vec<String>)> {
+        let sections = if request.sections.is_empty() {
+            Vec::new()
+        } else {
+            self.meta
+                .sections()?
+                .into_iter()
+                .filter(|section| request.sections.iter().any(|want| want.matches(section)))
+                .map(|section| section.as_str().to_string())
+                .collect()
+        };
+        let headings = request
+            .headings
+            .iter()
+            .map(|heading| man_parser::headings::canonicalize_query(heading))
+            .filter(|heading| !heading.is_empty())
+            .collect();
+        Ok((sections, headings))
+    }
+
+    /// Whether a hit breaks the filter the caller asked for.
+    ///
+    /// The last line of defence, and it is here because §12.4's bug was not
+    /// that one retriever filtered badly but that nothing downstream
+    /// checked. Confinement is what makes the answer *good* — a filtered
+    /// window would have to be 76 deep to hold `flock(2)` at all — and this
+    /// is what makes it *correct*, for any retriever, including one that
+    /// cannot confine itself and one written later that forgets to.
+    fn outside_request(row: &meta::ChunkRow, request: &SearchRequest) -> bool {
+        let wrong_section = !request.sections.is_empty()
+            && !request
+                .sections
+                .iter()
+                .any(|want| want.matches(&row.section));
+        let wrong_heading = !request.headings.is_empty()
+            && !request
+                .headings
+                .iter()
+                .any(|want| man_parser::headings::matches(&row.heading, want));
+        wrong_section || wrong_heading
+    }
+
     /// Ask the semantic half directly, bypassing fusion.
     ///
     /// Public for the same reason [`Self::chunks`] is: one retriever's own
@@ -241,7 +298,8 @@ impl ManIndex {
     /// owns the store, and LMDB will not open the same environment twice in
     /// one process, so a diagnostic cannot just open its own.
     pub fn semantic_search(&self, query: &str, limit: usize) -> Result<Vec<semantic::SemanticHit>> {
-        self.semantic.search(query, limit, None)
+        self.semantic
+            .search(query, limit, &semantic::Confinement::default())
     }
 
     /// Ask the lexical half directly, bypassing fusion. The counterpart of
@@ -904,6 +962,18 @@ impl ManIndex {
             self.semantic.set_environment(&env.name, &chunks)?;
         }
 
+        // And each section's and heading's reach, for the same reason and in
+        // the same place. Whole rather than in scope, like the environments:
+        // a reindex that removes a page changes what its section reaches,
+        // and these are two queries over a table the reindex has just
+        // rewritten anyway. Unconditional, so a store written before facets
+        // existed gains them on the next reindex without a re-embedding —
+        // `commit` above rebuilds no trees when nothing changed, which is
+        // what makes that cheap.
+        let by_section = self.meta.chunks_by_section()?;
+        let by_heading = self.meta.chunks_by_heading()?;
+        self.semantic.set_facets(&by_section, &by_heading)?;
+
         // And then asks how well they came out. Only when something
         // changed: `commit` rebuilds nothing otherwise, so the trees — and
         // therefore the answer — are the ones the last reindex measured,
@@ -979,6 +1049,9 @@ impl ManIndex {
             let scale = (1.0 / reach).clamp(1.0, MAX_REACH_SCALE);
             ((self.fusion.over_fetch as f32) * scale).ceil() as usize
         };
+        // Resolved once and handed to both the semantic retriever and the
+        // guard below, so the two cannot disagree about what was asked for.
+        let (want_sections, want_headings) = self.resolve_filters(request)?;
         let lexical_hits = self.lexical.search(request, over_fetch)?;
         let (lexical_ids, lexical_scores) = self.reachable(
             env_id,
@@ -1005,8 +1078,13 @@ impl ManIndex {
         } else {
             // Confined inside arroy rather than filtered afterwards: see
             // [`semantic::SemanticIndex::search`].
-            self.semantic
-                .search(&request.query, limit * over_fetch, Some(env_name))?
+            self.semantic.search(
+                &request.query,
+                limit * over_fetch,
+                &semantic::Confinement::in_environment(Some(env_name))
+                    .with_sections(&want_sections)
+                    .with_headings(&want_headings),
+            )?
         };
         let (semantic_ids, semantic_scores) = self.reachable(
             env_id,
@@ -1035,7 +1113,16 @@ impl ManIndex {
         // Both lists were filtered before fusion, so everything here is
         // already reachable; the filter stays on as the invariant's own
         // check rather than as the place it is enforced.
-        let rows = self.meta.chunks_by_id(&candidates, Some(env_id))?;
+        let mut rows = self.meta.chunks_by_id(&candidates, Some(env_id))?;
+        // And the same for the section and heading filters, which both
+        // retrievers now confine by. A hit that is still outside them came
+        // from a retriever that could not confine itself, and it is dropped
+        // here rather than returned: §2 and `SearchParams` promise the
+        // caller confinement, and before §12.4 that promise was kept by
+        // nobody.
+        if !request.sections.is_empty() || !request.headings.is_empty() {
+            rows.retain(|_, row| !Self::outside_request(row, request));
+        }
 
         // The prior re-weights the fused score, so it can only reorder what
         // the retrievers already surfaced — a page neither list fetched

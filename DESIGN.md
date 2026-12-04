@@ -3681,12 +3681,12 @@ reaches, while the list that produces the answer is untouched. §11.6's
 caller asked for `["2","3"]` and got section 1 back, which is why it
 concluded the search had never heard of `flock(2)`.
 
-This is a bug, not a tuning question, and it is the one finding here with an
-obvious fix: pass the filter into `SemanticIndex::search` the way
-`environment` is already passed, confined inside arroy rather than applied
-afterwards, for the reason §10.5 gives — an approximate retriever returns its
-own top-N, so a chunk the caller cannot see consumes a slot before anything
-downstream exists to remove it.
+This was a bug, not a tuning question, and §13 is the fix: the filter is
+passed into `SemanticIndex::search` the way `environment` already was,
+confined inside arroy rather than applied afterwards, for the reason §10.5
+gives — an approximate retriever returns its own top-N, so a chunk the
+caller cannot see consumes a slot before anything downstream exists to
+remove it.
 
 ### 12.5 `SKIP` matches headings exactly, and manuals do not
 
@@ -3713,7 +3713,7 @@ the noise floor; not worth hoping it fixes recall.
 Ranked by evidence rather than by appeal:
 
 1. `sections` and `headings` confine the lexical half only (§12.4). A bug,
-   measured, with a known fix.
+   measured, with a known fix. **Fixed in §13.**
 2. Fusion discards the scores it is handed (§12.3). The margin that would
    distinguish a 0.687-against-0.751 near miss from a 78-rank miss exists at
    fusion time and is unused.
@@ -3726,3 +3726,128 @@ And one thing the set cannot tell us, which §10.4 should have: whether the
 77% hybrid recall understates the truth. `open(2)` on `O_EXLOCK` outranking
 `flock(2)`, and `lockf(1)` at semantic rank 18, are both arguably right. A
 labelled set with one correct page per case cannot say so.
+
+## 13. Confinement reaches both halves
+
+§12.4's bug: `sections` and `headings` were read in one place each,
+`lexical.rs:338` and `:341`, inside the lexical retriever. The semantic half
+was asked for its own global best and nothing downstream checked, so
+`sections: ["2","3"]` on "make sure only one process touches a file at a
+time" returned six hits, all of them in section 1.
+
+### 13.1 The shape of the fix
+
+Three pieces, and the first is the one that matters.
+
+**`semantic::Confinement` is what a query may see.** One struct carrying the
+environment, the sections and the headings, passed by reference into
+`SemanticIndex::search`, which lost its `environment: Option<&str>`
+parameter to it. A struct rather than three arguments so that adding an axis
+is a change every retriever has to look at; a changed signature rather than a
+second optional method, because the bug was precisely a filter that a
+retriever could ignore by not implementing anything. `Confinement::is_faceted`
+exists for a retriever that cannot honour an axis and must say so rather than
+quietly answer a wider question.
+
+**The vector store confines inside arroy.** A sixth LMDB database, `facets`,
+holds one roaring bitmap per section and per heading, keyed `s:<section>` and
+`h:<heading>` — 25 and 6,693 of them on this host. Separate from the
+`candidates` database that environments already use, rather than sharing its
+keyspace under a prefix: an environment name is an arbitrary string the user
+chooses, so an environment called `2` and the section `2` would collide, and
+the collision would present as a query confined to the wrong thing rather
+than as an error. The three axes intersect, each `None` when it narrows
+nothing, so a query with no filter reaches arroy with no candidate list and
+pays nothing.
+
+They are written by `set_facets`, called at the end of a reindex in the same
+place and for the same reason as `set_environment`: a retriever that buffers
+has assigned its passages nothing to be named by until it flushes. Written
+whole and cleared first, because a section that no longer has chunks must
+stop confining to the ones it used to have. Unconditional, so a store
+written before facets existed gains them on the next reindex — and since
+`commit` rebuilds no trees when nothing changed, that reindex re-embeds
+nothing. On this host it took 99 seconds and reported `indexed 0 updated 0
+removed 0 skipped 16292`.
+
+**A guard behind both.** After fusion resolves its candidate rows, anything
+still outside the request's filters is dropped. Confinement is what makes
+the answer good; the guard is what makes it correct, for any retriever —
+including `NoSemantics`, which cannot confine, and one written later that
+forgets to.
+
+The guard reads the *caller's* filter, not the expansion handed to the
+retriever, and that distinction is load-bearing. A section group is expanded
+against the sections this index actually holds, so `sections: ["9"]` on a
+host with no section 9 expands to nothing — and an empty list means "every
+section" to a retriever. A guard reading the expansion would have turned a
+filter naming an absent section into no filter at all, which is the loudest
+possible version of the bug being fixed. `a_section_this_host_lacks_returns_nothing_rather_than_everything`
+is that test.
+
+### 13.2 What it moved
+
+The same ten queries as §12, now with `sections: ["2","3"]`:
+
+| query | `ann` before | `ann` after | `final` after | top hit after |
+| --- | --- | --- | --- | --- |
+| make sure only one process touches a file at a time | 78 | **3** | **1** | `flock(2)` |
+| stop two programs from writing to the same file…, one at a time only | 46 | **8** | **2** | `pcre2api(3)` |
+| ensure only one process at a time may modify a file… | 64 | **1** | **3** | `getiopolicy_np(3)` |
+| prevent simultaneous writes from clobbering each other | 69 | **19** | 18 | `write(2)` |
+| claim a file for yourself so no other process can touch it… | – | **29** | – | `fcntl(2)` |
+
+Three of §11.6's caller's own failing queries now answer, `flock(2)` at
+ranks 1, 2 and 3. The mechanism is visible in the `ann` column: confinement
+does not improve the embedding, it removes the 60-odd section-1 chunks that
+were sitting between the query and the answer. The cosines in §12.1 are
+unchanged — 0.687 against a 0.751 ceiling — because nothing about the model
+changed. What changed is that the ceiling is now the best chunk *in sections
+2 and 3*.
+
+The two that still miss are instructive rather than annoying. "claim a file
+for yourself" is §12.1's vocabulary gap and is still 477th of 88,661
+unconfined; what it returns now is `fcntl(2)`, which is a correct answer to
+the question asked. "prevent simultaneous writes" returns `write(2)` and has
+`flock(2)` at fused 18. Neither is the old failure, where the top hit was
+`zshmisc(1)`.
+
+And the contract holds where it did not: `0 of 6` hits outside the asked-for
+sections on every query above, against 6 of 6 before. `headings: ["OPTIONS"]`
+on "how do I limit the transfer rate" returns six `OPTIONS` chunks, against
+two of six outside before, one of them a `DESCRIPTION`.
+
+### 13.3 What it did not move
+
+Unfiltered search is untouched, by construction — no filter, no candidate
+list, the same arroy call as before. Measured rather than assumed: "take an
+exclusive lock on a file" still reports `3 3 9 1 1` and "make sure only one
+process touches a file at a time" still reports `78 78 – – –`, both
+identical to §12's table.
+
+The labelled set is unmoved at 74 cases, 55.4% / 0.426 lexical and 77.0% /
+0.588 hybrid — the same figures as §10.5 and §10.6. It has to be: a case is
+`intent = page(section) ...` and carries no filter, so not one of the 74
+exercises the path that changed. That is worth stating plainly rather than
+reporting as a result. The set cannot score this fix at all, and §10.4's
+limitation now has a second edge: a labelled set with no filtered queries
+cannot see a filter that does nothing.
+
+What tests it instead:
+
+- `a_section_confines_the_search_rather_than_filtering_its_result` is the
+  §12.4 argument as an assertion. It does not check that results are in the
+  right section — a filter applied after the fact passes that and returns
+  nothing useful. It checks that confinement reaches a chunk the unconfined
+  window never held, having first asserted that the unconfined window
+  indeed does not hold it. The fake 8-dimensional encoder hashes whole
+  passages, so similarity there is uncorrelated with what the text says and
+  that premise is a coin flip; the query is therefore *chosen* — the first
+  of 200 whose unconfined window is all section 1 — rather than hoped for.
+- `the_confinement_axes_intersect` pins the one wiring mistake that would
+  silently widen a narrow question: axes that union instead of intersecting.
+- `a_filter_holds_against_a_retriever_that_ignores_it` reuses the `Hostile`
+  retriever from §9.5.2, which now records the confinement it is handed and
+  then ignores it. It asserts both halves of the fix at once: that the index
+  told the retriever, in the expanded spelling, and that the guard held
+  anyway.

@@ -1190,6 +1190,65 @@ PRAGMA foreign_keys = ON;
         Ok(out)
     }
 
+    /// Every section this index holds, so a caller's `3` can be expanded to
+    /// the sections group 3 actually has here — `3`, `3pm`, `3ssl`, `3o`,
+    /// `3tcl` — rather than guessed at.
+    ///
+    /// A group is expanded rather than matched because the confinement it
+    /// becomes is a set of keys in the retriever, and a retriever cannot be
+    /// asked to evaluate `matches_group` over names it stores opaquely.
+    pub fn sections(&self) -> Result<Vec<Section>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT DISTINCT section FROM pages ORDER BY section")?;
+        let sections = statement
+            .query_map([], |row| Ok(Section::new(row.get::<_, String>(0)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(sections)
+    }
+
+    /// Every section, with the chunk ids of the pages in it.
+    ///
+    /// For [`crate::semantic::SemanticIndex::set_facets`], so the semantic
+    /// half can confine a query by section instead of ranking the whole
+    /// corpus and losing the answer sixty ranks down (DESIGN.md §12.4).
+    /// Grouped in SQL order so the rows arrive already bucketed.
+    pub fn chunks_by_section(&self) -> Result<Vec<(String, Vec<String>)>> {
+        self.grouped_chunks(
+            "SELECT p.section, c.chunk_id FROM chunks c \
+                             JOIN pages p ON p.page_id = c.page_id \
+                             ORDER BY p.section",
+        )
+    }
+
+    /// Every heading, with the chunk ids carrying it.
+    ///
+    /// The headings are the canonical ones the parser stored, which is the
+    /// spelling `man_parser::headings::canonicalize_query` turns a caller's
+    /// wording into — so the two sides meet by equality and neither has to
+    /// know how the other spells `EXIT STATUS`.
+    pub fn chunks_by_heading(&self) -> Result<Vec<(String, Vec<String>)>> {
+        self.grouped_chunks("SELECT heading, chunk_id FROM chunks ORDER BY heading")
+    }
+
+    /// Chunk ids bucketed by the query's first column, which must be sorted.
+    fn grouped_chunks(&self, sql: &str) -> Result<Vec<(String, Vec<String>)>> {
+        let mut statement = self.conn.prepare(sql)?;
+        let mut rows = statement.query([])?;
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
+        while let Some(row) = rows.next()? {
+            let value: String = row.get(0)?;
+            let chunk_id: String = row.get(1)?;
+            match out.last_mut() {
+                // Sorted, so the run of one value is contiguous; the check
+                // is on the last bucket rather than a map lookup.
+                Some((last, ids)) if *last == value => ids.push(chunk_id),
+                _ => out.push((value, vec![chunk_id])),
+            }
+        }
+        Ok(out)
+    }
+
     /// Sections carrying `name` in one environment, best first: lowest
     /// numeric group wins, which puts `printf(1)` ahead of `printf(3)`.
     pub fn sections_for_name(&self, env_id: i64, name: &str) -> Result<Vec<Section>> {
