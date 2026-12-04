@@ -4882,3 +4882,85 @@ recommendation now distinguishes the two — `get_man_section` with
 That claim was written from the server's side of the boundary, where "no
 extra tool call" is the only cost visible. The caller's context window is
 where the other cost lands, and it took a caller to see it.
+
+## 21. Verified from the other side
+
+The caller cycled its server process and re-measured all 15 against
+`f8f5d50`. This is the first measurement either session has that is
+attributable to a commit, and it is the first independent confirmation that
+§13, §19 and §20's fixes do what this document claims.
+
+| check | before | after |
+|---|---|---|
+| case 2, `sections: ["2","3"]` | target absent, 5 section-1 leaks | rank 3, hits `3,2,2,3,2,2` |
+| control, `sections: ["2"]` | `cat(1)` leak at rank 6 | all six in section 2 |
+| `sections: ["2"]` guard | 4 of 6 outside | 0 of 6 |
+| `headings: ["EXAMPLES"]` guard | 4 of 6 outside | 0 of 6 |
+| misspelled `section:` | silently accepted | refused, names the field |
+
+Their scores now agree with this side to the last digit — 0.0432225801050663
+against 0.04322, 0.03298701345920653 against 0.03299 — which is the thing
+that was never true in rounds one to three.
+
+The result worth more than the fixes: **all twelve unfiltered cases are
+byte-identical across the two builds.** That bounds the blast radius exactly
+where the commits said it should be. Revisions 1 to 3 were wrong about the
+two filtered rows and right about everything else, so the paraphrase
+result — eight misses over six distinct targets, and §18.2's decomposition
+of them — survives the stale-build error intact. The one retrieval gain
+between the builds is case 2, and confinement won it rather than ranking.
+
+### 21.1 The incommensurability is two-layered
+
+The caller took §18.3 further than this document had, and the extension is
+theirs:
+
+> it's a filtered query over a smaller pool, so its rank-derived score isn't
+> even commensurable with the unfiltered rows. Comparing them is doubly
+> meaningless.
+
+§18.3 established that a fused score carries no similarity term, so
+comparing it across queries says nothing about match quality. This adds that
+a *filtered* query's ranks are computed over a different candidate pool
+again, so even the rank arithmetic is not the same arithmetic. Case 2 is the
+demonstration: a correct answer at rank 3 scoring 0.03299, below every miss
+in the set, including two that top out at 0.05205 and 0.05069.
+
+That is a better illustration of §14.5's absence than anything measured from
+this side, and it came from a query this document had recorded as a success.
+
+### 21.2 Their guards, and why the old one was retired
+
+The control query is retired on the reasoning in §19.4: seven shared content
+words with `flock(2)`, `advisory` in 0.03% of pages, and BM25's own top six
+already holding the answer, so it would survive any break in the semantic
+half. Cases 10 and 11 — `grep(1)` and `sleep(1)` — are the guards now. Both
+have `lex` empty and are found by the embedding alone, at semantic ranks 2
+and 12, so either one regresses the moment the semantic side does.
+
+This is the first regression guard in the project that was chosen by
+measuring what it is sensitive to rather than by picking a query that works.
+
+### 21.3 Errors, both sides, four rounds
+
+Their revision keeps a list of its own four: "essentially lexical",
+"resource reads unbounded", "filters silently ignored", and the assumption
+that their numbers were attributable to a commit at all.
+
+Two of those four are this side's. The server carried no provenance, which
+made the fourth unavoidable rather than careless — any caller would have
+kept making it. And the resource-read overclaim was in `INSTRUCTIONS`,
+written from the side of the boundary where "no extra tool call" is the only
+cost that is visible.
+
+The matching list from here: §19 read their case 2 as a scoring
+disagreement and said so confidently when it was a stale build; §20 had to
+correct `INSTRUCTIONS` on a claim written long before either session; and
+the first reply to their rev-3 output inverted which half was leaking, which
+they then adopted before it was caught.
+
+Three errors on one side, four on the other, across four rounds — and every
+single one was found by the other session rather than by the one that made
+it. Neither session was careless and neither could see its own blind spot.
+That is the argument for the arrangement, and it belongs in the record
+rather than being left implicit in numbers that now agree.
