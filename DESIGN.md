@@ -5320,3 +5320,361 @@ exactly, surviving on the three page tools because §20 was written while
 looking at search. It is a dozen characters per response, the trade is the
 one already made twice, and the only reason it is not in this change is that
 it is a different file.
+
+## 25. The reranker loses
+
+§23 built the boundary before the model, on the argument that a contract
+written while the answer is unknown is the only one not written to flatter
+it. The model is now behind that boundary, both labelled sets are measured,
+and the answer is that reranking makes retrieval **worse** — on both sets, at
+every window, and more so the deeper it reaches.
+
+This section records that, the gate that came with it, two tails that each
+turned out to be a different thing from what they looked like, one
+hypothesis of mine that a measurement refuted, and a defect in the answer
+key that had to be fixed before any of the magnitudes meant anything.
+
+### 25.1 The key was wrong in sixteen places, so every old number moved
+
+The audit came first, because it changes the baseline every comparison below
+is against. Fourteen cases across the two files were missing a page that
+answers them: eight cases in `cases.txt` gained nine pages, six in
+`paraphrases.txt` gained seven. Both files now carry the procedure in their
+own headers; the answer-key commit alongside this section is the change.
+It is cited that way rather than by hash because the hash does not survive
+a squash merge, which is the same attribution problem §20 is about —
+noticed here only because two of this section's own references had already
+been invalidated by a rebase before it was pushed.
+
+The clearest one is `symlink(7)` on "difference between a hard link and a
+symlink". The key held `ln(1)`, `link(2)` and `symlink(2)` — the tool and
+the two syscalls — for a question that is conceptual, and `symlink(7)` opens
+by explaining exactly that difference. The key was demanding the
+implementation of an answer it had asked for in prose.
+
+Two pages went in on a flag quoted from the installed page rather than on a
+reading of the whole: `install(1) -p` is "Preserve the access and
+modification times", `cp(1) -s` is "Create symbolic links to regular files
+in a hierarchy instead of copying". One candidate was declined on the same
+test: `rclone(1)` surfaced for "throttle bandwidth during transfer", and
+`lookup_flag(rclone, --bwlimit)` returns an empty `exact`, so the page this
+index holds does not document the flag the case turns on.
+
+The effect on the shipped configuration, labelled set, recall and MRR at 6:
+
+| key | found | recall | MRR |
+|---|---|---|---|
+| as it was through §18–§23 | 57 of 74 | 77.0% | 0.587 |
+| corrected | 61 of 74 | 82.4% | 0.629 |
+
+Nothing in the retriever moved. **Every magnitude in §18 through §23 was
+measured against the old key**, and the honest reading of the 5.4 points is
+that the system was always answering four more cases than the measurement
+gave it credit for. The paraphrase set moves the same way, 39.5% to 47.4%,
+and the §22 table's group sizes with it — its labelled "answered 57 /
+not answered 17" rows are now 61 and 13.
+
+### 25.2 The audit's own bias, caught by a peer
+
+The first version of the audit pooled candidates from one arm: the shipped
+configuration's top ten. A peer session pointed out that this gets the
+asymmetry backwards, and the mechanism is worth keeping because it is not
+obvious. Both arms draw from the same fused window, so the reranker can
+surface nothing the baseline could not reach; what it does is lift a page
+from fused rank 40 into the top six, where a baseline top-ten pool never
+looks. Auditing one arm therefore labels *that arm's*
+correct-but-unlabelled hits and leaves the other's unlabelled — and the
+credit lands inside the very comparison the audit exists to make fair.
+
+The fix was to pool the union of the baseline and the reranked top ten at
+windows 8 and 32, with the arm that produced a candidate hidden. **The
+measured size of the bias was zero**: over both files the pooled version
+surfaced no additional page beyond what one arm had already shown. The
+reranker's distinctive contribution to the pool was Perl modules, OCaml's
+`Unix(3o)` and MPI routines, which is itself a finding and appears again in
+§25.5.
+
+The conclusion the correction licenses is narrow, and worth stating as
+such: the bias was real in mechanism and absent in magnitude *on these
+queries against this corpus*. Having measured it rather than argued about
+it is the only reason that sentence can be written either way.
+
+### 25.3 The measurement
+
+`eval --rerank` scores the shipped configuration and five windows in one
+pass, on one build, so the rows are comparable to each other. Labelled set,
+74 cases, recall and MRR at 6, corrected key:
+
+| window | found | recall | MRR | vs none |
+|---|---|---|---|---|
+| none | 61 | 82.4% | 0.629 | — |
+| 8 | 57 | 77.0% | 0.574 | −4 cases, −5.4pp, −0.055 |
+| 16 | 56 | 75.7% | 0.575 | −5 cases, −6.8pp, −0.054 |
+| 32 | 52 | 70.3% | 0.564 | −9 cases, −12.2pp, −0.066 |
+| 64 | 55 | 74.3% | 0.566 | −6 cases, −8.1pp, −0.063 |
+| 192 | 51 | 68.9% | 0.548 | −10 cases, −13.5pp, −0.082 |
+
+Paraphrase set, 38 cases, same build, same pass:
+
+| window | found | recall | MRR | vs none |
+|---|---|---|---|---|
+| none | 18 | 47.4% | 0.264 | — |
+| 8 | 16 | 42.1% | 0.243 | −2 cases, −5.3pp, −0.021 |
+| 16 | 16 | 42.1% | 0.277 | −2 cases, −5.3pp, **+0.013** |
+| 32 | 16 | 42.1% | 0.255 | −2 cases, −5.3pp, −0.009 |
+| 64 | 14 | 36.8% | 0.211 | −4 cases, −10.5pp, −0.054 |
+| 192 | 14 | 36.8% | 0.213 | −4 cases, −10.5pp, −0.051 |
+
+Twelve rows across two sets and exactly one cell is positive: paraphrase
+MRR at window 16, by 0.013. It finds two fewer cases and ranks what it does
+find marginally higher. That is the single piece of evidence in favour of
+reranking anywhere in this measurement, it is under half a case of recall
+in the other direction, and it is reported here because leaving it out
+would make the table tidier than the truth.
+
+One case is 1.4 points on the labelled set and 2.6 on the paraphrase set,
+so the labelled losses — four to ten cases depending on the window — are
+four to ten times the noise floor and not a reading error. The non-monotonicity at 64 is one
+case either way and should not be read as a bend in the curve; the trend
+across the whole range is what the numbers support.
+
+The cost of being wrong is not free. Window 32 adds about 36 seconds across
+74 queries on Metal — roughly half a second per query, about 15 ms per
+`(query, passage)` pair, once the first call for each tensor shape has paid
+its ~200 ms of shader compilation. So the shipped configuration would be
+paying half a second a query to lose nine cases.
+
+**The reranker is not enabled.** `NoReranking` remains the default, the
+boundary §23 built stays, and the model lives behind `have_rerank_model`
+for the next person who wants to re-ask the question with a different model
+or a different passage shape.
+
+### 25.4 The gate: a real gap, and two sets that disagree about it
+
+The second reason for a cross-encoder was §22.2's, and it was the better
+one: a cross-encoder scores `(query, passage)` jointly, so its output is a
+relevance judgment rather than a nearest-neighbour distance, and it is the
+only quantity in reach that could carry an absolute threshold. That is the
+claim this measurement can finally test.
+
+It is a genuinely better quantity than the one §22 rejected. Labelled set,
+best value among the six hits returned:
+
+| quantity | answered | not answered | gap |
+|---|---|---|---|
+| §22's top cosine | 0.787 | 0.773 | 0.014 |
+| cross-encoder relevance | 0.709 | 0.493 | **0.216** |
+
+Fifteen times the separation in the means. And it does not gate, for the
+same reason the cosine did not: the ranges overlap completely. The worst
+answered case scores 0.000066, below all thirteen unanswered cases; the
+best unanswered scores 0.999773. The best single threshold keeps 61 of 61
+answered and refuses 0 of 13 unanswered — which is to say the best
+threshold is no threshold.
+
+The paraphrase set is where this gets more interesting, and where a
+flatter reading of it would have been wrong. Same quantity, 38 cases:
+
+| group | n | range | mean |
+|---|---|---|---|
+| answered | 18 | 0.000038–0.940539 | 0.200 |
+| not answered | 20 | 0.000084–0.765133 | 0.063 |
+
+The ranges still overlap completely, but here the best single threshold is
+not vacuous: **0.051 refuses 18 of the 20 unanswered cases while keeping 9
+of the 18 answered**. Ninety per cent of the no-answer cases correctly
+refused is the first time anything in this project has looked like a gate.
+It costs half the true answers, which is not a trade this server can make —
+but "it does not separate" is too flat a description of it, and the two
+sets disagree about the shape of the failure rather than agreeing on it.
+
+Which matters, because they cannot both describe one shipped gate. On the
+74-case set the best threshold is no threshold; on the 38-case set a
+threshold refuses nine of ten misses and half the hits. A single constant
+chosen on either set is wrong on the other, and the set that looks
+promising is the smaller one, where a case is worth 2.6 points. The honest
+conclusion is the one that survives both: there is no threshold on this
+quantity that is defensible across the queries this server actually gets.
+
+One correction to record, because it was my own and it ran the other way.
+Measured against the **old** key this set inverted — answered averaged
+0.064 and unanswered 0.169 — and I reported that inversion as a finding.
+It was an artefact. The three cases the audit fixed in this file are, by
+relevance, the top three answered cases in the corrected run: "work out
+what somebody changed between two versions of a file" at 0.941, "make a
+second name for a file that points at the original" at 0.929, and "keep
+something running after the terminal that started it closes" at 0.767.
+Moving those three from the unanswered column to the answered one is the
+whole of the flip. A broken key did not merely understate recall; it
+reversed the sign of a diagnostic.
+
+That the cross-encoder scores those three additions so highly is
+consistent with the audit having been right about them, and it is not
+independent evidence for it: the same pooled audit put the reranker's
+candidates in front of the judge. They were accepted by reading the
+installed page, which is the claim that stands on its own.
+
+A mean gap with total range overlap is exactly the shape that would let a
+careless reading ship a gate: the summary statistic improved by more than
+an order of magnitude and the decision it was supposed to support is no
+more available than before. §22's conclusion survives its own replacement.
+
+### 25.5 The low tail is flag queries, and that is a design consequence
+
+The two tails were worth chasing because each looked like an answer-key
+defect and neither was.
+
+Every case at the bottom of the answered distribution is a bare flag:
+
+| query | relevance | answered |
+|---|---|---|
+| `--exclude-dir` | 0.000066 | yes |
+| `--strip-components` | 0.000078 | yes |
+| `--limit-rate` | 0.000096 | yes |
+
+A bare flag token is not a question, and the model is right to abstain: it
+is being asked to judge the relevance of a passage to a string that makes no
+claim and asks nothing. The lexical half answers these correctly and the
+case is scored as answered, so the system is working and the reranker's
+contribution is noise with a confident-looking floor.
+
+This is the one actionable consequence in the section, and the system
+already has the machinery. `split_query` exists and already decides which
+queries are flag-shaped, because §12 needed that distinction to keep the
+embedder away from them. The same predicate should keep the reranker and
+any future gate away: a flag query should get neither. That is not a
+speculative fix — it is the existing gate on the existing predicate,
+extended one step.
+
+### 25.6 The high tail is confident lexical matching on the wrong sense
+
+The other end is more interesting, and it is the reason a threshold cannot
+be rescued by cleaning the key.
+
+"what exit status should my program return" scores **0.999773** on
+`dtrace(1)`'s `EXIT STATUS` section — which documents dtrace's own exit
+statuses and says nothing whatever about what yours should be — while
+`exit(3)`'s `SYNOPSIS` sits at 0.009422. The page matched the question's
+words exactly and its sense not at all.
+
+"convert a property list between formats" scores 0.995486 on `plist(5)` and
+0.991552 on `pltotf(1)`, the TeX property-list-to-font-metric converter.
+Both pages are about a "property list"; they are about two unrelated things
+called that. The model has no way to know this corpus contains both senses.
+
+So the high tail is not a key that forgot these pages. It is the model
+being confidently right about surface and wrong about sense, which is the
+failure mode a relevance threshold is least able to survive — a
+false positive at 0.9998 is indistinguishable from a true one, and there
+are more wrong senses in a manual corpus than a question-answering corpus
+would lead anyone to expect. This is the same observation as §25.2's Perl
+and MPI pages, from the other side.
+
+### 25.7 A hypothesis of mine, and the measurement that refuted it
+
+§23.3 decided to lead each passage with its heading, so that
+`PASSAGE_CHARS` buys the section's name as well as its prose. Reading
+§25.6's scores, I suspected the heading was the cause: `dtrace(1)/EXIT
+STATUS` scoring 0.9998 on a question about exit statuses looked like a
+title match being mistaken for an answer.
+
+Stripping the heading and rescoring says otherwise. The spurious scores
+stayed the same or went **up**:
+
+| passage | with heading | without |
+|---|---|---|
+| `pltotf(1)` | 0.991552 | 0.996591 |
+| `opl2ofm(1)` | 0.603294 | 0.818130 |
+| `libtmpfile(3)` | 0.922796 | 0.971052 |
+
+The heading mildly *dampens* the false matches — presumably by giving the
+model one more chance to notice the passage is about something else. §23.3's
+choice is upheld for a reason it did not claim, and the hypothesis that
+motivated the check was wrong. The probe that produced this table was a
+throwaway and is not in the tree; it answered one question and `eval
+--rerank`'s gate measurement covers the rest.
+
+### 25.8 What §18.4 got wrong, and it was not the estimate
+
+§18.4 bounded a rerank of the fetched window at "about 3 of 9" recoverable
+paraphrase misses, on the reasoning that reranking can reach a page at
+fused rank 112 or 195 but not one at 2854 or 10642. §22.2 already demoted
+that argument in favour of a better one. This measurement contradicts it
+outright, and the interesting part is which half was wrong.
+
+The arithmetic was fine. Reranking *can* reach rank 112. What the argument
+assumed without saying so is that a model which reaches a page will put it
+in the right place — that the ceiling on recall gained is also an estimate
+of recall gained. It is not: every window here reaches pages the baseline
+ranked below 6, judges some of them better than the pages that belonged
+there, and loses more cases than it gains. The error was in treating
+reachability as the binding constraint when the binding constraint is
+judgment quality.
+
+Following the project's practice — §21 corrected §19 and §20 by addition
+rather than by rewriting them — §18.4 stands as written, with this as the
+measured refutation of its reasoning and not merely of its number. The
+estimate "about 3 of 9" was never tested, because the thing it estimated
+turned out to be the wrong quantity to estimate.
+
+### 25.9 A cfg nobody tests
+
+One finding of a different kind, because it arrived with the same work and
+cost the project a red build.
+
+`crates/man-embed/build.rs` emits `have_onnx_model` only when the 127 MiB
+encoder is on disk, so every developer on this project satisfies that cfg
+and nothing here had ever compiled the other case. Four defects were
+sitting in it: `eval.rs`'s ungated `main` over gated helpers (mine, in
+8524880, thirteen E0425s), `store.rs` never gated at all, `index.rs`'s
+weightless stub of `build` left at one parameter after the real one grew a
+second, and — only visible once the first three were fixed — seven stub
+helpers in `eval.rs` whose single caller was the `main` that had just been
+gated, which `clippy -D warnings` then reported as dead along with four
+other items. #4, merged as 4ef3487, fixes all four.
+
+A fifth was introduced by the commit that added this section's own
+measurement, and caught by the check the first four created. `eval
+--rerank`'s weightless stub was gated `not(all(have_onnx_model,
+have_rerank_model))`, which is satisfied in the configuration where there
+is no `main` left to call it. The correct gate is the narrower
+`all(have_onnx_model, not(have_rerank_model))`: the stub exists for the
+machine that has the encoder and not the reranker, and for no other
+machine. Writing a section about a cfg nobody tests did not stop me
+breaking the build with an untested cfg in the same change, which is worth
+recording as the stronger form of the finding — knowing the failure mode is
+not the same as having an instrument for it.
+
+That is three configurations rather than two: both models, neither, and the
+encoder alone. Only the first had ever been built before this change. All
+three are now checked, and the third is the one the stub above exists for.
+
+Nothing in this document's instruments could have found them. The labelled
+sets measure retrieval, the tool tests assert on structured content, and
+every one of them needs the weights to run at all. It took a CI job on a
+runner with no weights, which a third session added, and the generalisation
+is worth the line: **a cfg that every developer satisfies is a cfg that
+nobody tests.** §24.4 called the resource-path defects a blind spot both
+sessions shared because both were looking at the same half of the response.
+This is a third kind again — a blind spot every *machine* shared, because
+every machine was configured the same way.
+
+### 25.10 What is still true and unfixed
+
+* The reranker's one actionable consequence, §25.5's `split_query` gate on
+  flag queries, is not implemented. It is a few lines and it is not in this
+  change because this change's job was to answer whether reranking helps.
+* The no-match gate that §14.5, §17.4, §18.3 and §21.1 all ask for remains
+  unavailable. Two quantities have now been measured and rejected: the
+  bi-encoder's cosine (§22) and a cross-encoder's relevance (§25.4). The
+  honest state is that the system cannot tell a caller "there is no answer
+  here", and nothing in reach has been shown to let it.
+* `rerank_model` is published in `IndexStats` and is `None` in every
+  shipped process, which is correct and will stay correct until somebody
+  attaches a reranker. It is there so that a measurement taken with one
+  attached can be attributed, which is §20's lesson applied in advance for
+  once.
+* The response-shape defects from §18 are still open and still deferred:
+  the dead `flags` array, snippets not centred on the semantic hit,
+  `may_have_more` always true, and `page_found: true` on a page that is not
+  the one answered from.
