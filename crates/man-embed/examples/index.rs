@@ -423,7 +423,7 @@ fn build(dir: &str, scope: Option<&str>) -> anyhow::Result<()> {
     println!("\n=== reindex in {:?}", started.elapsed());
     println!(
         "scope {} indexed {} updated {} skipped {} folded {} shadowed {} \
-         removed {} failed {}",
+         removed {} dropped {} failed {}",
         report.scope.as_deref().unwrap_or("(every root)"),
         report.indexed,
         report.updated,
@@ -431,6 +431,7 @@ fn build(dir: &str, scope: Option<&str>) -> anyhow::Result<()> {
         report.folded,
         report.shadowed,
         report.removed,
+        report.dropped,
         report.failed
     );
     if let Some(check) = report.semantic_recall {

@@ -55,14 +55,6 @@ pub enum Error {
     EmptyQuery,
     #[error("no environment named {name}")]
     NoSuchEnvironment { name: String },
-    /// A reindex was scoped to one environment, and the index cannot say
-    /// which page a given content is already indexed as.
-    #[error(
-        "{pages} indexed pages have no content hash, so a reindex scoped to \
-         one environment could index a second copy of a page already here: \
-         reindex every root once first"
-    )]
-    CannotScope { pages: usize },
     /// The index on disk was built with other chunk ids than this build
     /// makes. Not a migration: every id in it is wrong, and the lexical and
     /// semantic stores are keyed by those ids.
@@ -74,6 +66,11 @@ pub enum Error {
         found: String,
         expected: &'static str,
     },
+    /// A migration left the database inconsistent. Reported rather than
+    /// returned quietly, because the alternative is an index that answers
+    /// most questions and loses rows nobody asked about yet.
+    #[error("{0}")]
+    Corrupt(String),
     /// Whatever the semantic retriever failed at. Boxed because this crate
     /// deliberately knows nothing about embeddings: a vector store lives
     /// behind [`semantic::SemanticIndex`] and brings its own error type, and
@@ -437,15 +434,10 @@ impl ManIndex {
                 // A scoped pass folds against the database rather than
                 // against the pages it discovered, because the identical
                 // page it would have folded into may be outside the scope.
-                // An index written before `pages.content` existed cannot
-                // answer that, and guessing would mean a second page row
-                // for a content already indexed — which §3.4 explains is
-                // not a duplicate but a theft: the two share chunk ids, and
-                // `chunks` is keyed by chunk id.
-                let unhashed = self.meta.pages_without_content()?;
-                if unhashed > 0 {
-                    return Err(Error::CannotScope { pages: unhashed });
-                }
+                // That question is always answerable now: a page is keyed
+                // by its content, so there is no such thing as an indexed
+                // page whose content the index does not know. It used to
+                // need a guard, and a migration to make the guard pass.
                 env.search_path(&envs)
             }
         };
@@ -575,49 +567,28 @@ impl ManIndex {
             aliases.push(names);
         }
 
-        let mut stale_chunks: Vec<String> = Vec::new();
-
-        // What this pass has to take out, which is two different questions,
-        // and both have to be answered before anything is decided: a page
+        // What this pass has to take out, which is one question now: a page
         // the pass is about to remove is not a page another page may fold
         // into.
         //
-        // A scoped pass may only answer either question for what it could
+        // A scoped pass may only answer that question for what it could
         // have seen. Every other indexed path belongs to an environment it
         // never looked for, and absence from a pass that did not look is not
         // evidence of anything.
         let in_scope = |path: &str| !scoped || walked.iter().any(|root| under(path, root));
 
-        // Files that are no longer on disk: the fingerprint goes, and the
-        // page cascades from it.
+        // Files that are no longer on disk. Only the file rows: which pages
+        // that kills is not a question about paths, and is left to
+        // `sweep_unheld_pages` once every file this pass accounts for has
+        // been written. A deleted copy of a duplicated page kills no page at
+        // all.
         let mut gone = Vec::new();
         for path in self.meta.indexed_paths()? {
             if !live_paths.contains(&path) && in_scope(&path) {
-                stale_chunks.extend(self.meta.chunk_ids_for_path(&path)?);
                 gone.push(path);
             }
         }
         report.removed = gone.len();
-
-        // Files still on disk whose *page* has moved to another path. Two
-        // copies of a page are one group, and which copy represents it is
-        // decided by root order — so searching the same roots in a different
-        // order moves the page to the other copy's path, and the row under
-        // the old path has to go or the page is indexed twice. Its content
-        // is unique, so the index would refuse the second insert rather than
-        // do it quietly, which is how this came to light at all.
-        let survivors: std::collections::HashSet<&str> = resolved
-            .groups
-            .iter()
-            .filter_map(|group| group.file.path.to_str())
-            .collect();
-        let mut orphans = Vec::new();
-        for path in self.meta.indexed_page_paths()? {
-            if live_paths.contains(&path) && !survivors.contains(path.as_str()) && in_scope(&path) {
-                stale_chunks.extend(self.meta.chunk_ids_for_path(&path)?);
-                orphans.push(path);
-            }
-        }
 
         // Pages whose content this index already holds, and where.
         //
@@ -642,15 +613,15 @@ impl ManIndex {
         // recorded and did not fix.
         //
         // Either way the write is the same: replace the claims, rewrite the
-        // lexical documents, and leave the text alone. A page the pass is
-        // about to remove is not eligible — claiming against a page_id on
-        // its way out — unless it is removing it in order to write this very
-        // page back, which is the `held == path` case.
-        let reusable = |path: &str, held: &str| {
-            held == path || (!gone.iter().any(|p| p == held) && !orphans.iter().any(|p| p == held))
-        };
-
+        // lexical documents, and leave the text alone. Nothing has to be
+        // excluded here any more. The page being folded into is identified
+        // by the content this pass just hashed off disk, and a page keyed by
+        // content is not something this pass can be in the middle of taking
+        // away — under the old key it could be, because the row belonged to
+        // a path and the pass might be removing that path, so the fold had
+        // to check it was not claiming against a row on its way out.
         let mut todo = Vec::new();
+        let mut displaced: Vec<String> = Vec::new();
         let mut folds: std::collections::HashMap<usize, (i64, Vec<String>)> =
             std::collections::HashMap::new();
 
@@ -680,9 +651,7 @@ impl ManIndex {
             } else {
                 self.meta.page_by_content(&group.content)?
             };
-            if let Some((page_id, held_at)) = held
-                && reusable(&path, &held_at)
-            {
+            if let Some(page_id) = held {
                 report.folded += 1;
                 folds.insert(at, (page_id, self.meta.chunk_ids_for_page(page_id)?));
                 todo.push((at, path));
@@ -690,22 +659,29 @@ impl ManIndex {
             }
 
             match self.meta.fingerprint(&path)? {
-                Some(_) => {
-                    stale_chunks.extend(self.meta.chunk_ids_for_path(&path)?);
-                    report.updated += 1;
-                }
+                Some(_) => report.updated += 1,
                 None => report.indexed += 1,
+            }
+            // The bytes this path is about to stop holding.
+            //
+            // Those bytes may well still be a page: another root's copy of
+            // them is untouched and still on disk, which is exactly what
+            // keying pages by content is for. But they are no longer what
+            // *this* path supplies, so the claims this pass is responsible
+            // for have to come off that page — otherwise a page that
+            // changed its name leaves the old name claimed against the old
+            // bytes, answered out of a file that no longer says any such
+            // thing. Released after the writing, below, where the page that
+            // is taking those claims over already exists.
+            if let Some(old) = self.meta.file_content(&path)?
+                && old != group.content
+            {
+                displaced.push(old);
             }
             todo.push((at, path));
         }
 
         let mut writer = self.lexical.writer()?;
-        for chunk_id in &stale_chunks {
-            self.lexical.delete_chunk(&writer, chunk_id);
-        }
-        // The same list, so the two indexes cannot come to disagree about
-        // which chunks exist.
-        self.semantic.forget_chunks(&stale_chunks)?;
         // A folded page keeps its chunks in SQLite and its vectors in the
         // store — they are the same chunks, under the same content-derived
         // ids — but its lexical documents are rewritten, because a label set
@@ -724,22 +700,18 @@ impl ManIndex {
         // pays per-page commit costs.
         const BATCH: usize = 500;
         {
-            // Every path this pass will rewrite, dropped before any of them
-            // is written back. One transaction rather than per batch,
-            // because `pages.content` is unique: a page whose content moved
-            // to another path between passes would otherwise collide with
-            // its own previous row, depending on which batch landed first.
+            // The files that have gone from disk, dropped before anything
+            // is written back.
+            //
+            // Only the files. Nothing is removed here on account of being
+            // *rewritten*: a page row no longer belongs to a path, so
+            // rewriting what a path holds does not displace a row that has
+            // to be got out of the way first. That is also why this no
+            // longer has to be one transaction for fear of a collision
+            // between batches — there is nothing to collide with.
             let transaction = self.meta.transaction()?;
             for path in &gone {
                 MetaStore::remove_path(&transaction, path)?;
-            }
-            for path in &orphans {
-                MetaStore::remove_page(&transaction, path)?;
-            }
-            for (at, path) in &todo {
-                if !folds.contains_key(at) {
-                    MetaStore::remove_path(&transaction, path)?;
-                }
             }
             transaction.commit()?;
         }
@@ -771,7 +743,12 @@ impl ManIndex {
                             // the file without re-reading it — and index no
                             // second copy of anything.
                             Some((page_id, _)) => {
-                                MetaStore::touch_file(&transaction, &group.file, indexed_at)?;
+                                MetaStore::touch_file(
+                                    &transaction,
+                                    &group.file,
+                                    &group.content,
+                                    indexed_at,
+                                )?;
                                 MetaStore::replace_claims(
                                     &transaction,
                                     *page_id,
@@ -781,15 +758,33 @@ impl ManIndex {
                                 )?;
                             }
                             None => {
-                                MetaStore::insert_page(
+                                MetaStore::write_page(
                                     &transaction,
                                     &group.file,
                                     &page,
+                                    &scope,
                                     &page_claims,
                                     indexed_at,
                                 )?;
                                 parsed.push(page.clone());
                             }
+                        }
+                        // Every other file holding these same bytes, so
+                        // the page is known to be held by all of them and
+                        // not just by whichever copy the walk reached
+                        // first. This is what makes the page survive a
+                        // later pass rewriting one root's copy: the other
+                        // root's file still names its content. It also
+                        // means the next pass can skip those copies on
+                        // their fingerprints instead of reading and
+                        // hashing them again.
+                        for duplicate in &group.duplicates {
+                            MetaStore::touch_file(
+                                &transaction,
+                                duplicate,
+                                &group.content,
+                                indexed_at,
+                            )?;
                         }
                         self.lexical
                             .add_page(&writer, &page, &aliases[*at], &labels[*at])?;
@@ -810,6 +805,87 @@ impl ManIndex {
             self.semantic.index_pages(&parsed)?;
         }
         progress(total, total);
+
+        // The two things that can only be decided once every file row this
+        // pass meant to write has been written.
+        //
+        // First the claims this pass is responsible for, off the pages whose
+        // bytes have moved out from under them. Then every page no file on
+        // disk holds any more — which is the whole of removal, and the only
+        // thing that takes a page's chunks and vectors with it. Nothing
+        // above this point deletes a page, so nothing above it has to guess
+        // whether some other root still supplies one.
+        {
+            let transaction = self.meta.transaction()?;
+            for content in &displaced {
+                MetaStore::release_claims(&transaction, content, &scope)?;
+            }
+            let (orphaned, dropped) = MetaStore::sweep_unheld_pages(&transaction)?;
+            transaction.commit()?;
+            report.dropped = dropped;
+            for chunk_id in &orphaned {
+                self.lexical.delete_chunk(&writer, chunk_id);
+            }
+            // The same list, so the two indexes cannot come to disagree
+            // about which chunks exist.
+            self.semantic.forget_chunks(&orphaned)?;
+        }
+
+        // Pages that outlived the path this pass took them off.
+        //
+        // Their rows and their text are right — another root holds those
+        // bytes, which is why the sweep kept them — but their lexical
+        // documents were written with a label for every environment that
+        // claimed the page, and this pass has just released its own. Left
+        // alone the clause keeps offering the page inside a scope that no
+        // longer reaches it. No wrong answers come of it, because the claims
+        // decide what becomes a hit, but it spends a retrieval slot on a
+        // page that cannot win one, on every query, until whichever
+        // environment does supply it happens to be reindexed.
+        //
+        // Rebuilt from the database, not from this pass's resolution, which
+        // never looked at the roots that still hold the page. The claims
+        // that are left are the answer: they say which environments reach it
+        // and under what names. The bytes are the same bytes, so the parse
+        // yields the same chunk ids and the vectors are untouched.
+        for content in &displaced {
+            let Some((path, root)) = self.meta.holder_of(content)? else {
+                continue;
+            };
+            if self.meta.page_by_content(content)?.is_none() {
+                continue;
+            }
+            let keys = self.meta.claims_outside(content, &scope)?;
+            let mut names: Vec<(String, Section)> = Vec::new();
+            let mut seen: Vec<String> = Vec::new();
+            for (env, name, section) in &keys {
+                if !env.is_empty() && !seen.contains(env) {
+                    seen.push(env.clone());
+                }
+                if !names.iter().any(|(n, s)| n == name && s == section) {
+                    names.push((name.clone(), section.clone()));
+                }
+            }
+            let parser = if untrusted_roots
+                .iter()
+                .any(|r| r == std::path::Path::new(&root))
+            {
+                &foreign
+            } else {
+                &self.parser
+            };
+            match parser.parse_path(&path) {
+                Ok(page) => {
+                    for chunk_id in self.meta.chunk_ids_for_content(content)? {
+                        self.lexical.delete_chunk(&writer, &chunk_id);
+                    }
+                    self.lexical.add_page(&writer, &page, &names, &seen)?;
+                }
+                Err(error) => {
+                    tracing::warn!(path = %path, %error, "could not relabel a displaced page");
+                }
+            }
+        }
 
         writer.commit()?;
         self.lexical.refresh()?;

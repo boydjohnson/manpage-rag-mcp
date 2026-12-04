@@ -177,6 +177,23 @@ pub struct PageGroup {
     /// Every `(name, section)` this page answers to, in manpath order,
     /// `file`'s own included. Never empty.
     pub names: Vec<(String, Section)>,
+    /// The *other* files whose bytes are this page, from the content fold
+    /// — two separate files holding identical bytes, which is the copied
+    /// tree of DESIGN.md §10.5. Empty for all but a duplicated page.
+    ///
+    /// `file` is the one to parse and these are the ones that would have
+    /// done just as well. The index records a fingerprint for each, so a
+    /// later pass can skip them without re-reading, and so that a page is
+    /// known to be still held when the copy that happened to represent it
+    /// is rewritten — without which rewriting one root's copy would
+    /// delete a page another root still supplies.
+    ///
+    /// Symlinks are not here: they are one inode, folded before a group
+    /// exists, and contribute a name rather than a file. Nor are `.so`
+    /// stubs, whose own bytes are a single include line and not this page
+    /// at all — a stub holds a *reference* to the page, and treating it as
+    /// a holder would keep a page alive whose text had gone.
+    pub duplicates: Vec<ManFile>,
     /// `blake3` of the page's bytes, truncated — the page's identity.
     ///
     /// Every `chunk_id` and `entry_id` hashes this rather than the page's
@@ -353,6 +370,7 @@ pub fn resolve_within(files: Vec<ManFile>, confined: &[PathBuf]) -> Resolution {
                 groups.push(PageGroup {
                     file,
                     names: Vec::new(),
+                    duplicates: Vec::new(),
                     content: String::new(),
                 });
                 at
@@ -389,11 +407,28 @@ pub fn resolve_within(files: Vec<ManFile>, confined: &[PathBuf]) -> Resolution {
 
     let mut moved_to: Vec<Option<usize>> = vec![None; count];
     let mut kept: Vec<PageGroup> = Vec::with_capacity(groups.len());
+    // A group folded for holding the same bytes as another is discarded
+    // here, but its *file* is not: the page it folded into is held by that
+    // file too, and the index needs to know (see `PageGroup::duplicates`).
+    // Held aside rather than pushed directly, because a group can fold into
+    // one that has not been kept yet.
+    let mut holders: Vec<(usize, ManFile)> = Vec::new();
     for (at, group) in groups.into_iter().enumerate() {
-        if by_include[at].is_none() && by_content[at].is_none() {
-            moved_to[at] = Some(kept.len());
-            kept.push(group);
+        match (by_include[at], by_content[at]) {
+            (None, None) => {
+                moved_to[at] = Some(kept.len());
+                kept.push(group);
+            }
+            // The content fold only ever points at a group it kept, so the
+            // owner is a survivor and `moved_to` has it by the time this is
+            // drained below.
+            (None, Some(owner)) => holders.push((owner, group.file)),
+            _ => {}
         }
+    }
+    for (owner, file) in holders {
+        let at = moved_to[owner].expect("the content fold points at a surviving group");
+        kept[at].duplicates.push(file);
     }
     for claim in &mut claims {
         claim.group = moved_to[owner(claim.group)].expect("every owner survives the fold");
@@ -719,6 +754,76 @@ mod tests {
     }
 
     #[test]
+    fn a_page_knows_every_file_that_holds_its_bytes() {
+        // Two roots, each with a byte-identical copy. The content fold makes
+        // them one page -- and the copy that did not represent it is still a
+        // file holding it, which is what `duplicates` records and what lets
+        // the index keep the page when the representative is rewritten.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let first = temp.path().join("first/man1");
+        let second = temp.path().join("second/man1");
+        std::fs::create_dir_all(&first).expect("mkdir");
+        std::fs::create_dir_all(&second).expect("mkdir");
+        std::fs::write(first.join("tar.1"), ".Dt TAR 1\nsame bytes\n").expect("write");
+        std::fs::write(second.join("tar.1"), ".Dt TAR 1\nsame bytes\n").expect("write");
+        // A page with no copy anywhere, to show the field is not just always
+        // full.
+        std::fs::write(first.join("only.1"), ".Dt ONLY 1\n").expect("write");
+
+        let roots = vec![temp.path().join("first"), temp.path().join("second")];
+        let resolved = super::resolve(super::discover(&roots));
+
+        let tar = resolved
+            .groups
+            .iter()
+            .find(|group| group.file.name == "tar")
+            .expect("tar(1)");
+        assert_eq!(
+            tar.duplicates.len(),
+            1,
+            "the other root's copy holds this page too: {:?}",
+            tar.duplicates
+        );
+        assert_eq!(
+            tar.duplicates[0].path,
+            second.join("tar.1"),
+            "and it is the copy the fold discarded"
+        );
+        assert_ne!(
+            tar.file.path, tar.duplicates[0].path,
+            "the representative is not listed among the others"
+        );
+
+        let only = resolved
+            .groups
+            .iter()
+            .find(|group| group.file.name == "only")
+            .expect("only(1)");
+        assert!(only.duplicates.is_empty(), "nothing else holds it");
+    }
+
+    #[test]
+    fn a_so_stub_is_not_counted_as_holding_the_page_it_sources() {
+        // A stub's own bytes are one include line, not the page. Recording
+        // it as a holder would keep the page alive after its text was gone.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let man1 = temp.path().join("man1");
+        std::fs::create_dir_all(&man1).expect("mkdir");
+        std::fs::write(man1.join("tar.1"), ".Dt TAR 1\nreal page\n").expect("write");
+        std::fs::write(man1.join("gtar.1"), ".so man1/tar.1\n").expect("write");
+
+        let roots = vec![temp.path().to_path_buf()];
+        let resolved = super::resolve(super::discover(&roots));
+        assert_eq!(resolved.groups.len(), 1, "the stub folded into its target");
+        assert!(
+            resolved.groups[0].duplicates.is_empty(),
+            "the stub holds a reference, not the bytes: {:?}",
+            resolved.groups[0].duplicates
+        );
+        assert_eq!(resolved.groups[0].names.len(), 2, "but it does give a name");
+    }
+
+    #[test]
     fn aliases_group_into_one_page_and_shadowed_copies_do_not() {
         let temp = tempfile::tempdir().expect("tempdir");
         let first = temp.path().join("first/man1");
@@ -778,6 +883,7 @@ mod tests {
                 ("slogin".to_string(), crate::Section::new("1")),
                 ("ssh".to_string(), crate::Section::new("1")),
             ],
+            duplicates: Vec::new(),
             content: "deadbeef".to_string(),
         };
         // `slogin.1` is a symlink to `ssh.1`, which declares `.Dt SSH 1`, so
@@ -787,6 +893,7 @@ mod tests {
         let dbi = super::PageGroup {
             file: file("/usr/share/man", "DBI", "3pm"),
             names: vec![("DBI".to_string(), crate::Section::new("3pm"))],
+            duplicates: Vec::new(),
             content: "cafebabe".to_string(),
         };
         assert_eq!(dbi.canonical(Some("DBI")).0, "DBI");
@@ -1054,6 +1161,7 @@ mod tests {
                     mtime: 0,
                 },
                 names: vec![(name.to_string(), Section::new("1"))],
+                duplicates: Vec::new(),
                 content: String::new(),
             }
         };

@@ -2374,7 +2374,13 @@ is a more likely answer than `gh-search-repos(1)`.
    replaces claims instead of rewriting such a page, which closes §3.7's
    open item and brings it to 21 seconds; scoping's own worth is the four
    seconds between the two, and grows with the part of the corpus a pass
-   need not look at.
+   need not look at. The window that left, that a scoped pass could take a
+   page away from an environment whose own copy of it was untouched, is
+   closed in §10.6 by keying `pages` on content instead of on a path and
+   letting every file that holds a page say so — which also retired the
+   orphan pass, the fold's eligibility check and `CannotScope` rather than
+   fixing them, and brought a second identical manual tree down to eight
+   seconds and no new pages at all.
 
 ### 10.4 What the set cannot do
 
@@ -3017,10 +3023,13 @@ content. A folded file has a fingerprint and no page of its own, so asking
 for its claim digest by path finds nothing and the file never skips.
 
 An index written before the column cannot answer any of this, and guessing
-would mean the second page row. A scoped pass refuses it by name
-(`Error::CannotScope`, quoting how many pages are unhashed) and says to
-reindex every root once first, which is a thing you were going to do anyway
-to get a labelled lexical index (above). A full pass remains the only one
+would mean the second page row. A scoped pass refused it by name
+(`Error::CannotScope`, quoting how many pages were unhashed) and said to
+reindex every root once first, which was a thing you were going to do anyway
+to get a labelled lexical index (above). That guard is gone in §10.6, along
+with the state it guarded against: content became the page's key, so an
+indexed page whose content the index does not know is no longer a thing that
+can exist. A full pass remains the only one
 that may turn the environment clause on, for the same reason it always was:
 it is the only one that wrote everything.
 
@@ -3090,22 +3099,18 @@ the default shape in this codebase rather than the thing you reach for after
 a failure — `INSERT OR REPLACE` on any row another table points at is a
 delete waiting to be discovered.
 
-The limitation is worth stating exactly, because it is narrower than it
-sounds. Two *scoped* passes can disagree. If a pass scoped to `host`
-rewrites a page that a `host-b` pass had folded into, the page row is
-replaced and `host-b`'s claim on it cascades away — so `host-b` loses that
-page until its own next pass. It heals rather than rots: the content
-`host-b`'s file holds is no longer in `pages`, so the next `host-b` pass
-neither skips the file nor folds it, and indexes it as the page of its own
-that it now is. A full pass recomputes everything and never opens the window
-at all.
+The limitation was worth stating exactly, because it was narrower than it
+sounded, and §10.6 closes it. Two *scoped* passes could disagree. A pass
+scoped to `host` that rewrote a page a `host-b` pass had folded into
+replaced the page row, and `host-b`'s claim on it cascaded away — so
+`host-b` lost that page until its own next pass. It healed rather than
+rotted, and a full pass never opened the window at all.
 
-What would close it is re-keying `pages` by content and letting several files
+What closes it is re-keying `pages` by content and letting several files
 point at one page — the `contents`/`claims` split the proposal above called
-for and this section called unnecessary. It was unnecessary *because the full
-pass folds globally*; a scoped pass is precisely the case that makes it
-necessary again. Noted rather than built: the window needs two scoped passes
-over overlapping content to open, and one pass of either kind to close.
+for and this section called unnecessary. It was unnecessary *because the
+full pass folds globally*; a scoped pass is precisely the case that makes it
+necessary again.
 
 #### What this cannot be scored against
 
@@ -3113,3 +3118,189 @@ Tuning any of it needs cases that name an environment, and writing those
 means deciding what a right answer is when two `node` versions both document
 the flag that was asked about. Nothing in §10.4's method covers that yet.
 
+
+### 10.6 Pages keyed by content
+
+§10.5 left one window open and named the fix. A page row belonged to a
+*path*, and `claims` cascaded off the row, so a pass that rewrote what one
+path held deleted the page and took every environment's claim on it along —
+including claims of environments whose own copy of those bytes was untouched
+and still on disk. Two scoped passes over overlapping content could
+therefore disagree, and the fix named was to re-key `pages` by content and
+let several files point at one page.
+
+That is what this is. `pages.content` becomes `NOT NULL UNIQUE` and
+`pages.path` goes away; `files` gains a `content` naming the page that file
+holds. The two directions of one relation: a page is a distinct piece of
+text the index holds once, and the files holding it are a fact about the
+disk rather than about the page.
+
+#### A page is live while some file names it
+
+The whole of removal is now one predicate — a page is live exactly while
+some `files` row names its content — and that is correct for a scoped pass
+without the pass having to know anything about scope, because a scoped pass
+deletes only the file rows under the roots it walked. Every other
+environment's files stay, and so do the pages they hold.
+
+Three things disappeared rather than being fixed, which is the better
+outcome and the sign the old key was wrong rather than merely awkward.
+
+The *orphan* pass is gone. It existed because which copy of a duplicated
+page represented it was decided by root order, so searching the same roots
+in a different order moved the page to the other copy's path and the row
+under the old path had to be hunted down and dropped. A page keyed by
+content does not move when the walk reaches a different copy first; the
+question is not answered, it is unaskable. §10.5 records the double-indexing
+bug and the silent-shadowing bug that this question produced, both of them
+mine, both introduced while widening what counted as live.
+
+The fold's *eligibility check* is gone. A fold had to confirm it was not
+claiming against a page row the same pass was in the middle of removing, a
+row identified by a path the pass might be deleting. The page a fold lands
+on is now identified by the content just hashed off disk, and a row keyed by
+content is not something this pass can be in the middle of taking away.
+
+`Error::CannotScope` is gone, with the guard and the measured migration that
+existed to make the guard pass. It refused a scoped pass on an index whose
+pages had no content recorded, because such an index could not answer what
+the fold needed. There is no longer any such thing as an indexed page whose
+content the index does not know: the column is the key.
+
+#### A group knows which files hold it
+
+Keying by content is not enough on its own, and the gap is worth recording
+because the first version had it. The page's liveness is answered from
+`files`, so every file that holds a page has to say so — not just the copy
+that represented it. Under the old scheme the other copies got a fingerprint
+and nothing else, so after a full pass had folded two roots' copies into one
+page, the copy that lost the coin toss named nothing, protected nothing, and
+a scoped pass rewriting the winner would still have dropped the page.
+
+So `PageGroup` gained `duplicates`: the other files whose bytes are this
+page, from the content fold. Symlinks are not among them — one inode, folded
+before a group exists, contributing a name rather than a file. Nor are `.so`
+stubs, and that one is a judgment rather than a detail: a stub's own bytes
+are a single include line, so it holds a *reference* to the page and not the
+page, and counting it as a holder would keep a page alive after the text it
+pointed at was gone.
+
+#### The writes that had to change shape
+
+`insert_page` became `write_page`, an upsert on content. `force` is what
+forced it: force deliberately skips the fold, so it arrives at a page the
+index already has and asks for its chunks and vectors to be rebuilt — and
+re-inserting the row would cascade other environments' claims away, which is
+the fault this keying exists to fix. Force is no more entitled to it than
+any other pass. The ids a re-parse produces are the ids already there, since
+they hash the same bytes and the same headings, so the writes land on the
+same rows. One test caught this immediately, which is the argument for
+having had it.
+
+`touch_file` stays an upsert for the reason §10.5 records, though the
+particular cascade that taught the lesson is gone with `pages.path`:
+`INSERT OR REPLACE` on a row anything may come to reference is a delete
+waiting to be rediscovered.
+
+`ReindexReport` gained `dropped`. `removed` counts files whose fingerprints
+went and was the only removal number there was, because a page died with its
+path. The two now differ in both directions: deleting one copy of a
+duplicated page removes a file and drops no page, and rewriting a page only
+one root supplies drops a page and removes no file. A pass that quietly
+dropped twenty-one pages while reporting `removed 0` is how this came up.
+
+#### The one thing the new keying broke
+
+A page that outlives the path a pass took it off keeps its text and its
+rows — another root holds those bytes — but its *lexical documents* were
+written with a label for every environment that claimed it, and the pass has
+just released its own. Under the old keying the page was deleted outright,
+so the question never arose; keeping it correctly is what created it.
+
+Nothing answers wrongly, because claims decide what becomes a hit, so the
+page is retrieved under a scope that cannot materialize it and the hit is
+dropped. But it spends a retrieval slot on every query until whichever
+environment does supply the page happens to be reindexed, and a probe
+confirmed it rather than inferred it: confined to one host, the clause
+offered two copies of a page where one of them was no longer that host's.
+
+So a displaced survivor is relabelled, rebuilt from the database rather than
+from the pass's resolution — which never looked at the roots that still hold
+the page. The claims that are left are the answer: they say which
+environments reach it and under what names. It costs a re-parse of a file
+outside the scope, which is a deliberate exception to what scoping is for,
+bounded by the number of pages a pass displaced.
+
+#### The migration
+
+`pages` is rebuilt rather than altered, because SQLite will not drop a
+column a constraint mentions nor add `NOT NULL UNIQUE` to one that exists:
+copy into a table of the right shape, swap the names, check the foreign
+keys. `page_id` carries across unchanged, which is what lets `chunks`,
+`see_also` and `claims` keep pointing at the rows they already point at —
+nothing below a page is rewritten and no vector is recomputed. Foreign keys
+are off for the swap, since dropping the old table while `chunks` still
+references it would otherwise cascade the index away, and
+`foreign_key_check` is asked to confirm the result rather than assumed to be
+fine.
+
+`files.content` is backfilled from two sources, and the second is the point:
+the old schema recorded the link only for the copy that represented the
+page, so every other holder has to have its bytes read and hashed. A copy
+that names nothing protects nothing, which is the whole reason the column
+exists. A `.so` stub hashes to its own include line and matches no page,
+which is correct by the rule above.
+
+#### What it came to
+
+This host's index, migrated in place, then a second manual tree registered
+twice over: once with 25 of its 2,983 files altered, once byte-identical.
+Then 25 of the pages the altered tree *shares* with this host rewritten, and
+only that environment reindexed — the pass that used to take the page away
+from everyone else.
+
+| | indexed | updated | folded | skipped | dropped | time |
+| --- | --- | --- | --- | --- | --- | --- |
+| open the migrated index, full pass | 0 | 0 | 0 | 16,313 | 0 | 14 s |
+| register `host-b`, 25 files altered, scoped | 25 | 0 | 2,506 | 0 | 0 | 20 s |
+| register `host-c`, the same tree unaltered, scoped | 0 | 0 | 2,529 | 0 | 0 | **8 s** |
+| rewrite 25 of `host-b`'s shared pages, scoped | 0 | 25 | 2 | 2,511 | **0** | 20 s |
+| a full pass over the result | 0 | 0 | 18 | 16,324 | 0 | 9 s |
+| and again | 0 | 0 | 0 | 16,342 | 0 | 7 s |
+
+The migration is a no-op to the row: 16,313 pages, 114,918 chunks, 80,179
+flag entries and 104,137 claims before and after, with every file given a
+content and no page left unheld. Nothing was re-embedded, because `page_id`
+survives the rebuild and the chunk ids hash text the migration never
+touched.
+
+The third row is what keying by content buys when it is not fixing
+anything: a whole second manual tree, 2,983 files, in eight seconds and
+**zero new pages** — every one of them folded onto a page already here.
+
+The fourth row is the window, closed and measured. Twenty-five pages shared
+with two other environments rewritten under one of them, and `dropped 0`:
+nothing was taken from anybody. The claim counts say it plainly — `host`
+30,890 before and 30,890 after, `host-c` 2,796 and 2,796, while `host-b`
+went 2,796 to 2,787 as its own pages changed and nine aliases stopped
+reaching them. Under the old keying this same pass took the page from every
+environment that shared it; the unit test for it fails on the old code with
+exactly that complaint, which is the only proof worth having.
+
+The last two rows are the residue, and it is worth naming rather than
+rounding off. A full pass over what a scoped pass left is not immediately a
+no-op: eighteen of 16,342 pages have a claim digest a full pass computes
+differently, so it rewrites their claims — no parse, no embedding, no page
+added or dropped — and every pass after that is a complete no-op. A scoped
+pass leaves a state a full pass agrees with after one reconciliation of a
+tenth of a percent of the corpus, which is a convergence rather than a
+disagreement, but it is not nothing and the mechanism is not understood.
+
+The sweep was also checked against the index it replaced, on a pass that
+dropped 21 pages: every one of them was a page no file on disk held, and
+nothing a file still held was touched.
+
+The labelled set does not move, which is the expected answer and the reason
+to run it: 55.4% recall and 0.426 MRR lexical, 77.0% and 0.588 hybrid,
+identical to §10.5. None of this is about retrieval. It is about what the
+index is allowed to forget.

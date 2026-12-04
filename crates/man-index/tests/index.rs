@@ -1412,6 +1412,184 @@ fn a_page_sourced_from_outside_every_root_is_not_removed_next_pass() -> anyhow::
 /// machine, registered, and indexed without walking this host's twenty
 /// roots to prove nothing on them changed. DESIGN.md §10.5.
 #[test]
+fn a_scoped_pass_rewriting_its_own_copy_leaves_another_environment_its_page() -> anyhow::Result<()>
+{
+    // The window DESIGN.md §10.5 recorded, and what keying pages by content
+    // closes. Two environments hold byte-identical copies of a page, which
+    // the content fold makes one page row claimed by both. A pass scoped to
+    // one environment then rewrites its copy. The other environment's file
+    // is untouched and still on disk, so the bytes it supplies are still a
+    // page and it must still be able to reach them.
+    //
+    // Keyed by path, the page row belonged to the copy that happened to
+    // represent it; rewriting that path deleted the row and cascaded every
+    // environment's claim on it away.
+    let mut fixture = Fixture::with_pages(&[("man1", "tar.1", TAR), ("man1", "rsync.1", RSYNC)])?;
+    let elsewhere = fixture.root.parent().unwrap().join("host-b").join("man");
+    std::fs::create_dir_all(elsewhere.join("man1"))?;
+    std::fs::write(elsewhere.join("man1").join("tar.1"), TAR)?;
+    fixture
+        .index
+        .register_environment("host-b", vec![elsewhere.clone()])?;
+
+    // One pass over everything, so the two copies fold into one page and
+    // both environments claim it. This is the state a scoped pass cannot
+    // reconstruct for itself, and the one the old keying lost.
+    fixture.reindex(false)?;
+    assert_eq!(
+        fixture.index.stats()?.pages,
+        2,
+        "the two copies of tar(1) are one page"
+    );
+    for environment in ["host", "host-b"] {
+        assert!(
+            fixture
+                .index
+                .get_section(&SectionRequest::new("tar").in_environment(environment))?
+                .is_some(),
+            "tar(1) is already missing from {environment}, so what follows \
+             would prove nothing"
+        );
+    }
+
+    // This host's copy changes. Only this host is reindexed.
+    std::fs::write(
+        fixture.page_path("man1", "tar.1"),
+        TAR.replace("manipulate tape archives", "unpack tape archives"),
+    )?;
+    let report = fixture.reindex_with(ReindexRequest::new().in_environment("host"))?;
+    assert_eq!(
+        (report.updated, report.removed, report.dropped),
+        (1, 0, 0),
+        "one page rewritten; no file left disk, and no page was dropped \
+         because the other environment's copy still holds the old bytes: \
+         {report:?}"
+    );
+
+    // This host has the new text.
+    let host = fixture
+        .index
+        .get_section(&SectionRequest::new("tar"))?
+        .expect("this host's tar(1)");
+    assert_eq!(host.summary.as_deref(), Some("unpack tape archives"));
+
+    // The other environment still has the page its own file still holds,
+    // with the text that file still contains.
+    let other = fixture
+        .index
+        .get_section(&SectionRequest::new("tar").in_environment("host-b"))?;
+    assert!(
+        other.is_some_and(|page| page.summary.as_deref() == Some("manipulate tape archives")),
+        "host-b lost the page its own copy supplies, which no pass touched"
+    );
+    assert_eq!(
+        fixture.index.stats()?.pages,
+        3,
+        "the old bytes are still a page, and the new ones are another"
+    );
+
+    // The surviving page's lexical documents say so too. Confined to this
+    // host the clause must offer one tar(1) and not two: the page this host
+    // stopped supplying was relabelled when its claim was released, so it
+    // is still there for the environment that does supply it.
+    assert!(
+        fixture.index.stats()?.confines_lexically,
+        "nothing below is being tested unless the clause is on"
+    );
+    assert_eq!(
+        fixture
+            .index
+            .lexical_search(&SearchRequest::new("--strip-components"))?
+            .len(),
+        1,
+        "this host is still offered the page it stopped holding"
+    );
+    assert_eq!(
+        fixture
+            .index
+            .lexical_search(&SearchRequest::new("--strip-components").in_environment("host-b"))?
+            .len(),
+        1,
+        "and the environment that does hold it can still reach it"
+    );
+
+    // And the state the scoped pass left is one a full pass agrees with:
+    // nothing to index, nothing to remove, and the same two tars.
+    let full = fixture.reindex(false)?;
+    assert_eq!(
+        (full.indexed, full.updated, full.removed),
+        (0, 0, 0),
+        "a full pass disagreed with the scoped one: {full:?}"
+    );
+    assert_eq!(fixture.index.stats()?.pages, 3);
+    Ok(())
+}
+
+#[test]
+fn a_page_whose_last_copy_goes_away_is_removed() -> anyhow::Result<()> {
+    // The other half of the same rule. A page survives a rewrite because
+    // some file still holds its bytes -- so when no file does, it has to go,
+    // or the index keeps pages nothing on disk supplies any more.
+    let mut fixture = Fixture::with_pages(&[("man1", "tar.1", TAR), ("man1", "rsync.1", RSYNC)])?;
+    let elsewhere = fixture.root.parent().unwrap().join("host-b").join("man");
+    std::fs::create_dir_all(elsewhere.join("man1"))?;
+    std::fs::write(elsewhere.join("man1").join("tar.1"), TAR)?;
+    fixture
+        .index
+        .register_environment("host-b", vec![elsewhere.clone()])?;
+    fixture.reindex(false)?;
+    assert_eq!(fixture.index.stats()?.pages, 2);
+
+    // One of the two copies goes. The page stays: the other still holds it.
+    std::fs::remove_file(elsewhere.join("man1").join("tar.1"))?;
+    let report = fixture.reindex(false)?;
+    assert_eq!(
+        (report.removed, report.dropped),
+        (1, 0),
+        "a file went away, and no page with it: {report:?}"
+    );
+    assert_eq!(
+        fixture.index.stats()?.pages,
+        2,
+        "a copy went away, not a page"
+    );
+    assert!(
+        fixture
+            .index
+            .get_section(&SectionRequest::new("tar"))?
+            .is_some()
+    );
+
+    // Now the last copy goes too.
+    std::fs::remove_file(fixture.page_path("man1", "tar.1"))?;
+    let report = fixture.reindex(false)?;
+    assert_eq!(
+        (report.removed, report.dropped),
+        (1, 1),
+        "the last file holding the page went, so the page went: {report:?}"
+    );
+    assert_eq!(
+        fixture.index.stats()?.pages,
+        1,
+        "no file holds those bytes any more"
+    );
+    assert!(
+        fixture
+            .index
+            .get_section(&SectionRequest::new("tar"))?
+            .is_none()
+    );
+    assert!(
+        fixture
+            .index
+            .lexical_search(&SearchRequest::new("--strip-components"))?
+            .is_empty(),
+        "the page went but its lexical documents stayed"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_scoped_reindex_indexes_one_environment_and_folds_the_rest() -> anyhow::Result<()> {
     const CLIMB: &str = r#".TH CLIMB 1 "2024-01-01" "climb 2.0"
 .SH NAME
@@ -1779,3 +1957,4 @@ fn the_recall_check_is_reported_and_kept() -> anyhow::Result<()> {
     );
     Ok(())
 }
+// probe appended to the test file

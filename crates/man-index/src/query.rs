@@ -349,7 +349,22 @@ pub struct ReindexReport {
     pub indexed: usize,
     pub updated: usize,
     pub skipped: usize,
+    /// Files that are no longer on disk, whose fingerprints were dropped.
+    ///
+    /// Files, not pages, and the two differ whenever a page is duplicated:
+    /// deleting one copy of a page that two roots supply removes a file and
+    /// no page at all. [`Self::dropped`] is the other number.
     pub removed: usize,
+    /// Pages no file on disk holds any more.
+    ///
+    /// The whole of page removal, since a page is keyed by its content: it
+    /// goes when the last file holding those bytes does, whether that file
+    /// was deleted or rewritten into something else. Counted separately from
+    /// [`Self::removed`] because a pass can easily do one and not the other
+    /// — rewriting a page that only one root supplies drops a page and
+    /// removes no file, and deleting a duplicate removes a file and drops no
+    /// page.
+    pub dropped: usize,
     /// Files a higher-precedence manual root already supplied that
     /// `(name, section)` for, as the host's own environment resolves it.
     /// Eight copies of `node(1)` are eight toolchains on the `MANPATH` —
