@@ -15,7 +15,7 @@ Target: MCP `2026-07-28` (compatible with `2025-11-25`), built on `rmcp`
 | `man-parser` | **Implemented.** 33,982 files discovered on this host, 16,292 pages after folding the three kinds of duplicate, 0 failures. |
 | `man-index` | **Implemented.** BM25 + SQLite + rank fusion over both retrievers. |
 | `man-embed` | **Implemented.** bge-small-en-v1.5 via `burn-onnx`, 224,085 passages in `arroy`. |
-| `man-mcp-server` | Not started. `rmcp` stdio server, tools, resources, completions. |
+| `man-mcp-server` | **Implemented.** `rmcp` 3.12 stdio server: eight tools, two resource templates, completions, progress notifications. |
 
 ## 1. Protocol and transport
 
@@ -1644,6 +1644,12 @@ it is whether they define it, which is a second field (`entry_flags`, from the
 parser's `.TP`/`.It` pairing) scoring four times a bare mention. bsdtar now
 ranks first.
 
+`lookup_flag` is the other half of this and does not go near the retrievers
+at all: an exact match against `entry_flags` for the named page, and when
+there is none, the flags on that page that resemble what was asked for.
+What "resemble" means was wrong until §11.6 — one-directional containment,
+which cannot see a flag with one character too many.
+
 ### 5.2.1 The prose half is built by hand too
 
 Nothing in `QueryParser` applies to this tool. Its grammar exists for a human
@@ -1766,10 +1772,18 @@ truncated.
 | `get_man_section` | `name`, `section?`, `headings`, `max_chars?` (default 8,000) | requested sections, available headings, `see_also`, explicit truncation flag |
 | `lookup_flag` | `name`, `section?`, `flag` | exact matching flag entries, plus near matches when there is no exact hit |
 | `get_see_also` | `name`, `section?` | `(target_name, target_section, exists_locally, one_line_summary?)` |
-| `reindex_man_pages` | `paths?`, `force?` (default incremental by mtime/hash) | counts indexed/updated/skipped/removed + duration; progress notifications during long rebuilds |
+| `reindex_man_pages` | `paths?`, `force?` (default incremental by mtime/hash), `environment?` | counts indexed/updated/skipped/folded/removed/dropped/failed + duration; progress notifications during long rebuilds |
+| `list_environments` | — | every manual this index can answer from: name, roots, `extends`, `trusted`, origin |
+| `register_environment` | `name`, `roots` | the registered environment; claims nothing until the next reindex |
+| `forget_environment` | `name` | whether there was one to forget |
 
 With `headings` empty, `get_man_section` returns `NAME` + `SYNOPSIS` + summary
 rather than an unbounded dump.
+
+The last three arrived with §10.5 and are the reason every other tool takes
+an `environment`. The three page tools each carry `page_found`: a page this
+host does not have is an answer, not a failure, and §11.2 says why that
+distinction had to be made uniform.
 
 ## 7. MCP resources
 
@@ -1779,6 +1793,12 @@ rather than an unbounded dump.
   Spaces in headings become underscores: `man://8/mount/EXIT_STATUS`.
 - `man://index/stats` — index health, page count per section, embedding model
   id, last update (`application/json`).
+
+A URI names no environment: a read is answered from the host's own manual, in
+its own resolution order. A URI is the thing an agent writes down and returns
+to, and one whose meaning depends on an argument carried beside it is not
+that. Another environment's pages are reached through the tools, which take
+the name.
 
 ## 8. Decisions taken on the earlier open questions
 
@@ -3304,3 +3324,239 @@ The labelled set does not move, which is the expected answer and the reason
 to run it: 55.4% recall and 0.426 MRR lexical, 77.0% and 0.588 hybrid,
 identical to §10.5. None of this is about retrieval. It is about what the
 index is allowed to forget.
+
+## 11. The server
+
+`man-mcp-server` is the last crate and the thinnest: five modules, 1,500
+lines of which 309 are comment, over a `man-index` that already answered
+every question the tools ask. Most of it is the translation — declared
+inputs and outputs, parsing a section string a model can produce into the
+`SectionFilter` the index wants — and none of that is interesting. What
+follows is the part that was not mechanical.
+
+### 11.1 One mutex, and the blocking pool, and why both
+
+`ManIndex` is `Send` and deliberately not `Sync` — a rusqlite `Connection`
+holds a `RefCell` — so it lives behind an `Arc<Mutex<_>>`. That much is
+forced. What is not forced, and is the load-bearing half, is that every call
+touching it runs on `tokio::task::spawn_blocking`.
+
+Nothing the index does is asynchronous. SQLite reads, tantivy searches and
+the embedding model are all blocking work and the model is the slow one, so
+an `async fn` that called them directly would hold a runtime worker for the
+whole query; `reindex` would hold one for minutes. The stdio transport shares
+that runtime. A server that cannot read its own input while answering cannot
+be pinged, cancelled, or told to stop — and from the client's side a server
+that has stopped answering pings is a server to kill.
+
+One mutex rather than a pool of connections means queries serialize, which
+is a deliberate ceiling rather than an oversight: this server answers one
+agent on one machine, a reindex has to be exclusive anyway, and a second
+connection would buy concurrency the caller has no way to use while costing
+a second page cache and a second set of locks against the same files.
+
+The lock is taken *inside* the blocking closure and dropped at its end, so no
+guard is ever held across an await. A poisoned mutex is reported as what it
+is — a previous call panicked while holding the index, restart the server —
+rather than panicking again: the process is still serving, and the caller
+deserves an error it can read.
+
+### 11.2 What the tests caught, which was the server and not the tests
+
+The tests are an in-process client over a `tokio::io::duplex` pipe, speaking
+the real protocol to the real handler over a real index built from real man
+pages. Nothing reaches into the server's own types, and that is the point: a
+test calling `ManServer::search_man` directly would pass while the schema
+the server publishes, the JSON it serialises and the errors it reports were
+all wrong, and those are the only things a caller ever sees. Six of the
+first seventeen failed, and all six were the server and not the test.
+
+**A bound advertised and not applied.** `get_man_section` clamped `max_chars`
+to `1..=40_000` and said so in its schema, while `man-index` clamps it to
+`200..=64_000` underneath. A caller asking for 40 characters got 200 and no
+indication of it. The fix is a `SECTION_CHARS_MIN` the server states in the
+same place it states the others; the floor itself is right, because below a
+couple of hundred characters a clipped body is not an answer, only evidence
+that one exists. A bound a layer does not enforce is a bound it should not
+advertise.
+
+**A missing page was an error on one tool and an answer on two.**
+`lookup_flag` and `get_see_also` both carry `page_found: bool`.
+`get_man_section` returned `invalid_params`. But a page this host does not
+have is not a malformed request — the question was well formed and the answer
+is that it is not installed, which is something a caller needs to act on,
+and reporting it as a failure invites a retry. All three page tools now say
+it the same way. `rmcp` sharpens this: a tool's `Err(ErrorData)` becomes a
+JSON-RPC error rather than a result with `isError` set, so the choice is
+between an answer and a transport-level failure, with nothing in between.
+
+**`Json<Vec<T>>` is not structured output.** `list_environments` returned a
+bare array and therefore reached the client with no `outputSchema` and no
+`structuredContent` at all, as a text block — MCP's structured content is an
+object, and `rmcp` says so in `Json`'s own documentation. One wrapper field
+(`EnvironmentsOut { environments }`) is the price of being machine-readable.
+The test that caught it asserts every tool publishes an output schema, which
+is the general form of the bug.
+
+Two more came out of the same pass without a test failing first. The search
+hit's `chunk_uri` is built by `man-index` and parsed by `resources::read`,
+which agree by construction and have no reason to keep agreeing; a test now
+reads every hit's own URI as a resource. And `register_environment` sat on
+`put_environment`, which upserts: a name already taken was silently
+*overwritten*. For a tree registered earlier that is the useful behaviour —
+it is how you correct its roots — but for one of the host's own it is silent
+damage, replacing the manual's roots and flipping `trusted` to false, which
+is what decides whether a `.so` include may leave the tree (§3.3). A
+discovered environment is no longer writable through the tool.
+
+### 11.3 The deadlock was in the harness, and it is worth naming
+
+The first test run hung with no output for ten minutes. `serve()` completes
+the initialize handshake, so a server awaited before its client exists is
+waiting for a request nothing will ever send:
+
+```rust
+let server = ManServer::new(index).serve(server_io).await?;  // never returns
+let client = ().serve(client_io).await?;                     // never reached
+```
+
+Both halves have to be in flight at once — the server spawned, then the
+client. This is not a quirk of the test: it is the same reason the real
+binary opens the index *before* serving. A broken index becomes an exit code
+and a line on stderr rather than a server that accepts `initialize` and then
+fails every call it is given.
+
+### 11.4 Progress, throttled by time and not by count
+
+§6 asked for progress notifications during long rebuilds, and they are the
+one place the threading rule has to be worked around rather than just obeyed.
+`ManIndex::reindex` calls back `(done, total)` from the blocking pool;
+`notify_progress` is async. So the ticks travel over an unbounded channel
+whose `send` does not block — the property that matters, because the walk
+must never wait on a client that has stopped reading — and a task on the
+runtime forwards them.
+
+They are throttled to one every 500 ms, by the clock and not by a stride in
+files. A stride fires constantly through a run of cached pages and goes quiet
+through the slow ones, which is backwards: what a caller wants to know is
+that the server is still alive, at a rate that does not depend on what it
+happens to be doing. The last tick always goes out whatever the clock says,
+so a caller's final reading is the real total rather than whatever the
+throttle let through. And nothing is sent at all unless the request carried a
+`progressToken`, which is both what the protocol requires and the only thing
+there would be to address a notification to.
+
+### 11.5 Completions, which exist for the two arguments a model guesses
+
+Page names and headings both look guessable and neither is. A model asked for
+a heading will write `FLAGS` or `EXIT CODE`; the page has `OPTIONS` and `EXIT
+STATUS`. So `completion/complete` answers from the index: `name` by prefix
+over the claims table, `heading` and `flag` for a *named* page, `environment`
+and `section` from what exists. Headings are refused without a page rather
+than offered generically, because `DESCRIPTION` appears on sixteen thousand
+pages and a list of every heading in the manual is noise.
+
+Dispatch is on the argument's name, not on the reference it belongs to. The
+reference can only be one of the two URI templates — this server publishes no
+prompts — and the names those templates bind are the same names the tools
+take, so the reference adds nothing to decide with. An argument the server
+has nothing to say about gets an empty list, which is the protocol's own way
+of saying there are no suggestions.
+
+The `LIKE` prefix is escaped, which is not pedantry: a page name can contain
+`_`, which SQLite's `LIKE` reads as "any character", so completing `ssh_`
+would have offered `sshd`.
+
+### 11.6 Driven against the real index, and the one thing that was broken
+
+The tests run against a two-page fixture. The host's index is 16,292 pages,
+114,814 chunks, 79,996 flag entries, 31,720 `SEE ALSO` edges and 101,341
+claims across sixteen environments, and driving the release binary against it
+by hand over stdio is what found the only real defect left.
+
+| | |
+| --- | --- |
+| the whole tool list, as JSON | 14,643 bytes |
+| `search_man`, prose, first call | 1,976 ms |
+| `search_man`, prose, warm | 25 ms |
+| `lookup_flag`, exact | 2 ms |
+| `get_man_section`, one heading of ssh(1) | 3 ms, 8,807 bytes |
+| `get_see_also` on mount(8) | 2 ms, 1,811 bytes, 14 references, 13 installed |
+| `completion/complete`, `ssh-` → 9 names | under 1 ms |
+
+The two-second first search is the embedding model loading and its first
+inference; everything after it is warm. The tool list is the one number worth
+staring at: 14.6 KB of schema, something like 3,700 tokens, is what this
+server costs a caller before it has answered anything. It buys eight tools
+whose descriptions say when to reach for each, and the alternative — fewer,
+vaguer tools — moves that cost into the calls instead. But it is not free and
+it is not small.
+
+**The defect.** `lookup_flag` on rsync(1) for `--bwlimits` returned
+`page_found: true`, no exact match, and an empty near list. The flag is
+`--bwlimit`. A near-miss list that is empty exactly when the caller typed one
+character too many is worse than no near-miss list at all, because that is
+the commonest way to get a flag wrong, and it is the case the whole feature
+exists for.
+
+The cause was that `near_flags` was a single SQL `LIKE '%query%'`: it finds a
+stored flag that *contains* the query and cannot see a stored flag that the
+query contains. So `--strip-component` found `--strip-components`, which is
+why the behaviour looked right, and `--bwlimits` found nothing. The fix adds
+edit distance over the page's own flags, computed in Rust rather than in SQL
+because the candidate set is one page.
+
+How large that set can be was worth checking rather than assuming. §5.2 says
+bsdtar's `OPTIONS` names 127 flags and it is easy to take that for the
+ceiling; the real one on this host is `g++-16` at **3,099**, then
+`libcurl-symbols` at 1,115 and `perltoc` at 1,062. So the worst case is
+three thousand short-string Levenshteins, not a hundred — and it measures at
+**7.7 ms** for a mistyped flag on `g++-16`, 2.4 ms on `libcurl-symbols`, 0.3
+ms on tar(1). It only runs when nothing matched exactly, so the common path
+never reaches it at all.
+
+Both rules needed a floor, and the floors are the measured part. Edit
+distance gets a quarter of the query's length, capped at three: a fixed
+budget is wrong at both ends, since one edit in `-x` reaches every other
+single-letter flag while three in `--strip-components` is still obviously the
+same flag. And containment needs three characters of agreement — the first
+version had none, which made the reverse direction match almost everything,
+because `--bwlimits` contains `b` and so rsync's `-b` was a containment hit.
+Containments sort ahead of edits, so eight single letters filled the list and
+crowded out the answer. The probe showed exactly that: `--bwlimits` offered
+`--bwlimit` first and then five single-letter flags, and `--stripcomponents`
+offered six single letters and not the flag it meant at all.
+
+With both floors, against the real index:
+
+| asked for | offered |
+| --- | --- |
+| `rsync --bwlimits` | `--bwlimit limit` |
+| `tar --strip-component` | `--strip-components count` |
+| `tar --stripcomponents` | `--strip-components count` |
+| `git --no-pagr` | `-P, --no-pager` |
+| `ls -lah` | — |
+| `g++-16 --fno-exceptons` | `-Wno-exceptions` |
+
+One offer each, the flag meant, and nothing else — the near list stopped
+being a list. `-lah` returning nothing is right rather than a regression: a
+group of short flags is not a flag, and the three it decomposes into were
+only ever reachable by the same rule that made `-b` a match for
+`--bwlimits`. The last row looks like a miss and is not: `-fno-exceptions`
+is not an entry on gcc's page at all — the page explains it inside
+`-fexceptions`'s prose and never pairs it — so `-Wno-exceptions` at two
+edits is the closest thing the page actually documents.
+
+This is `man-index`'s code and not the server's, and it had been wrong since
+§5.2. Nothing found it because nothing had asked it a question a person would
+actually mistype. The server's own test for near misses passed throughout,
+because the flag it happened to use was `--strip-component` — a prefix, the
+one direction that worked. A test that proves a feature with its easiest case
+is a test that will keep passing while the feature rots.
+
+The labelled set does not move, which is the expected answer and the reason
+to run it: 74 cases, 55.4% recall and 0.426 MRR lexical, 77.0% and 0.588
+hybrid, to the case identical to §10.5 and §10.6. `lookup_flag` is not on
+the retrieval path at all — it is an exact match against `entry_flags` and
+then this fallback — so a change to it cannot move recall, and the run is
+there to show that it did not.

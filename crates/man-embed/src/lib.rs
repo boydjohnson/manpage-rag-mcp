@@ -73,3 +73,32 @@ mod generated {
     #![allow(clippy::all, dead_code, unused_imports)]
     include!(concat!(env!("OUT_DIR"), "/model/model.rs"));
 }
+
+/// Open the semantic half for an index directory, if this build has a model.
+///
+/// `Ok(None)` is not a failure: a build made without the ONNX export has no
+/// model compiled in (see `models/README.md`), and an index served by its
+/// lexical half alone still answers — worse, measurably so, but it answers,
+/// and the alternative is a server that refuses to start. §10.5's numbers
+/// are the lexical column of the labelled set.
+///
+/// The tokenizer is read from the source tree, which is where this project
+/// is run from. A binary moved away from its checkout would need the path
+/// passed in; nothing does that yet, so nothing takes it.
+pub fn open_semantic(
+    dir: &std::path::Path,
+) -> Result<Option<Box<dyn man_index::semantic::SemanticIndex>>> {
+    #[cfg(not(have_onnx_model))]
+    {
+        let _ = dir;
+        Ok(None)
+    }
+    #[cfg(have_onnx_model)]
+    {
+        let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("models/bge-small-en-v1.5/tokenizer.json");
+        let embedder = BgeSmall::new(&tokenizer)?;
+        let store = VectorStore::open(&dir.join("vectors"), embedder)?;
+        Ok(Some(Box::new(store)))
+    }
+}

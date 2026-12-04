@@ -1,0 +1,244 @@
+//! An MCP server over the local manual (DESIGN.md §1, §6, §7).
+//!
+//! Tools in [`tools`], resources and completions here, the index and its
+//! threading rule in [`index`].
+
+pub mod index;
+pub mod resources;
+pub mod tools;
+
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::model::{
+    CompleteRequestParams, CompleteResult, CompletionInfo, Implementation,
+    ListResourceTemplatesResult, ListResourcesResult, PaginatedRequestParams,
+    ReadResourceRequestParams, ReadResourceResponse, ServerCapabilities, ServerConfig,
+};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler, tool_handler};
+
+pub use index::Index;
+
+/// How many completions to offer for a page name or a heading.
+///
+/// A completion request is a keystroke's worth of help, not a search. The
+/// protocol allows a `total` beside the values, so a caller can tell a
+/// truncated list from an exhaustive one.
+const COMPLETION_LIMIT: usize = 50;
+
+#[derive(Clone)]
+pub struct ManServer {
+    index: Index,
+    tool_router: ToolRouter<Self>,
+}
+
+impl ManServer {
+    pub fn new(index: Index) -> Self {
+        Self {
+            index,
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    pub fn index(&self) -> &Index {
+        &self.index
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for ManServer {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_completions()
+                .build(),
+        )
+        .with_server_info(Implementation::new(
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION"),
+        ))
+        .with_instructions(INSTRUCTIONS.to_string())
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        Ok(resources::fixed_list())
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, ErrorData> {
+        Ok(resources::templates())
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        resources::read(&self.index, &request.uri).await
+    }
+
+    /// Complete a page name, a section, a heading or an environment.
+    ///
+    /// Only for the arguments where the index knows the answer and a model
+    /// would otherwise guess: page names and headings are the two it gets
+    /// wrong, because both look guessable and neither is.
+    ///
+    /// Dispatch is on the argument's name and not on the reference it
+    /// belongs to. The reference can only be one of the two URI templates
+    /// (this server publishes no prompts), and the names those templates
+    /// bind — `section`, `name`, `heading` — are the same names the tools
+    /// take, so the reference adds nothing to decide with. An argument this
+    /// server has nothing to say about gets an empty list either way.
+    async fn complete(
+        &self,
+        request: CompleteRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CompleteResult, ErrorData> {
+        let argument = request.argument.name.as_str();
+        let typed = request.argument.value.clone();
+        // A heading's candidates depend on which page is being asked about,
+        // which the protocol carries as the already-resolved arguments.
+        let resolved = request
+            .context
+            .as_ref()
+            .and_then(|context| context.arguments.as_ref());
+        let page = resolved
+            .and_then(|arguments| arguments.get("name"))
+            .cloned();
+        // Completions are per environment for the same reason searches are:
+        // `node(1)` means a different page in each toolchain, and offering
+        // every environment's names at once would be a list nothing can act
+        // on.
+        let environment = resolved
+            .and_then(|arguments| arguments.get("environment"))
+            .cloned();
+        let values = match argument {
+            "name" => self.complete_page_names(typed, environment).await?,
+            "heading" | "headings" => self.complete_headings(page, typed, environment).await?,
+            "flag" => self.complete_flags(page, typed, environment).await?,
+            "environment" => self.complete_environments(typed).await?,
+            "section" | "sections" => self.complete_sections(typed).await?,
+            // An argument this server has nothing to say about gets an
+            // empty list rather than an error: the protocol's answer to
+            // "no suggestions" is no suggestions.
+            _ => Vec::new(),
+        };
+        // One more than the limit is asked for below, so a full list is
+        // evidence of more rather than a coincidence.
+        let has_more = values.len() > COMPLETION_LIMIT;
+        let offered: Vec<String> = values.into_iter().take(COMPLETION_LIMIT).collect();
+        let total = offered.len() as u32;
+        let completion = CompletionInfo::with_pagination(offered, Some(total), has_more)
+            .map_err(|error| ErrorData::internal_error(error, None))?;
+        Ok(CompleteResult::new(completion))
+    }
+}
+
+impl ManServer {
+    async fn complete_page_names(
+        &self,
+        typed: String,
+        environment: Option<String>,
+    ) -> Result<Vec<String>, ErrorData> {
+        self.index
+            .with(move |index| {
+                index.complete_page_names(&typed, COMPLETION_LIMIT + 1, environment.as_deref())
+            })
+            .await
+    }
+
+    async fn complete_headings(
+        &self,
+        page: Option<String>,
+        typed: String,
+        environment: Option<String>,
+    ) -> Result<Vec<String>, ErrorData> {
+        let Some(page) = page else {
+            // Headings are only meaningful for a named page, and offering
+            // every heading in the manual would be noise: `DESCRIPTION`
+            // appears on sixteen thousand pages.
+            return Ok(Vec::new());
+        };
+        self.index
+            .with(move |index| {
+                index.complete_headings(&page, &typed, COMPLETION_LIMIT + 1, environment.as_deref())
+            })
+            .await
+    }
+
+    async fn complete_flags(
+        &self,
+        page: Option<String>,
+        typed: String,
+        environment: Option<String>,
+    ) -> Result<Vec<String>, ErrorData> {
+        let Some(page) = page else {
+            return Ok(Vec::new());
+        };
+        self.index
+            .with(move |index| {
+                index.complete_flags(&page, &typed, COMPLETION_LIMIT + 1, environment.as_deref())
+            })
+            .await
+    }
+
+    async fn complete_environments(&self, typed: String) -> Result<Vec<String>, ErrorData> {
+        let found = self.index.with(move |index| index.environments()).await?;
+        let typed = typed.to_lowercase();
+        Ok(found
+            .into_iter()
+            .map(|env| env.name)
+            .filter(|name| name.to_lowercase().starts_with(&typed))
+            .collect())
+    }
+
+    async fn complete_sections(&self, typed: String) -> Result<Vec<String>, ErrorData> {
+        let stats = self.index.with(move |index| index.stats()).await?;
+        Ok(stats
+            .per_section
+            .into_iter()
+            .map(|(section, _)| section)
+            .filter(|section| section.starts_with(&typed))
+            .collect())
+    }
+}
+
+/// What the server tells a client about itself at initialize time.
+///
+/// Written for a model rather than for a reader: it says which tool to reach
+/// for first and what the environments are, because those are the two things
+/// a caller gets wrong without being told. Everything else it can discover
+/// from the tool descriptions.
+const INSTRUCTIONS: &str = "\
+These tools answer questions from the manual pages installed on this \
+machine, not from memory. Prefer them over recalling flags: the pages here \
+are the versions actually installed, which is the point.
+
+Start with `search_man` when you do not know which page answers the \
+question, then `get_man_section` for the heading it points at. When you know \
+the page and the flag, `lookup_flag` is exact and cheaper than either. \
+`get_see_also` follows a page's cross references and says which of them \
+this machine actually has.
+
+Every search hit carries a `chunk_uri`. Reading it as a resource returns \
+that exact section and costs no tool call, so it is the cheapest way to \
+follow up a hit — and the URI is worth keeping in your notes, because it \
+stays valid.
+
+Every tool takes an optional `environment`. Omitted, it means this host's \
+own manual, which is almost always what you want. `list_environments` shows \
+the others: each toolchain on the PATH has its own, and a manual tree copied \
+from another machine can be registered as one, so `node(1)` from a container \
+is never confused with `node(1)` here.
+
+Responses are bounded and say when a bound bit: `truncated`, \
+`omitted_chars` and `may_have_more` mean there is more to ask for, not that \
+something went wrong.";

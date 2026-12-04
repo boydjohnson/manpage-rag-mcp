@@ -1,0 +1,975 @@
+//! The server as a client sees it.
+//!
+//! An in-process client over a duplex pipe, speaking the real protocol to the
+//! real handler over a real index built from real man pages on disk. Nothing
+//! here reaches into the server's own types: a test that called
+//! `ManServer::search_man` directly would pass while the schema it publishes,
+//! the JSON it serialises and the errors it reports were all wrong, and those
+//! are the only things a caller ever sees.
+//!
+//! The index is lexical-only. The embedding model is a 130 MB download that a
+//! checkout need not have (`crates/man-embed/models/README.md`), so a test
+//! that required it would pass on this machine and fail on a clean one. What
+//! the semantic half changes is the ranking, which `man-index` measures
+//! against a labelled set; what it cannot change is any contract below.
+
+use std::collections::HashMap;
+
+use man_index::ManIndex;
+use man_index::query::ReindexRequest;
+use man_mcp_server::{Index, ManServer};
+use rmcp::ServiceExt;
+use rmcp::model::{CallToolRequestParams, CallToolResult, ReadResourceRequestParams};
+use rmcp::service::{RoleClient, RunningService};
+use serde_json::{Value, json};
+
+const TAR: &str = r#".Dd April 23, 2024
+.Dt TAR 1
+.Os
+.Sh NAME
+.Nm tar
+.Nd manipulate tape archives
+.Sh SYNOPSIS
+.Nm
+.Op Fl cx
+.Ar file
+.Sh DESCRIPTION
+The
+.Nm
+utility creates and manipulates streaming archive files.
+.Sh OPTIONS
+.Bl -tag -width indent
+.It Fl Fl strip-components Ar count
+Remove the specified number of leading path elements when extracting.
+.It Fl C Ar directory
+Change to the given directory before processing.
+.It Fl z
+Compress the resulting archive with gzip.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr gzip 1 ,
+.Xr nowhere 9
+"#;
+
+const GZIP: &str = r#".Dd January 1, 2024
+.Dt GZIP 1
+.Os
+.Sh NAME
+.Nm gzip
+.Nd compression utility
+.Sh DESCRIPTION
+The
+.Nm
+utility compresses files, reducing their size on disk.
+.Sh OPTIONS
+.Bl -tag -width indent
+.It Fl d
+Decompress rather than compress.
+.El
+"#;
+
+/// A served index, and the manual tree it was built from.
+struct Served {
+    _temp: tempfile::TempDir,
+    root: std::path::PathBuf,
+    client: RunningService<RoleClient, ()>,
+}
+
+impl Served {
+    async fn new() -> anyhow::Result<Self> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("man");
+        std::fs::create_dir_all(root.join("man1"))?;
+        std::fs::write(root.join("man1/tar.1"), TAR)?;
+        std::fs::write(root.join("man1/gzip.1"), GZIP)?;
+
+        let mut index = ManIndex::open(temp.path().join("index"))?;
+        let request = ReindexRequest::new().over(vec![root.clone()]);
+        index.reindex(&request, &mut |_, _| {})?;
+
+        // No semantic store: see the note at the top of this file.
+        let index = Index::new(index, temp.path().to_path_buf(), None);
+
+        // 64 KiB each way. A page section can be larger than the default
+        // 8 KiB duplex buffer, and a transport that deadlocks mid-frame
+        // looks exactly like a server that hung.
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        // The server is spawned rather than awaited here. `serve` completes
+        // the initialize handshake, so a server awaited before its client
+        // exists waits for a request that nothing will ever send — the two
+        // halves have to be in flight at once.
+        tokio::spawn(async move {
+            match ManServer::new(index).serve(server_io).await {
+                Ok(server) => {
+                    let _ = server.waiting().await;
+                }
+                Err(error) => eprintln!("the server did not start: {error}"),
+            }
+        });
+        let client = ().serve(client_io).await?;
+        Ok(Self {
+            _temp: temp,
+            root,
+            client,
+        })
+    }
+
+    async fn call(&self, tool: &'static str, arguments: Value) -> anyhow::Result<CallToolResult> {
+        let arguments = arguments
+            .as_object()
+            .expect("tool arguments are an object")
+            .clone();
+        Ok(self
+            .client
+            .call_tool(CallToolRequestParams::new(tool).with_arguments(arguments))
+            .await?)
+    }
+
+    /// Call a tool and take its structured result, failing the test if the
+    /// tool reported an error.
+    async fn ok(&self, tool: &'static str, arguments: Value) -> anyhow::Result<Value> {
+        let result = self.call(tool, arguments).await?;
+        assert_ne!(
+            result.is_error,
+            Some(true),
+            "{tool} failed: {:?}",
+            result.content
+        );
+        Ok(result
+            .structured_content
+            .unwrap_or_else(|| panic!("{tool} returned no structured content")))
+    }
+
+    /// Call a tool that is meant to be refused, and give back what it said.
+    ///
+    /// `rmcp` turns a tool's `Err(ErrorData)` into a JSON-RPC error rather
+    /// than a result with `isError` set, so a refusal arrives here as a
+    /// transport-level `Err`. That is the right shape for an argument the
+    /// caller got wrong, which is all this server refuses.
+    async fn refused(&self, tool: &'static str, arguments: Value) -> String {
+        let arguments = arguments
+            .as_object()
+            .expect("tool arguments are an object")
+            .clone();
+        let sent = CallToolRequestParams::new(tool).with_arguments(arguments);
+        match self.client.call_tool(sent).await {
+            Err(error) => error.to_string(),
+            Ok(result) => panic!("{tool} was expected to refuse, and returned {result:?}"),
+        }
+    }
+
+    async fn read(&self, uri: &str) -> Result<String, rmcp::service::ServiceError> {
+        let result = self
+            .client
+            .read_resource(ReadResourceRequestParams::new(uri))
+            .await?;
+        Ok(result
+            .contents
+            .into_iter()
+            .filter_map(|content| match content {
+                rmcp::model::ResourceContents::TextResourceContents { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
+}
+
+#[tokio::test]
+async fn the_server_announces_what_it_can_do() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let info = served.client.peer_info().expect("the server sent its info");
+
+    assert!(
+        info.capabilities.tools.is_some(),
+        "tools are not advertised"
+    );
+    assert!(
+        info.capabilities.resources.is_some(),
+        "resources are not advertised"
+    );
+    assert!(
+        info.capabilities.completions.is_some(),
+        "completions are not advertised"
+    );
+    // The instructions are what tells a model to prefer these tools over its
+    // own memory of a flag, which is the whole reason the server exists.
+    let instructions = info.instructions.as_deref().unwrap_or_default();
+    assert!(
+        instructions.contains("search_man"),
+        "the instructions do not name the tool to start with: {instructions:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_tool_is_listed_with_a_schema_a_model_can_read() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let tools = served.client.list_all_tools().await?;
+
+    let mut names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "forget_environment",
+            "get_man_section",
+            "get_see_also",
+            "list_environments",
+            "lookup_flag",
+            "register_environment",
+            "reindex_man_pages",
+            "search_man",
+        ]
+    );
+
+    for tool in &tools {
+        let described = tool.description.as_deref().unwrap_or_default();
+        assert!(
+            described.len() > 40,
+            "{} has no usable description",
+            tool.name
+        );
+        assert_eq!(
+            tool.input_schema.get("type").and_then(Value::as_str),
+            Some("object"),
+            "{}'s input schema is not an object",
+            tool.name
+        );
+        // The output schema is what lets a client validate the structured
+        // content instead of parsing prose out of a text block.
+        assert!(
+            tool.output_schema.is_some(),
+            "{} publishes no output schema",
+            tool.name
+        );
+    }
+
+    let search = tools
+        .iter()
+        .find(|tool| tool.name == "search_man")
+        .expect("search_man is listed");
+    let required = search
+        .input_schema
+        .get("required")
+        .and_then(Value::as_array)
+        .expect("search_man has required arguments");
+    assert_eq!(
+        required
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>(),
+        ["query"],
+        "search_man should require the query and nothing else"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_search_hands_back_hits_and_a_uri_for_each() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let found = served
+        .ok("search_man", json!({ "query": "compress a file" }))
+        .await?;
+
+    let hits = found["hits"].as_array().expect("hits is an array");
+    assert!(!hits.is_empty(), "nothing matched: {found}");
+    assert!(
+        hits.iter()
+            .any(|hit| hit["page_name"] == "gzip" || hit["page_name"] == "tar"),
+        "neither page matched a query about compression: {found}"
+    );
+    // The index here has no embedding model, and the server says so rather
+    // than leaving a caller to wonder why prose queries are weaker.
+    assert_eq!(found["semantic"], json!(false));
+
+    let first = &hits[0];
+    let uri = first["chunk_uri"].as_str().expect("a hit carries a URI");
+    assert!(
+        uri.starts_with("man://"),
+        "a hit's URI is not a manual URI: {uri}"
+    );
+    assert!(
+        !first["snippet"].as_str().unwrap_or_default().is_empty(),
+        "a hit came back with no snippet: {first}"
+    );
+
+    // The loop that makes the URI worth carrying: every hit's URI reads as
+    // a resource, with no second lookup to work out what to ask for. The
+    // two halves agree by construction — `man-index` builds the URI and
+    // `resources::read` parses it — and nothing but a test keeps them
+    // agreeing.
+    for hit in hits {
+        let uri = hit["chunk_uri"].as_str().expect("a hit carries a URI");
+        let read = served
+            .read(uri)
+            .await
+            .unwrap_or_else(|error| panic!("a hit's own URI did not read: {uri}: {error}"));
+        let heading = hit["heading"].as_str().unwrap_or_default();
+        assert!(
+            read.contains(heading),
+            "{uri} did not return the heading it names: {read}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_search_limit_is_clamped_rather_than_refused() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+
+    // Far past the cap. A caller that asks for a thousand chunks has
+    // misunderstood the budget, and an error teaches it nothing it can act
+    // on; the bound it actually got comes back in the response.
+    let huge = served
+        .ok("search_man", json!({ "query": "archive", "limit": 1000 }))
+        .await?;
+    assert_eq!(huge["limit"], json!(20));
+
+    let none = served
+        .ok("search_man", json!({ "query": "archive", "limit": 0 }))
+        .await?;
+    assert_eq!(none["limit"], json!(1));
+
+    let one = served
+        .ok("search_man", json!({ "query": "archive", "limit": 1 }))
+        .await?;
+    assert_eq!(one["hits"].as_array().map(Vec::len), Some(1));
+    // A full page of hits is reported as possibly-not-the-end, so a caller
+    // knows asking for more is worth a call.
+    assert_eq!(one["may_have_more"], json!(true));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_section_comes_back_with_the_headings_it_did_not_send() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let page = served
+        .ok(
+            "get_man_section",
+            json!({ "name": "tar", "headings": ["EXIT STATUS"] }),
+        )
+        .await?;
+
+    assert_eq!(page["page_name"], json!("tar"));
+    assert_eq!(page["section"], json!("1"));
+    let sections = page["sections"].as_array().expect("sections is an array");
+    assert_eq!(sections.len(), 1, "asked for one heading, got {sections:?}");
+    assert_eq!(sections[0]["heading"], json!("EXIT STATUS"));
+
+    // The headings it did not ask for are the cheapest thing the response
+    // can carry: they are the next call, already written out.
+    let available: Vec<&str> = page["available_headings"]
+        .as_array()
+        .expect("available_headings is an array")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        available.contains(&"OPTIONS") && available.contains(&"DESCRIPTION"),
+        "the other headings are missing: {available:?}"
+    );
+
+    let refs = page["see_also"].as_array().expect("see_also is an array");
+    assert!(!refs.is_empty(), "tar(1) points at gzip(1) and nowhere(9)");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_section_body_is_bounded_and_says_so() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    // Asked for less than the floor. `man-index` will not clip below 200
+    // characters and the server says so rather than pretending to, so what
+    // comes back is 200 characters' worth and not 40.
+    let page = served
+        .ok(
+            "get_man_section",
+            json!({ "name": "tar", "headings": ["OPTIONS"], "max_chars": 40 }),
+        )
+        .await?;
+
+    let section = &page["sections"][0];
+    assert_eq!(section["truncated"], json!(true));
+    assert_eq!(page["truncated"], json!(true), "the page does not say so");
+    assert!(
+        section["omitted_chars"].as_u64().unwrap_or(0) > 0,
+        "truncated with nothing omitted: {section}"
+    );
+    let body = section["body"].as_str().unwrap_or_default();
+    assert!(
+        body.chars().count() <= 200,
+        "the floor was exceeded, not just the request: {section}"
+    );
+    // The cut is at a word, not mid-token: a body ending in half a flag
+    // name is worse than one ending early.
+    assert!(
+        !body.ends_with(|last: char| last.is_alphanumeric()) || body.split_whitespace().count() > 1,
+        "the body was cut mid-word: {body:?}"
+    );
+
+    // And the whole response shares the budget, so five headings do not buy
+    // five times the text.
+    let five = served
+        .ok(
+            "get_man_section",
+            json!({
+                "name": "tar",
+                "headings": ["NAME", "SYNOPSIS", "DESCRIPTION", "OPTIONS", "EXIT STATUS"],
+                "max_chars": 200,
+            }),
+        )
+        .await?;
+    let total: usize = five["sections"]
+        .as_array()
+        .expect("sections is an array")
+        .iter()
+        .map(|section| section["body"].as_str().unwrap_or_default().chars().count())
+        .sum();
+    assert!(
+        total <= 200,
+        "five headings were handed five budgets: {total} characters"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_page_that_is_not_installed_is_not_an_error() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+
+    // There is no such page, which is an answer. Reporting it as a failure
+    // would invite a caller to retry it, and the other two page tools
+    // already say it this way.
+    for tool in ["get_man_section", "get_see_also"] {
+        let missing = served.ok(tool, json!({ "name": "no-such-page" })).await?;
+        assert_eq!(
+            missing["page_found"],
+            json!(false),
+            "{tool} on a page that is not installed: {missing}"
+        );
+    }
+    let flag = served
+        .ok(
+            "lookup_flag",
+            json!({ "name": "no-such-page", "flag": "-x" }),
+        )
+        .await?;
+    assert_eq!(flag["page_found"], json!(false));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_flag_lookup_is_exact_and_offers_the_near_misses() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+
+    let exact = served
+        .ok(
+            "lookup_flag",
+            json!({ "name": "tar", "flag": "--strip-components" }),
+        )
+        .await?;
+    assert_eq!(exact["page_found"], json!(true));
+    let matches = exact["exact"].as_array().expect("exact is an array");
+    assert_eq!(matches.len(), 1, "one entry defines it: {matches:?}");
+    assert!(
+        matches[0]["body"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("leading path elements"),
+        "the match does not carry the flag's own prose: {}",
+        matches[0]
+    );
+
+    // A flag the page does not have. The near misses are the point: a model
+    // that guessed the name gets the real one back instead of nothing.
+    let typo = served
+        .ok(
+            "lookup_flag",
+            json!({ "name": "tar", "flag": "--strip-component" }),
+        )
+        .await?;
+    assert_eq!(typo["page_found"], json!(true));
+    assert!(
+        typo["exact"].as_array().map(Vec::is_empty) == Some(true),
+        "a flag that does not exist matched exactly: {typo}"
+    );
+    let near: Vec<String> = typo["near"]
+        .as_array()
+        .expect("near is an array")
+        .iter()
+        .flat_map(|hit| hit["flags"].as_array().cloned().unwrap_or_default())
+        .filter_map(|flag| flag.as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        near.iter().any(|flag| flag == "--strip-components"),
+        "the flag it meant is not among the near misses: {near:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn see_also_says_which_neighbours_this_machine_has() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let found = served.ok("get_see_also", json!({ "name": "tar" })).await?;
+
+    assert_eq!(found["page_found"], json!(true));
+    let refs = found["refs"].as_array().expect("refs is an array");
+    let by_name: HashMap<&str, &Value> = refs
+        .iter()
+        .filter_map(|reference| {
+            reference["target_name"]
+                .as_str()
+                .map(|name| (name, reference))
+        })
+        .collect();
+
+    let gzip = by_name.get("gzip").expect("gzip(1) is referenced");
+    assert_eq!(gzip["exists_locally"], json!(true));
+    assert!(
+        gzip["one_line_summary"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("compression"),
+        "an installed neighbour came back without its summary: {gzip}"
+    );
+
+    // The reference that goes nowhere is the one worth being told about: it
+    // stops a caller spending a call on a page this machine does not have.
+    let nowhere = by_name.get("nowhere").expect("nowhere(9) is referenced");
+    assert_eq!(nowhere["exists_locally"], json!(false));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_page_and_one_of_its_sections_are_readable_resources() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+
+    let templates = served.client.list_resource_templates(None).await?;
+    let patterns: Vec<&str> = templates
+        .resource_templates
+        .iter()
+        .map(|template| template.uri_template.as_str())
+        .collect();
+    assert!(
+        patterns.contains(&"man://{section}/{name}")
+            && patterns.contains(&"man://{section}/{name}/{heading}"),
+        "the URI templates are not published: {patterns:?}"
+    );
+
+    let page = served.read("man://1/tar").await?;
+    assert!(page.contains("# tar(1)"), "the page has no title: {page}");
+    assert!(
+        page.contains("man://1/tar/EXIT_STATUS"),
+        "the page does not say how to read its sections: {page}"
+    );
+
+    // A heading arrives with underscores for spaces, because a URI segment
+    // cannot hold a space and an escaped one would be unreadable in the
+    // place these are most often read.
+    let section = served.read("man://1/tar/EXIT_STATUS").await?;
+    assert!(
+        section.contains("## EXIT STATUS"),
+        "the section was not rendered: {section}"
+    );
+    assert!(
+        !section.contains("## OPTIONS"),
+        "a URI naming one heading returned others: {section}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_uri_that_names_nothing_is_a_protocol_error() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+
+    // Resources are not tools: a URI that does not resolve is the protocol's
+    // own not-found, not a result with a flag set in it.
+    for uri in [
+        "man://1/no-such-page",
+        "man://1/tar/NO_SUCH_HEADING",
+        "man://nonsense",
+        "http://example.invalid/tar",
+    ] {
+        let read = served.read(uri).await;
+        assert!(read.is_err(), "{uri} resolved to {read:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_index_reports_its_own_health_as_a_resource() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+
+    let listed = served.client.list_all_resources().await?;
+    assert!(
+        listed
+            .iter()
+            .any(|resource| resource.uri == "man://index/stats"),
+        "the stats resource is not listed: {listed:?}"
+    );
+
+    let stats: Value = serde_json::from_str(&served.read("man://index/stats").await?)?;
+    assert_eq!(stats["pages"], json!(2), "two pages were indexed: {stats}");
+    assert!(
+        stats["chunks"].as_u64().unwrap_or(0) >= 2,
+        "the chunk count is missing: {stats}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn completions_come_from_the_index_rather_than_a_guess() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+
+    let names = served
+        .client
+        .complete_resource_simple("man://{section}/{name}", "name", "t")
+        .await?;
+    assert_eq!(
+        names,
+        vec!["tar".to_string()],
+        "a page name prefix did not complete"
+    );
+
+    // A heading only means something for a named page: `DESCRIPTION` is on
+    // every page in the manual, so the page has to come first.
+    let headings = served
+        .client
+        .complete_resource_argument(
+            "man://{section}/{name}/{heading}",
+            "heading",
+            "O",
+            Some(rmcp::model::CompletionContext::with_arguments(
+                [("name".to_string(), "tar".to_string())]
+                    .into_iter()
+                    .collect(),
+            )),
+        )
+        .await?;
+    assert_eq!(
+        headings.values,
+        vec!["OPTIONS".to_string()],
+        "a heading prefix did not complete for a named page"
+    );
+
+    let unanchored = served
+        .client
+        .complete_resource_simple("man://{section}/{name}/{heading}", "heading", "O")
+        .await?;
+    assert!(
+        unanchored.is_empty(),
+        "headings completed without a page: {unanchored:?}"
+    );
+
+    let nothing = served
+        .client
+        .complete_resource_simple("man://{section}/{name}", "whatever", "x")
+        .await?;
+    assert!(
+        nothing.is_empty(),
+        "an argument this server knows nothing about got suggestions: {nothing:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_environment_can_be_registered_listed_and_forgotten() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let root = served.root.to_string_lossy().into_owned();
+
+    let registered = served
+        .ok(
+            "register_environment",
+            json!({ "name": "container", "roots": [root] }),
+        )
+        .await?;
+    assert_eq!(registered["name"], json!("container"));
+    // A registered tree is not one of this host's own, and the distinction
+    // is load-bearing: an untrusted tree's `.so` includes may not leave it.
+    assert_eq!(registered["trusted"], json!(false));
+
+    let listed = served.ok("list_environments", json!({})).await?;
+    let names: Vec<&str> = listed["environments"]
+        .as_array()
+        .expect("list_environments returns an object holding an array")
+        .iter()
+        .filter_map(|env| env["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"container"),
+        "the registered tree is not listed: {names:?}"
+    );
+
+    let forgotten = served
+        .ok("forget_environment", json!({ "name": "container" }))
+        .await?;
+    assert_eq!(forgotten["forgotten"], json!(true));
+
+    // Forgetting what is already forgotten is the state the caller asked
+    // for, so it is reported rather than refused.
+    let again = served
+        .ok("forget_environment", json!({ "name": "container" }))
+        .await?;
+    assert_eq!(again["forgotten"], json!(false));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_registered_tree_can_be_corrected_but_a_discovered_one_cannot_be_replaced()
+-> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let root = served.root.to_string_lossy().into_owned();
+    let other = served.root.join("man1").to_string_lossy().into_owned();
+
+    served
+        .ok(
+            "register_environment",
+            json!({ "name": "container", "roots": [root.clone()] }),
+        )
+        .await?;
+
+    // Registering the same name again corrects its roots, which is the only
+    // way to fix a tree registered with the wrong ones.
+    let corrected = served
+        .ok(
+            "register_environment",
+            json!({ "name": "container", "roots": [other.clone()] }),
+        )
+        .await?;
+    assert_eq!(
+        corrected["roots"],
+        json!([other]),
+        "a registered tree's roots were not corrected"
+    );
+
+    // One of the host's own is a different matter. The underlying call is an
+    // upsert, so without a guard this would silently replace the manual's
+    // roots and flip `trusted` to false, which is what decides whether a
+    // `.so` include may leave the tree.
+    let discovered = served.ok("list_environments", json!({})).await?["environments"]
+        .as_array()
+        .expect("an array")
+        .iter()
+        .find(|env| env["trusted"] == json!(true))
+        .map(|env| env["name"].as_str().unwrap_or_default().to_string())
+        .expect("the fixture's own manual was discovered");
+
+    let refused = served
+        .refused(
+            "register_environment",
+            json!({ "name": discovered, "roots": [root] }),
+        )
+        .await;
+    assert!(
+        refused.contains("cannot be replaced"),
+        "a discovered environment was replaceable: {refused}"
+    );
+    assert!(
+        refused.contains("-32602"),
+        "the refusal is not the caller's fault: {refused}"
+    );
+
+    // And it is untouched: still trusted, still its own roots.
+    let after = served.ok("list_environments", json!({})).await?;
+    let still = after["environments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|env| env["name"].as_str() == Some(discovered.as_str()))
+        .expect("the host's own manual is still listed");
+    assert_eq!(still["trusted"], json!(true), "{still}");
+    assert_eq!(still["origin"], json!("Discovered"), "{still}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_root_that_is_not_there_is_the_callers_fault() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+
+    let missing = served
+        .refused(
+            "register_environment",
+            json!({ "name": "nowhere", "roots": ["/no/such/manual/tree"] }),
+        )
+        .await;
+    assert!(
+        missing.contains("/no/such/manual/tree"),
+        "the refusal does not name the root: {missing}"
+    );
+
+    let empty = served
+        .refused(
+            "register_environment",
+            json!({ "name": "empty", "roots": [] }),
+        )
+        .await;
+    assert!(
+        empty.contains("at least one root"),
+        "an environment with no roots: {empty}"
+    );
+
+    // Nothing was registered by either.
+    let listed = served.ok("list_environments", json!({})).await?;
+    let names: Vec<&str> = listed["environments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|env| env["name"].as_str())
+        .collect();
+    assert!(
+        !names.contains(&"nowhere") && !names.contains(&"empty"),
+        "a rejected environment was registered anyway: {names:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_name_for_an_environment_nobody_registered_is_reported_as_such() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+
+    // The caller can fix this by sending a different name, which is what
+    // makes it an invalid parameter rather than a server fault.
+    let said = served
+        .refused(
+            "search_man",
+            json!({ "query": "archive", "environment": "not-a-thing" }),
+        )
+        .await;
+    assert!(
+        said.contains("not-a-thing"),
+        "the error does not name the environment: {said}"
+    );
+    assert!(
+        said.contains("-32602"),
+        "an argument the caller can fix was not reported as one: {said}"
+    );
+
+    // An empty query is the other thing the caller can fix.
+    let empty = served
+        .refused("search_man", json!({ "query": "   " }))
+        .await;
+    assert!(
+        empty.contains("-32602"),
+        "an unsearchable query was not the caller's fault: {empty}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reindex_reports_progress_to_a_caller_that_asked_for_it() -> anyhow::Result<()> {
+    use std::sync::{Arc, Mutex};
+
+    use rmcp::model::{ProgressNotificationParam, RequestParamsMeta};
+
+    /// `(progress, total)` from one notification.
+    type Tick = (f64, Option<f64>);
+
+    /// A client that keeps the progress notifications it is sent.
+    #[derive(Clone, Default)]
+    struct Watcher(Arc<Mutex<Vec<Tick>>>);
+
+    impl rmcp::ClientHandler for Watcher {
+        async fn on_progress(
+            &self,
+            notification: ProgressNotificationParam,
+            _context: rmcp::service::NotificationContext<rmcp::RoleClient>,
+        ) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((notification.progress, notification.total));
+        }
+    }
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("man");
+    std::fs::create_dir_all(root.join("man1"))?;
+    std::fs::write(root.join("man1/tar.1"), TAR)?;
+    std::fs::write(root.join("man1/gzip.1"), GZIP)?;
+    let index = ManIndex::open(temp.path().join("index"))?;
+    let index = Index::new(index, temp.path().to_path_buf(), None);
+
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    tokio::spawn(async move {
+        if let Ok(server) = ManServer::new(index).serve(server_io).await {
+            let _ = server.waiting().await;
+        }
+    });
+    let watcher = Watcher::default();
+    let client = watcher.clone().serve(client_io).await?;
+
+    // The token is what asks for progress. Without one the server sends
+    // none, which is what the protocol requires rather than a shortcut.
+    let mut arguments = serde_json::Map::new();
+    arguments.insert(
+        "paths".to_string(),
+        json!([root.to_string_lossy().into_owned()]),
+    );
+    let mut sent = CallToolRequestParams::new("reindex_man_pages").with_arguments(arguments);
+    sent.set_progress_token(rmcp::model::ProgressToken(
+        rmcp::model::NumberOrString::String("walk".into()),
+    ));
+    let result = client.call_tool(sent).await?;
+    assert_ne!(result.is_error, Some(true), "{:?}", result.content);
+
+    let seen = watcher.0.lock().unwrap().clone();
+    assert!(
+        !seen.is_empty(),
+        "a caller that asked for progress was told nothing"
+    );
+    // The last tick is the real total, whatever the throttle let through
+    // before it: a caller's final reading has to be the finished one.
+    let (progress, total) = *seen.last().expect("at least one tick");
+    assert_eq!(
+        Some(progress),
+        total,
+        "the last tick is not the total: {seen:?}"
+    );
+    assert!(
+        seen.windows(2).all(|pair| pair[0].0 <= pair[1].0),
+        "progress went backwards: {seen:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn reindexing_through_the_tool_reports_what_it_did() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let root = served.root.to_string_lossy().into_owned();
+
+    // Nothing has changed since the fixture built the index, so both pages
+    // are skipped on their fingerprint.
+    let again = served
+        .ok("reindex_man_pages", json!({ "paths": [root.clone()] }))
+        .await?;
+    assert_eq!(again["indexed"], json!(0));
+    assert_eq!(again["skipped"], json!(2), "{again}");
+    assert_eq!(again["failed"], json!(0));
+
+    // A page that changed on disk is picked up, and only that page.
+    std::fs::write(
+        served.root.join("man1/gzip.1"),
+        GZIP.replace("reducing their size on disk", "shrinking them considerably"),
+    )?;
+    let changed = served
+        .ok("reindex_man_pages", json!({ "paths": [root] }))
+        .await?;
+    assert_eq!(changed["updated"], json!(1), "{changed}");
+    assert_eq!(changed["skipped"], json!(1), "{changed}");
+
+    let found = served
+        .ok(
+            "search_man",
+            json!({ "query": "shrinking them considerably" }),
+        )
+        .await?;
+    assert!(
+        found["hits"]
+            .as_array()
+            .map(|hits| hits.iter().any(|hit| hit["page_name"] == "gzip"))
+            == Some(true),
+        "the rewritten page is not searchable: {found}"
+    );
+    Ok(())
+}

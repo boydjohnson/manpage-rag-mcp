@@ -726,6 +726,67 @@ fn lookup_flag_offers_near_matches_and_distinguishes_a_missing_page() -> anyhow:
 }
 
 #[test]
+fn a_misspelled_flag_finds_the_one_it_meant() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+
+    // One character too many, which containment alone cannot see: the
+    // stored flag does not contain the query, the query contains it. This
+    // is the commonest way to get a flag wrong, so an empty near list here
+    // was the worst place to have one.
+    for (page, typed, meant) in [
+        ("rsync", "--bwlimits", "--bwlimit"),
+        ("tar", "--stripcomponents", "--strip-components"),
+        ("tar", "--auto-compres", "--auto-compress"),
+        ("rsync", "--compres", "--compress"),
+    ] {
+        let found = fixture.index.lookup_flag(&FlagRequest::new(page, typed))?;
+        assert!(found.page_found, "{page}({typed}) did not find its page");
+        assert!(found.exact.is_empty(), "{typed} matched exactly: {found:?}");
+        // First, not merely present. An unfloored containment put every
+        // single-letter flag on the page ahead of the answer — `bwlimits`
+        // contains `b`, so rsync's `-b` was a hit — and eight of those fill
+        // the list before the one the caller meant.
+        assert!(
+            found
+                .near
+                .first()
+                .is_some_and(|hit| hit.flags.iter().any(|flag| flag == meant)),
+            "{typed} did not offer {meant} first: {:?}",
+            found.near.iter().map(|hit| &hit.flags).collect::<Vec<_>>()
+        );
+    }
+
+    // And a short flag has to be nearly right, or the near list is every
+    // single-letter flag the page documents — or, for a group of them,
+    // every letter in the group.
+    for typed in ["-q", "-lah"] {
+        let short = fixture.index.lookup_flag(&FlagRequest::new("tar", typed))?;
+        assert!(short.page_found);
+        assert!(
+            short.near.is_empty(),
+            "{typed} reached the whole page: {:?}",
+            short.near.iter().map(|hit| &hit.flags).collect::<Vec<_>>()
+        );
+    }
+
+    // Nothing resembling it at all is still nothing.
+    let nonsense = fixture
+        .index
+        .lookup_flag(&FlagRequest::new("tar", "--qqqqqqqqqqqq"))?;
+    assert!(nonsense.page_found);
+    assert!(
+        nonsense.near.is_empty(),
+        "{:?}",
+        nonsense
+            .near
+            .iter()
+            .map(|hit| &hit.flags)
+            .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+#[test]
 fn lookup_flag_works_on_man7_pages_too() -> anyhow::Result<()> {
     let fixture = Fixture::new()?;
     let response = fixture

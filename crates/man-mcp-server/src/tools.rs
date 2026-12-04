@@ -1,0 +1,732 @@
+//! The tool surface (DESIGN.md §6).
+//!
+//! The inputs and outputs here are declared rather than borrowed from
+//! `man-index`, even where a storage type has the same fields. The tool
+//! contract is what an agent sees and what its prompts come to depend on, so
+//! it should change when someone decides to change it and not because a
+//! column moved. It also lets the inputs be the shapes a model can actually
+//! produce: a section is a string here, not a `SectionFilter`, and parsing
+//! it is this layer's job.
+//!
+//! Every response is bounded, and every bound says when it bit.
+
+use man_index::query::{
+    FlagMatch, FlagRequest, ManRefOut, ReindexRequest, SearchRequest, SectionFilter, SectionRequest,
+};
+use rmcp::handler::server::wrapper::{Json, Parameters};
+use rmcp::model::ProgressNotificationParam;
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, tool, tool_router};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{ManServer, index::Progress};
+
+/// Hits a search may return at once, however large a `limit` is asked for.
+///
+/// DESIGN.md §6 fixes the default at 6 and the ceiling at 20. The ceiling is
+/// the point: an agent that asks for 200 hits has usually mistaken search
+/// for enumeration, and twenty chunks of manual is already more context than
+/// the question that produced it.
+const SEARCH_LIMIT_DEFAULT: usize = 6;
+const SEARCH_LIMIT_MAX: usize = 20;
+
+/// Characters of page text returned before truncation, by default.
+const SECTION_CHARS_DEFAULT: usize = 8_000;
+/// And the most a caller may raise that to. A page is not a file to be
+/// read whole through this tool; `get_man_section` with explicit headings is
+/// how you read more of one, a heading at a time.
+const SECTION_CHARS_MAX: usize = 40_000;
+/// The least it may be lowered to, which is `man-index`'s own floor
+/// (`SectionRequest::effective_max_chars`): below a couple of hundred
+/// characters a clipped body is not an answer, only evidence that one
+/// exists. Stated here because a bound this server does not enforce is a
+/// bound it would otherwise advertise and silently fail to apply.
+const SECTION_CHARS_MIN: usize = 200;
+
+/// Near matches offered when a flag is not found exactly.
+const NEAR_MATCHES_MAX: usize = 8;
+
+fn parse_sections(given: &[String]) -> Result<Vec<SectionFilter>, ErrorData> {
+    given
+        .iter()
+        .map(|raw| {
+            raw.parse::<SectionFilter>().map_err(|error| {
+                ErrorData::invalid_params(
+                    format!("section {raw:?} is not a section or section group: {error}"),
+                    None,
+                )
+            })
+        })
+        .collect()
+}
+
+fn parse_section(given: Option<&String>) -> Result<Option<SectionFilter>, ErrorData> {
+    match given {
+        None => Ok(None),
+        Some(raw) => Ok(Some(parse_sections(std::slice::from_ref(raw))?.remove(0))),
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SearchParams {
+    /// What to look for. Prose, a flag, a function name, or a mixture: the
+    /// lexical half answers what you spelled and the semantic half answers
+    /// what you meant.
+    pub query: String,
+    /// Sections or section groups to confine the search to, e.g. `["1"]`
+    /// for commands or `["3pm"]` for that exact section. A bare number is
+    /// the whole group, so `"3"` matches `3`, `3pm` and `3tcl`.
+    #[serde(default)]
+    pub sections: Vec<String>,
+    /// Headings to confine the search to, e.g. `["OPTIONS"]`.
+    #[serde(default)]
+    pub headings: Vec<String>,
+    /// How many hits to return. Default 6, clamped to 20.
+    pub limit: Option<usize>,
+    /// Which manual to search. Omitted means this host's own.
+    pub environment: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SearchHitOut {
+    pub page_name: String,
+    pub section: String,
+    pub heading: String,
+    /// Flags documented in this chunk, when it documents any.
+    pub flags: Vec<String>,
+    pub score: f32,
+    /// Resource URI for the chunk this hit came from, readable directly.
+    pub chunk_uri: String,
+    pub snippet: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SearchOut {
+    pub hits: Vec<SearchHitOut>,
+    /// The limit actually applied, after the default and the ceiling.
+    pub limit: usize,
+    /// True when the hit list is exactly `limit` long, so there may be more
+    /// behind it. Not a count of what was left: the retrievers are asked for
+    /// a window and never learn the size of what they did not return.
+    pub may_have_more: bool,
+    /// False when this build has no embedding model, so only the lexical
+    /// half answered. Prose questions do measurably worse (DESIGN.md §10);
+    /// said here rather than left to be inferred from bad results.
+    pub semantic: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SectionParams {
+    /// Page name, e.g. `tar`.
+    pub name: String,
+    /// Section or section group, e.g. `"1"`. Omitted searches every
+    /// section and takes the environment's own resolution order.
+    pub section: Option<String>,
+    /// Headings to return. Empty returns `NAME`, `SYNOPSIS` and the summary
+    /// rather than the whole page, which is what makes this tool safe to
+    /// call on a page you have not seen: `available_headings` comes back
+    /// either way, so the second call can ask for what it needs.
+    #[serde(default)]
+    pub headings: Vec<String>,
+    /// Characters of body text across the whole response — not per
+    /// heading, so asking for five headings does not buy five budgets.
+    /// Default 8,000, at most 40,000, and no less than 200.
+    pub max_chars: Option<usize>,
+    pub environment: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SectionTextOut {
+    pub heading: String,
+    pub body: String,
+    /// True when `body` stops short of the section's text.
+    pub truncated: bool,
+    /// How much was left out, in characters.
+    pub omitted_chars: usize,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SectionOut {
+    /// False when this manual has no such page. Not an error: the question
+    /// was well formed and the answer is that the page is not installed
+    /// here, which a caller needs to be able to act on. The two other page
+    /// tools say it the same way.
+    pub page_found: bool,
+    pub page_name: String,
+    pub section: String,
+    pub summary: Option<String>,
+    pub sections: Vec<SectionTextOut>,
+    /// Every heading this page has, so a caller can ask again for one it
+    /// did not know to ask for.
+    pub available_headings: Vec<String>,
+    /// Other sections publishing this name, e.g. `printf(1)` and
+    /// `printf(3)`.
+    pub other_sections: Vec<String>,
+    pub see_also: Vec<ManRefOutJson>,
+    /// True when any returned section was cut short.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ManRefOutJson {
+    pub target_name: String,
+    pub target_section: String,
+    /// Whether this manual actually has the page it points at. A manual
+    /// cites pages that are not installed, and a caller following the graph
+    /// should know which links go nowhere before it spends a call on one.
+    pub exists_locally: bool,
+    pub one_line_summary: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FlagParams {
+    /// Page name, e.g. `tar`.
+    pub name: String,
+    pub section: Option<String>,
+    /// The flag, with or without its dashes: `--strip-components`, `-C`.
+    pub flag: String,
+    pub environment: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FlagMatchOut {
+    pub page_name: String,
+    pub section: String,
+    pub heading: String,
+    /// Every flag this entry documents, which is how `-z` and
+    /// `--compress` come back together when either is asked for.
+    pub flags: Vec<String>,
+    pub term: String,
+    pub body: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FlagOut {
+    /// Whether the page exists at all, which separates "no such flag" from
+    /// "no such page" — two different mistakes with two different fixes.
+    pub page_found: bool,
+    pub exact: Vec<FlagMatchOut>,
+    /// Offered only when `exact` is empty: flags documented on the page that
+    /// resemble the one asked for.
+    pub near: Vec<FlagMatchOut>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SeeAlsoParams {
+    pub name: String,
+    pub section: Option<String>,
+    pub environment: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SeeAlsoOut {
+    pub page_found: bool,
+    pub refs: Vec<ManRefOutJson>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReindexParams {
+    /// Manual roots to walk. Empty means every root this host has, or every
+    /// root of `environment` when one is named.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// Re-read and re-embed everything, rather than skipping files whose
+    /// fingerprint and claims are unchanged. Slow by design: on this host a
+    /// forced pass is a quarter of an hour against seconds.
+    #[serde(default)]
+    pub force: bool,
+    /// Reindex one environment's roots instead of every root. Cheaper, and
+    /// the only safe way to refresh a registered tree without walking the
+    /// host's manual (DESIGN.md §10.5).
+    pub environment: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReindexOut {
+    pub indexed: usize,
+    pub updated: usize,
+    pub skipped: usize,
+    /// Pages whose text the index already held, so only their claims were
+    /// written: no parse and no embedding.
+    pub folded: usize,
+    /// Files that are no longer on disk.
+    pub removed: usize,
+    /// Pages no file on disk holds any more.
+    pub dropped: usize,
+    pub failed: usize,
+    pub scope: Option<String>,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct EnvironmentOut {
+    pub name: String,
+    pub roots: Vec<String>,
+    /// An environment whose roots are searched after this one's.
+    pub extends: Option<String>,
+    /// Whether this is one of the host's own trees. A registered tree is
+    /// not trusted: its `.so` includes may not leave it, so a foreign page
+    /// cannot fold onto a local one.
+    pub trusted: bool,
+    /// How it came to exist: discovered on this host, or registered.
+    pub origin: String,
+}
+
+/// The environments, wrapped.
+///
+/// A bare array would serialise, but MCP's structured content is an object:
+/// `Json<Vec<T>>` publishes no output schema and reaches the caller as a
+/// text block instead of `structuredContent`. One field is the price of
+/// being machine-readable.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct EnvironmentsOut {
+    pub environments: Vec<EnvironmentOut>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RegisterParams {
+    /// Name to register the tree under. Must not be a name already taken.
+    pub name: String,
+    /// Manual roots, in resolution order: the first root that supplies a
+    /// `(name, section)` owns it.
+    pub roots: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ForgetParams {
+    pub name: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ForgetOut {
+    /// False when there was no such environment, which is not an error:
+    /// forgetting what is already forgotten is the state the caller wanted.
+    pub forgotten: bool,
+    /// Pages the forgotten environment claimed stay indexed until the next
+    /// reindex, which is what this says.
+    pub note: String,
+}
+
+#[tool_router(router = tool_router, vis = "pub(crate)")]
+impl ManServer {
+    /// Search the manual, lexically and semantically at once.
+    #[tool(
+        name = "search_man",
+        description = "Search this host's manual pages by prose, flag or symbol. \
+                       Returns ranked chunks with a snippet and a readable URI \
+                       for each. Use this when you do not already know which \
+                       page answers the question."
+    )]
+    pub async fn search_man(
+        &self,
+        Parameters(params): Parameters<SearchParams>,
+    ) -> Result<Json<SearchOut>, ErrorData> {
+        let limit = params
+            .limit
+            .unwrap_or(SEARCH_LIMIT_DEFAULT)
+            .clamp(1, SEARCH_LIMIT_MAX);
+        let sections = parse_sections(&params.sections)?;
+        let request = SearchRequest {
+            query: params.query,
+            sections,
+            headings: params.headings,
+            limit: Some(limit),
+            environment: params.environment,
+        };
+        let semantic = self.index.has_semantic();
+        let hits = self.index.with(move |index| index.search(&request)).await?;
+        let may_have_more = hits.len() == limit;
+        Ok(Json(SearchOut {
+            hits: hits
+                .into_iter()
+                .map(|hit| SearchHitOut {
+                    page_name: hit.page_name,
+                    section: hit.section.to_string(),
+                    heading: hit.heading,
+                    flags: hit.flags,
+                    score: hit.score,
+                    chunk_uri: hit.chunk_uri,
+                    snippet: hit.snippet,
+                })
+                .collect(),
+            limit,
+            may_have_more,
+            semantic,
+        }))
+    }
+
+    /// Read named sections of one page.
+    #[tool(
+        name = "get_man_section",
+        description = "Read a manual page, a heading at a time. With no headings \
+                       it returns NAME, SYNOPSIS and the summary plus the list of \
+                       headings the page has, so a second call can ask for the one \
+                       that matters. Prefer this over reading a whole page."
+    )]
+    pub async fn get_man_section(
+        &self,
+        Parameters(params): Parameters<SectionParams>,
+    ) -> Result<Json<SectionOut>, ErrorData> {
+        let section = parse_section(params.section.as_ref())?;
+        let max_chars = params
+            .max_chars
+            .unwrap_or(SECTION_CHARS_DEFAULT)
+            .clamp(SECTION_CHARS_MIN, SECTION_CHARS_MAX);
+        let name = params.name.clone();
+        let request = SectionRequest {
+            name: params.name,
+            section,
+            headings: params.headings,
+            max_chars: Some(max_chars),
+            environment: params.environment,
+        };
+        let found = self
+            .index
+            .with(move |index| index.get_section(&request))
+            .await?;
+        let Some(page) = found else {
+            return Ok(Json(SectionOut::missing(name)));
+        };
+        let truncated = page.sections.iter().any(|section| section.truncated);
+        Ok(Json(SectionOut {
+            page_found: true,
+            page_name: page.page_name,
+            section: page.section.to_string(),
+            summary: page.summary,
+            sections: page
+                .sections
+                .into_iter()
+                .map(|text| SectionTextOut {
+                    heading: text.heading,
+                    body: text.body,
+                    truncated: text.truncated,
+                    omitted_chars: text.omitted_chars,
+                })
+                .collect(),
+            available_headings: page.available_headings,
+            other_sections: page
+                .other_sections
+                .into_iter()
+                .map(|section| section.to_string())
+                .collect(),
+            see_also: page.see_also.into_iter().map(into_ref).collect(),
+            truncated,
+        }))
+    }
+
+    /// What one flag of one page does.
+    #[tool(
+        name = "lookup_flag",
+        description = "Look up exactly what a flag does on a given page, e.g. \
+                       --strip-components on tar(1). Exact: this never guesses, \
+                       and when there is no such flag it offers the flags on that \
+                       page that resemble it."
+    )]
+    pub async fn lookup_flag(
+        &self,
+        Parameters(params): Parameters<FlagParams>,
+    ) -> Result<Json<FlagOut>, ErrorData> {
+        let section = parse_section(params.section.as_ref())?;
+        let request = FlagRequest {
+            name: params.name,
+            section,
+            flag: params.flag,
+            environment: params.environment,
+        };
+        let found = self
+            .index
+            .with(move |index| index.lookup_flag(&request))
+            .await?;
+        Ok(Json(FlagOut {
+            page_found: found.page_found,
+            exact: found.exact.into_iter().map(into_flag).collect(),
+            near: found
+                .near
+                .into_iter()
+                .take(NEAR_MATCHES_MAX)
+                .map(into_flag)
+                .collect(),
+        }))
+    }
+
+    /// The pages one page points at.
+    #[tool(
+        name = "get_see_also",
+        description = "Follow a page's SEE ALSO cross references, with a one-line \
+                       summary of each and whether this manual actually has it. \
+                       Use this to find the neighbouring page rather than \
+                       searching again."
+    )]
+    pub async fn get_see_also(
+        &self,
+        Parameters(params): Parameters<SeeAlsoParams>,
+    ) -> Result<Json<SeeAlsoOut>, ErrorData> {
+        let section = parse_section(params.section.as_ref())?;
+        let name = params.name;
+        let environment = params.environment;
+        let found = self
+            .index
+            .with(move |index| index.see_also(&name, section.as_ref(), environment.as_deref()))
+            .await?;
+        Ok(Json(match found {
+            Some(refs) => SeeAlsoOut {
+                page_found: true,
+                refs: refs.into_iter().map(into_ref).collect(),
+            },
+            None => SeeAlsoOut {
+                page_found: false,
+                refs: Vec::new(),
+            },
+        }))
+    }
+
+    /// Bring the index up to date with the disk.
+    #[tool(
+        name = "reindex_man_pages",
+        description = "Re-walk the manual and update the index. Incremental by \
+                       default: unchanged files are skipped on their fingerprint. \
+                       Scope it to one environment to refresh a registered tree \
+                       without walking the host's whole manual."
+    )]
+    pub async fn reindex_man_pages(
+        &self,
+        Parameters(params): Parameters<ReindexParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<ReindexOut>, ErrorData> {
+        let mut request = ReindexRequest::new().over(
+            params
+                .paths
+                .iter()
+                .map(std::path::PathBuf::from)
+                .collect::<Vec<_>>(),
+        );
+        if params.force {
+            request = request.forced(true);
+        }
+        if let Some(name) = &params.environment {
+            request = request.in_environment(name);
+        }
+
+        // Progress goes out only to a caller that asked for it, which the
+        // protocol signals by putting a token in the request's `_meta`.
+        // Without one there is nothing to address a notification to.
+        let token = context.meta.get_progress_token();
+        let forwarding = token.map(|token| {
+            let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+            let peer = context.peer.clone();
+            // The forwarder lives on the runtime while the walk runs on the
+            // blocking pool, which is the whole point: the server keeps
+            // reading its own input and answering pings during a pass that
+            // can take minutes.
+            let task = tokio::spawn(async move {
+                while let Some((done, total)) = receiver.recv().await {
+                    let notification = ProgressNotificationParam::new(token.clone(), done as f64)
+                        .with_total(total as f64)
+                        .with_message(format!("{done} of {total} files"));
+                    if peer.notify_progress(notification).await.is_err() {
+                        // The client is gone, or does not want these. The
+                        // walk carries on either way.
+                        break;
+                    }
+                }
+            });
+            (sender, task)
+        });
+        let report = match forwarding {
+            Some((sender, task)) => {
+                let result = self
+                    .index
+                    .with_progress(Progress::to(sender), move |index, report| {
+                        index.reindex(&request, report)
+                    })
+                    .await;
+                // Dropping the sender ends the loop; this waits for the
+                // ticks already in flight so the last one cannot arrive
+                // after the response it was describing.
+                task.await.ok();
+                result?
+            }
+            None => {
+                self.index
+                    .with(move |index| index.reindex(&request, &mut |_, _| {}))
+                    .await?
+            }
+        };
+        Ok(Json(ReindexOut {
+            indexed: report.indexed,
+            updated: report.updated,
+            skipped: report.skipped,
+            folded: report.folded,
+            removed: report.removed,
+            dropped: report.dropped,
+            failed: report.failed,
+            scope: report.scope,
+            duration_ms: report.duration_ms,
+        }))
+    }
+
+    /// Every manual this index can answer from.
+    #[tool(
+        name = "list_environments",
+        description = "List the manuals this index holds: the host's own trees \
+                       (system, Homebrew, each toolchain on the PATH) and any \
+                       registered from elsewhere. Every other tool takes one of \
+                       these names."
+    )]
+    pub async fn list_environments(&self) -> Result<Json<EnvironmentsOut>, ErrorData> {
+        let found = self.index.with(move |index| index.environments()).await?;
+        Ok(Json(EnvironmentsOut {
+            environments: found.into_iter().map(into_environment).collect(),
+        }))
+    }
+
+    /// Register a manual tree from somewhere else.
+    #[tool(
+        name = "register_environment",
+        description = "Register a manual tree copied from another machine or \
+                       container, so it can be searched beside this host's own \
+                       without being confused with it. It claims nothing until \
+                       the next reindex walks its roots."
+    )]
+    pub async fn register_environment(
+        &self,
+        Parameters(params): Parameters<RegisterParams>,
+    ) -> Result<Json<EnvironmentOut>, ErrorData> {
+        let name = params.name;
+        let roots: Vec<std::path::PathBuf> =
+            params.roots.iter().map(std::path::PathBuf::from).collect();
+        if roots.is_empty() {
+            return Err(ErrorData::invalid_params(
+                "an environment needs at least one root".to_string(),
+                None,
+            ));
+        }
+        for root in &roots {
+            if !root.is_dir() {
+                return Err(ErrorData::invalid_params(
+                    format!("{} is not a directory", root.display()),
+                    None,
+                ));
+            }
+        }
+        let registered = name.clone();
+        let found = self
+            .index
+            .with(move |index| {
+                // `register_environment` upserts, so a name already taken
+                // would be overwritten rather than refused. For a tree
+                // registered earlier that is the useful behaviour — it is
+                // how you correct its roots. For one of the host's own it
+                // is silent damage: the roots would be replaced and
+                // `trusted` would flip to false, which is what decides
+                // whether a `.so` include may leave the tree (§3.3). So a
+                // discovered environment is not writable through here.
+                let existing = index
+                    .environments()?
+                    .into_iter()
+                    .find(|env| env.name == name);
+                if let Some(env) = &existing
+                    && env.origin == man_parser::Origin::Discovered
+                {
+                    // Carried out as a value rather than an index error,
+                    // because it is the caller's to fix and the error map
+                    // in `index.rs` cannot tell which `Error` variants are.
+                    return Ok(Err(format!(
+                        "{name} is one of this host's own manuals, discovered \
+                         from the manpath, and cannot be replaced by a \
+                         registered tree. Choose another name."
+                    )));
+                }
+                index.register_environment(&name, roots)?;
+                let all = index.environments()?;
+                Ok(Ok(all.into_iter().find(|env| env.name == name)))
+            })
+            .await?;
+        let found = found.map_err(|refused| ErrorData::invalid_params(refused, None))?;
+        let Some(env) = found else {
+            return Err(ErrorData::internal_error(
+                format!("{registered} was registered but cannot be read back"),
+                None,
+            ));
+        };
+        Ok(Json(into_environment(env)))
+    }
+
+    /// Forget a registered manual tree.
+    #[tool(
+        name = "forget_environment",
+        description = "Forget a registered manual tree. Its pages stay indexed \
+                       until the next reindex, which is when they stop being \
+                       reachable."
+    )]
+    pub async fn forget_environment(
+        &self,
+        Parameters(params): Parameters<ForgetParams>,
+    ) -> Result<Json<ForgetOut>, ErrorData> {
+        let name = params.name;
+        let forgotten = self
+            .index
+            .with(move |index| index.forget_environment(&name))
+            .await?;
+        Ok(Json(ForgetOut {
+            forgotten,
+            note: if forgotten {
+                "forgotten; its pages stay indexed until the next reindex".to_string()
+            } else {
+                "there was no such environment".to_string()
+            },
+        }))
+    }
+}
+
+impl SectionOut {
+    /// The answer for a page this manual does not have.
+    fn missing(name: String) -> Self {
+        Self {
+            page_found: false,
+            page_name: name,
+            section: String::new(),
+            summary: None,
+            sections: Vec::new(),
+            available_headings: Vec::new(),
+            other_sections: Vec::new(),
+            see_also: Vec::new(),
+            truncated: false,
+        }
+    }
+}
+
+fn into_environment(env: man_parser::Environment) -> EnvironmentOut {
+    EnvironmentOut {
+        name: env.name,
+        roots: env
+            .roots
+            .into_iter()
+            .map(|root| root.to_string_lossy().into_owned())
+            .collect(),
+        extends: env.extends,
+        trusted: env.trusted,
+        origin: format!("{:?}", env.origin),
+    }
+}
+
+fn into_ref(reference: ManRefOut) -> ManRefOutJson {
+    ManRefOutJson {
+        target_name: reference.target_name,
+        target_section: reference.target_section.to_string(),
+        exists_locally: reference.exists_locally,
+        one_line_summary: reference.one_line_summary,
+    }
+}
+
+fn into_flag(matched: FlagMatch) -> FlagMatchOut {
+    FlagMatchOut {
+        page_name: matched.page_name,
+        section: matched.section.to_string(),
+        heading: matched.heading,
+        flags: matched.flags,
+        term: matched.term,
+        body: matched.body,
+    }
+}

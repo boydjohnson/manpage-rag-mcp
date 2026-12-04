@@ -6,5 +6,33 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
-# Dependencies land with the implementation; see DESIGN.md.
 [dependencies]
+anyhow.workspace = true
+man-embed = { version = "0.1.0", path = "../man-embed", default-features = false }
+man-index = { version = "0.1.0", path = "../man-index" }
+man-parser = { version = "0.1.0", path = "../man-parser" }
+rmcp = { version = "3.12.1", features = ["server", "transport-io"] }
+schemars = "1.2.3"
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "io-std", "signal"] }
+tracing.workspace = true
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[features]
+# Mirrors `man-embed`'s backend choice, which is the only thing it changes:
+# every backend produces the same scores (DESIGN.md §9.4). The default is the
+# portable CPU one so that `cargo build` needs nothing installed.
+default = ["flex"]
+flex = ["man-embed/flex"]
+ndarray = ["man-embed/ndarray"]
+accelerate = ["man-embed/accelerate"]
+wgpu = ["man-embed/wgpu"]
+metal = ["man-embed/metal"]
+vulkan = ["man-embed/vulkan"]
+cuda = ["man-embed/cuda"]
+
+[dev-dependencies]
+rmcp = { version = "3.12.1", features = ["server", "client", "transport-async-rw"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "io-util", "time"] }

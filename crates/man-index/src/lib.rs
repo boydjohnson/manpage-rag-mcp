@@ -1258,6 +1258,42 @@ impl ManIndex {
         Ok(Some(self.meta.see_also(env_id, page.page_id)?))
     }
 
+    /// Page names for completing a `name` argument.
+    pub fn complete_page_names(
+        &self,
+        prefix: &str,
+        limit: usize,
+        environment: Option<&str>,
+    ) -> Result<Vec<String>> {
+        self.meta
+            .complete_names(self.env(environment)?, prefix, limit)
+    }
+
+    /// Headings of the page claimed under `name`, for completing a
+    /// `headings` argument.
+    pub fn complete_headings(
+        &self,
+        name: &str,
+        prefix: &str,
+        limit: usize,
+        environment: Option<&str>,
+    ) -> Result<Vec<String>> {
+        self.meta
+            .complete_headings(self.env(environment)?, name, prefix, limit)
+    }
+
+    /// Flag tokens documented by the page claimed under `name`.
+    pub fn complete_flags(
+        &self,
+        name: &str,
+        prefix: &str,
+        limit: usize,
+        environment: Option<&str>,
+    ) -> Result<Vec<String>> {
+        self.meta
+            .complete_flags(self.env(environment)?, name, prefix, limit)
+    }
+
     /// `man://index/stats`.
     pub fn stats(&self) -> Result<IndexStats> {
         let mut stats = self.meta.stats()?;

@@ -1022,6 +1022,92 @@ PRAGMA foreign_keys = ON;
         Ok(out)
     }
 
+    /// Page names in an environment beginning with `prefix`.
+    ///
+    /// For the completion of a `name` argument. Matched on a prefix and not
+    /// by the search machinery on purpose: a half-typed name is not a query,
+    /// and a completion that reorders itself as a word is typed is worse
+    /// than one that does not.
+    ///
+    /// Distinct, because one page claimed under several names in an
+    /// environment is several names, while one name reaching several pages
+    /// is still one thing to offer.
+    pub fn complete_names(&self, env_id: i64, prefix: &str, limit: usize) -> Result<Vec<String>> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT name FROM claims
+              WHERE env_id = ?1 AND name LIKE ?2 ESCAPE '\\'
+              ORDER BY LENGTH(name), name
+              LIMIT ?3",
+        )?;
+        let rows = statement.query_map(
+            params![env_id, format!("{}%", like_prefix(prefix)), limit as i64],
+            |row| row.get::<_, String>(0),
+        )?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Headings of the pages an environment claims under `name`.
+    ///
+    /// Several pages can answer to one name, and their headings are offered
+    /// together: the caller is completing a heading, not choosing a page,
+    /// and `get_man_section` resolves the name the same way afterwards.
+    pub fn complete_headings(
+        &self,
+        env_id: i64,
+        name: &str,
+        prefix: &str,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT c.heading
+               FROM chunks c
+               JOIN claims cl ON cl.page_id = c.page_id
+              WHERE cl.env_id = ?1 AND cl.name = ?2 AND c.heading LIKE ?3 ESCAPE '\\'
+              ORDER BY c.heading
+              LIMIT ?4",
+        )?;
+        let rows = statement.query_map(
+            params![
+                env_id,
+                name,
+                format!("{}%", like_prefix(prefix)),
+                limit as i64
+            ],
+            |row| row.get::<_, String>(0),
+        )?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Flag tokens documented by the pages an environment claims under
+    /// `name`, beginning with `prefix`.
+    pub fn complete_flags(
+        &self,
+        env_id: i64,
+        name: &str,
+        prefix: &str,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT f.flag
+               FROM chunk_flags f
+               JOIN chunks c ON c.chunk_id = f.chunk_id
+               JOIN claims cl ON cl.page_id = c.page_id
+              WHERE cl.env_id = ?1 AND cl.name = ?2 AND f.flag LIKE ?3 ESCAPE '\\'
+              ORDER BY LENGTH(f.flag), f.flag
+              LIMIT ?4",
+        )?;
+        let rows = statement.query_map(
+            params![
+                env_id,
+                name,
+                format!("{}%", like_prefix(prefix)),
+                limit as i64
+            ],
+            |row| row.get::<_, String>(0),
+        )?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
     /// Every chunk an environment can reach.
     ///
     /// The semantic retriever's candidate set is built from this, so it is
@@ -1192,24 +1278,87 @@ PRAGMA foreign_keys = ON;
 
     /// Flags on the same page that look close to `flag`.
     ///
-    /// Prefix and substring, which covers the spellings that actually get
-    /// asked for: `--strip` for `--strip-components`, `strip-components` for
-    /// the same, `-C` when the page writes `-C directory`.
+    /// Two rules, because they catch different mistakes and neither catches
+    /// the other's. **Containment** finds the flag the caller asked for a
+    /// piece of: `--strip` for `--strip-components`, `--exclude` for
+    /// `--exclude-from`. **Edit distance** finds the flag the caller
+    /// misspelled: `--bwlimits` for `--bwlimit`, `--stripcomponents` for
+    /// `--strip-components`, `--no-pagr` for `--no-pager`.
+    ///
+    /// Both are floored, and both floors were measured rather than guessed
+    /// — see §11.6. An unfloored containment makes every single-letter flag
+    /// on the page a hit for any query containing that letter, and since
+    /// containments sort first they then crowd out the answer entirely.
+    ///
+    /// Containment alone was the first version, and it is one-directional in
+    /// a way that is easy to miss: a stored flag *containing* the query is
+    /// found, a stored flag the query contains is not. So `--strip-component`
+    /// worked and `--bwlimits` returned nothing — and a near-miss list that
+    /// is empty exactly when the caller typed one character too many is the
+    /// opposite of useful, because that is the commonest way to get a flag
+    /// wrong.
+    ///
+    /// The candidates are one page's flags, so the distances are computed
+    /// here rather than in SQL. That set is larger than it looks — §5.2's
+    /// 127 is bsdtar's, not the ceiling; `g++-16` documents 3,099 — but
+    /// three thousand short-string Levenshteins measure at 7.7 ms, and this
+    /// only runs when nothing matched exactly.
     pub fn near_flags(&self, page_id: i64, flag: &str) -> Result<Vec<FlagMatch>> {
-        let bare = flag.trim_start_matches('-');
+        let bare = flag.trim_start_matches('-').to_lowercase();
         if bare.is_empty() {
             return Ok(Vec::new());
         }
-        let pattern = format!("%{bare}%");
-        self.flag_query(
-            "SELECT DISTINCT e.entry_id FROM entries e
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT e.entry_id, f.flag FROM entries e
              JOIN entry_flags f ON f.entry_id = e.entry_id
              JOIN chunks c ON c.chunk_id = e.chunk_id
-             WHERE c.page_id = ?1 AND f.flag LIKE ?2
-             LIMIT 8",
-            page_id,
-            &pattern,
-        )
+             WHERE c.page_id = ?1",
+        )?;
+        let candidates: Vec<(String, String)> = statement
+            .query_map(params![page_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        // A containment sorts ahead of an edit at the same distance: the
+        // caller who typed a piece of the flag was closer to right than the
+        // one who typed it wrong.
+        let allowed = edit_budget(bare.chars().count());
+        let mut ranked: Vec<(u8, usize, usize, String)> = Vec::new();
+        for (entry_id, stored) in candidates {
+            let other = stored.trim_start_matches('-').to_lowercase();
+            if other.is_empty() {
+                continue;
+            }
+            // Containment needs three characters of agreement. Without
+            // that floor the reverse direction matches almost everything:
+            // `--bwlimits` contains `b`, so rsync's `-b` is a containment
+            // hit, and the single-letter flags then sort ahead of the real
+            // answer and fill the list. Three characters is where a shared
+            // substring stops being a coincidence.
+            let contains = (other.contains(&bare) || bare.contains(&other))
+                && bare.chars().count().min(other.chars().count()) >= CONTAINMENT_FLOOR;
+            let distance = edit_distance(&bare, &other);
+            if !contains && distance > allowed {
+                continue;
+            }
+            ranked.push((
+                u8::from(!contains),
+                distance,
+                other.chars().count(),
+                entry_id,
+            ));
+        }
+        ranked.sort_unstable();
+        ranked.dedup_by(|a, b| a.3 == b.3);
+
+        let mut out = Vec::new();
+        for (.., entry_id) in ranked.into_iter().take(NEAR_FLAGS) {
+            if let Some(found) = self.flag_match(&entry_id)? {
+                out.push(found);
+            }
+        }
+        Ok(out)
     }
 
     fn flag_query(&self, sql: &str, page_id: i64, argument: &str) -> Result<Vec<FlagMatch>> {
@@ -1394,9 +1543,86 @@ pub struct PageRow {
     pub title: Option<String>,
 }
 
+/// Near misses offered for one flag.
+const NEAR_FLAGS: usize = 8;
+
+/// Characters that must agree for a containment to count as a near miss.
+const CONTAINMENT_FLOOR: usize = 3;
+
+/// Edits allowed between a queried flag and one on the page.
+///
+/// Proportional, because a fixed budget is wrong at both ends: one edit in
+/// `-x` reaches every other single-letter flag on the page, while three in
+/// `--strip-components` is still obviously the same flag. A quarter of the
+/// length, capped, so a short flag has to be nearly right and a long one
+/// has room to be mistyped.
+fn edit_budget(length: usize) -> usize {
+    (length / 4).min(3)
+}
+
+/// Levenshtein distance, two rows at a time.
+///
+/// By hand rather than by dependency: it is called with one page's flags, in
+/// the branch where nothing matched exactly, and it is fifteen lines.
+fn edit_distance(left: &str, right: &str) -> usize {
+    let right: Vec<char> = right.chars().collect();
+    let mut previous: Vec<usize> = (0..=right.len()).collect();
+    let mut current = vec![0; right.len() + 1];
+    for (i, from) in left.chars().enumerate() {
+        current[0] = i + 1;
+        for (j, to) in right.iter().enumerate() {
+            let substitute = previous[j] + usize::from(from != *to);
+            current[j + 1] = substitute.min(previous[j + 1] + 1).min(current[j] + 1);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[right.len()]
+}
+
+/// Escape the wildcards SQLite's `LIKE` would otherwise read as syntax.
+///
+/// A page name can contain `_`, which `LIKE` treats as "any character", so
+/// completing `ssh_` would offer `sshd` as well. `%` and the escape
+/// character itself get the same treatment.
+fn like_prefix(prefix: &str) -> String {
+    let mut out = String::with_capacity(prefix.len());
+    for ch in prefix.chars() {
+        if matches!(ch, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edit_budget_is_strict_on_short_flags_and_loose_on_long_ones() {
+        // One edit in `-x` would reach every other single-letter flag on the
+        // page, so a short flag has to be nearly right.
+        assert_eq!(edit_budget("x".chars().count()), 0);
+        assert_eq!(edit_budget("la".chars().count()), 0);
+        assert_eq!(edit_budget("bwlimit".chars().count()), 1);
+        assert_eq!(edit_budget("strip-components".chars().count()), 3);
+        // And the cap holds, however long the flag is.
+        assert_eq!(edit_budget(400), 3);
+    }
+
+    #[test]
+    fn edit_distance_counts_the_mistakes_flags_actually_get() {
+        assert_eq!(edit_distance("bwlimit", "bwlimit"), 0);
+        // One character too many, which is the commonest way to get a flag
+        // wrong and the case containment alone could not see.
+        assert_eq!(edit_distance("bwlimits", "bwlimit"), 1);
+        assert_eq!(edit_distance("stripcomponents", "strip-components"), 1);
+        assert_eq!(edit_distance("no-pagr", "no-pager"), 1);
+        // Empty on either side is the length of the other.
+        assert_eq!(edit_distance("", "abc"), 3);
+        assert_eq!(edit_distance("abc", ""), 3);
+    }
 
     fn page(name: &str, summary: &str) -> ManPage {
         man_parser::ManParser::new()
