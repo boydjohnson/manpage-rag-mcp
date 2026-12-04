@@ -5047,3 +5047,152 @@ convention from knowledge of which retriever answered. That duplication is
 §14.5 showing up as a maintenance fact rather than a measurement, and it is
 the part of the cheap fix worth doing regardless of whether a gate ever
 comes out of it.
+
+## 23. The reranker boundary, before the model
+
+§22 ended with the cross-encoder as the only remaining candidate for an
+absolute match-quality signal, and with the note that whether it carries one
+is the next measurement rather than the next assumption. The weights are
+87 MiB that have to be fetched. The boundary they will arrive behind does
+not, and writing it first is the same bargain `semantic.rs` was written
+under: the shape of the contract is a design question, the model is a
+measurement, and conflating them is how a knob nobody measured gets
+installed.
+
+So `crates/man-index/src/rerank.rs` exists with no model behind it, four
+properties of the wiring gated by tests, and the download still unmade.
+
+### 23.1 The contract is stronger than the embedder's, deliberately
+
+`SemanticHit::score` promises "whatever scale the retriever uses". That
+weakness is not a small untidiness — it is the direct cause of three
+findings. It forced `confidence()` to min-max within a list, which §14
+measured as making fusion *worse*; it meant the shipped configuration reads
+no similarity value at all (`score_weight: 0.0`); and §22 found that the one
+quantity the pipeline could have calibrated on does not separate answered
+cases from unanswered ones.
+
+`Judgment::relevance` therefore promises the opposite: bounded to
+`0.0..=1.0`, higher better, **comparable across queries**. A reranker that
+cannot answer on an absolute scale should not implement the trait, and
+saying so in the contract is cheaper than discovering it in a sweep.
+
+Bounded rather than a raw logit for two reasons, and the second is not
+obvious. A caller comparing two queries' answers needs the same scale under
+both, which is the whole point. But the relevance is also multiplied by the
+page prior downstream, and a quantity that could go negative would make a
+*preferred* page rank below a disliked one on the same evidence — the prior
+would inverted itself silently on exactly the hits it was meant to promote.
+
+### 23.2 Two tiers, because the two scores are not the same quantity
+
+The rerank step sits in `search` immediately after `chunks_by_id` and before
+the `limit` is taken. Earlier is impossible — it needs the passage text,
+which nothing has fetched until then. Later is pointless — deciding which
+candidates survive the cut is what it is for.
+
+What it does *not* do is produce one number to sort everything by. A
+relevance from a cross-encoder and a fused RRF score are not commensurable;
+§22 is precisely the finding that this system has no scale both can be read
+on. Mixing them in a single sort would be arithmetic on two different units,
+and it would look like it worked.
+
+So the ranking carries a tier. Judged candidates rank above unjudged ones,
+and within each tier the existing order stands — relevance inside the
+window, fused score outside it. The cost is explicit: a reranker that judges
+every candidate irrelevant still puts them above the fused tail, because the
+tier says "this was judged", not "this is good". That is the right failure
+while `relevance` has no measured threshold, and the moment §22's open
+question is answered the threshold goes here, not into the sort.
+
+It also makes a window shorter than the fused list a meaningful thing to
+configure rather than a silent truncation.
+
+### 23.3 The window belongs to the reranker
+
+`Reranker::window()` is the reranker's own declaration of how many
+candidates it is worth handing, and zero means "do not call me" — which is
+what makes `NoReranking` free rather than merely cheap. A no-op that still
+walked the window and copied passage text would make a checkout without
+weights pay for a feature it does not have, and the early return on a
+zero window is where that is enforced.
+
+Being precise about what the tests show: `without_a_reranker_search_is_
+untouched` gates that the *answer* is byte-identical without a reranker,
+which is the property a caller can observe. It does not observe that no
+passage was copied — nothing from outside can see that — and the unit test
+asserting `NoReranking::window() == 0` is the whole of the evidence for the
+cost claim. A reranker that reported a window and then did nothing would
+pass the first test and fail the intent of the second.
+
+On the live corpus the change is score-neutral, which is the claim that
+actually matters: 74 labelled cases, 77.0% recall at 6 and 0.587 MRR, the
+same figures §3.7.4's table records for the shipped configuration. The
+tier sort reduces to the old sort when every tier is zero, and the index
+agrees.
+
+The number lives with the reranker because the cost is the reranker's. A
+cross-encoder pays per pair, and §18.4's recoverable cases sit as deep as
+semantic rank 207 inside a fetched window of 192 — so the depth that buys
+recall and the depth that costs latency are the same number, which is
+exactly the kind of number that has to be measured rather than chosen.
+
+Passages are clipped at `PASSAGE_CHARS = 2_000` and lead with the heading.
+The clip does not bound what the model sees — a cross-encoder truncates at a
+few hundred tokens of its own accord — it bounds *this* side, where
+`tar(1)`'s 25 KB `OPTIONS` would otherwise be copied once per candidate and
+thrown away. The heading goes first because it is a strong and almost free
+relevance cue: §18.2 found the plain-language query's nearest chunk inside a
+page was usually its `EXAMPLES`, and `EXAMPLES` against `OPTIONS` against
+`BUGS` decides a great deal about whether a chunk answers a question.
+
+### 23.4 What is gated without weights
+
+Four properties, all of them this side of the boundary, all gated with a
+test reranker that has no opinions beyond the ones the test gives it — the
+same bargain `Hostile` strikes for the embedder.
+
+  * A judged candidate leads, and the unjudged ones keep their fused order
+    among themselves.
+  * **Declining costs nothing.** A reranker may return fewer judgments than
+    it was given passages; the caller matches on `chunk_id` and leaves an
+    unjudged candidate where it was. This is not politeness. It is what lets
+    a reranker refuse a passage it cannot encode — §18.5's chunk that is
+    entirely a table of indent units — without silently dropping it from the
+    answer.
+  * The window bounds what is offered, and a candidate outside it cannot be
+    promoted. Gated in both directions, because a reranker that quietly
+    judged the whole fused list would make `window()` a lie and the latency
+    curve unmeasurable.
+  * A judgment for a passage that was never offered is dropped rather than
+    trusted. A fabricated id reaching `ranked` would be looked up in `rows`,
+    miss, and silently *shorten* the answer — a wrong result that looks like
+    a thin corpus.
+
+The last two are the ones worth having before the model rather than after.
+Both failure modes are invisible in a mean: one produces a slightly worse
+ranking, the other a slightly shorter list, and neither throws.
+
+### 23.5 What is published, and what is still unknown
+
+`man://index/stats` gains `rerank_model`, absent when no reranker is
+attached. §20 is the reason: a caller comparing two sessions' scores has no
+other way to tell whether the numbers came from the same stage of the
+pipeline, and "the fused order was the final order" is a fact about the run
+that nothing else reports. It is filled per process and never written to
+disk, because a reranker is attached per process.
+
+What is not known is everything the model decides.
+`cross-encoder/ms-marco-MiniLM-L-6-v2` is 91,011,230 bytes of ONNX plus a
+0.7 MiB tokenizer, and nothing has been fetched. Until it has:
+
+  * whether `relevance` separates answered from unanswered cases, which is
+    §22's open question and the reason any of this exists;
+  * what `window()` should be, which §18.4 bounds at about 3 of 9 recoverable
+    and says nothing about per-pair cost on this machine;
+  * whether burn-onnx can take the graph at all, which is a codegen question
+    and not a retrieval one.
+
+The boundary is written so that each of those is a measurement against
+something that already compiles and is already tested, rather than a change
+to the search path made while also debugging a model.

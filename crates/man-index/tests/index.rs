@@ -2144,3 +2144,238 @@ fn a_heading_filter_holds_and_tolerates_the_callers_spelling() -> anyhow::Result
     );
     Ok(())
 }
+
+/// A reranker whose judgments are written by the test.
+///
+/// The real one is 87 MiB of weights and a measurement nobody has made yet
+/// (DESIGN.md §22). What the wiring has to be right about is independent of
+/// the model: that the window bounds what is offered, that a passage carries
+/// its heading, that a judged candidate outranks an unjudged one, and that
+/// declining a passage costs nothing. All four are properties of this side
+/// of the boundary, so they are gated with a reranker that has no opinions
+/// beyond the ones the test gives it — the same bargain [`Hostile`] strikes
+/// for the embedder.
+struct Judge {
+    /// Relevance to return, per chunk id. An id absent from this map is
+    /// declined: offered and not judged.
+    verdicts: std::collections::HashMap<String, f32>,
+    /// Judgments for ids that were never offered, to prove they are dropped.
+    fabricated: Vec<(String, f32)>,
+    window: usize,
+    /// Every call's passages, in the order they were offered.
+    seen: std::sync::Mutex<Vec<Vec<man_index::rerank::Passage>>>,
+}
+
+impl Judge {
+    fn new(window: usize, verdicts: &[(&str, f32)]) -> Self {
+        Self {
+            verdicts: verdicts
+                .iter()
+                .map(|(id, score)| ((*id).to_string(), *score))
+                .collect(),
+            fabricated: Vec::new(),
+            window,
+            seen: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn fabricating(mut self, chunk_id: &str, relevance: f32) -> Self {
+        self.fabricated.push((chunk_id.to_string(), relevance));
+        self
+    }
+
+    fn offered(&self) -> Vec<Vec<man_index::rerank::Passage>> {
+        self.seen.lock().expect("not poisoned").clone()
+    }
+}
+
+/// The index owns its reranker, so the test keeps a handle through this.
+struct SharedJudge(std::sync::Arc<Judge>);
+
+impl man_index::rerank::Reranker for SharedJudge {
+    fn judge(
+        &self,
+        _query: &str,
+        passages: &[man_index::rerank::Passage],
+    ) -> man_index::Result<Vec<man_index::rerank::Judgment>> {
+        self.0
+            .seen
+            .lock()
+            .expect("not poisoned")
+            .push(passages.to_vec());
+        let mut judgments: Vec<man_index::rerank::Judgment> = passages
+            .iter()
+            .filter_map(|passage| {
+                self.0.verdicts.get(&passage.chunk_id).map(|relevance| {
+                    man_index::rerank::Judgment {
+                        chunk_id: passage.chunk_id.clone(),
+                        relevance: *relevance,
+                    }
+                })
+            })
+            .collect();
+        judgments.extend(self.0.fabricated.iter().map(|(chunk_id, relevance)| {
+            man_index::rerank::Judgment {
+                chunk_id: chunk_id.clone(),
+                relevance: *relevance,
+            }
+        }));
+        Ok(judgments)
+    }
+
+    fn window(&self) -> usize {
+        self.0.window
+    }
+
+    fn is_ready(&self) -> bool {
+        true
+    }
+
+    fn model_id(&self) -> Option<String> {
+        Some("test-judge".to_string())
+    }
+}
+
+/// The hits of one query, as chunk ids, under whatever reranker is given.
+fn reranked(
+    dir: &Path,
+    query: &str,
+    reranker: Box<dyn man_index::rerank::Reranker>,
+) -> anyhow::Result<Vec<String>> {
+    let index = ManIndex::open(dir)?.with_reranker(reranker);
+    Ok(index
+        .search(&SearchRequest::new(query).with_limit(6))?
+        .into_iter()
+        .map(|hit| hit.chunk_id)
+        .collect())
+}
+
+#[test]
+fn a_judged_candidate_outranks_the_fused_order_and_the_rest_survive() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    let query = "verbose output file name";
+    let baseline = fixture.chunk_ids(SearchRequest::new(query).with_limit(6));
+    assert!(
+        baseline.len() >= 3,
+        "need a window to reorder: {baseline:?}"
+    );
+
+    // Judge exactly one candidate — the one the fused order put last — and
+    // decline every other. Declining is the interesting half: the reranker
+    // is the only thing in the pipeline allowed to say nothing about a
+    // passage, and saying nothing must not remove it.
+    let last = baseline.last().expect("non-empty").clone();
+    let judge = std::sync::Arc::new(Judge::new(usize::MAX, &[(last.as_str(), 0.9)]));
+    let hits = reranked(
+        &fixture.index_dir(),
+        query,
+        Box::new(SharedJudge(std::sync::Arc::clone(&judge))),
+    )?;
+
+    assert_eq!(
+        hits.first(),
+        Some(&last),
+        "the judged candidate should lead: {hits:?}"
+    );
+    let mut before: Vec<&String> = baseline.iter().collect();
+    before.sort();
+    let mut after: Vec<&String> = hits.iter().collect();
+    after.sort();
+    assert_eq!(before, after, "declining a passage must lose no hits");
+    // The unjudged ones keep their fused order among themselves, below the
+    // judged one. Nothing reorders a tier internally.
+    let unjudged: Vec<&String> = hits.iter().filter(|id| **id != last).collect();
+    let fused: Vec<&String> = baseline.iter().filter(|id| **id != last).collect();
+    assert_eq!(unjudged, fused, "the unjudged tier should be untouched");
+
+    // And the passage it judged led with its heading, not with the body.
+    let offered = judge.offered();
+    assert_eq!(offered.len(), 1, "one query, one call");
+    let passage = offered[0]
+        .iter()
+        .find(|passage| passage.chunk_id == last)
+        .expect("the judged candidate was offered");
+    let heading = passage
+        .text
+        .split('\n')
+        .next()
+        .expect("a first line")
+        .to_string();
+    assert!(
+        heading.chars().all(|c| !c.is_lowercase()),
+        "a heading, not a body line: {heading:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_window_bounds_what_is_offered() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    let query = "verbose output file name";
+    let baseline = fixture.chunk_ids(SearchRequest::new(query).with_limit(6));
+
+    let judge = std::sync::Arc::new(Judge::new(2, &[]));
+    reranked(
+        &fixture.index_dir(),
+        query,
+        Box::new(SharedJudge(std::sync::Arc::clone(&judge))),
+    )?;
+    let offered = judge.offered();
+    assert_eq!(offered[0].len(), 2, "window 2 should offer 2 passages");
+    assert_eq!(
+        offered[0][0].chunk_id, baseline[0],
+        "and offer the head of the fused order, not an arbitrary pair"
+    );
+
+    // A candidate outside the window cannot be promoted, because it is
+    // never seen. That is the cost the window buys latency with, and it is
+    // worth gating: a reranker that silently judged the whole fused list
+    // would make `window()` a lie and the latency curve unmeasurable.
+    let outside = baseline.last().expect("non-empty").clone();
+    let judge = std::sync::Arc::new(Judge::new(2, &[(outside.as_str(), 1.0)]));
+    let hits = reranked(
+        &fixture.index_dir(),
+        query,
+        Box::new(SharedJudge(std::sync::Arc::clone(&judge))),
+    )?;
+    assert_eq!(hits, baseline, "nothing outside the window moved: {hits:?}");
+    Ok(())
+}
+
+#[test]
+fn a_judgment_for_a_passage_that_was_never_offered_is_dropped() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    let query = "verbose output file name";
+    let baseline = fixture.chunk_ids(SearchRequest::new(query).with_limit(6));
+
+    let judge = Judge::new(usize::MAX, &[]).fabricating("no-such-chunk", 1.0);
+    let hits = reranked(
+        &fixture.index_dir(),
+        query,
+        Box::new(SharedJudge(std::sync::Arc::new(judge))),
+    )?;
+    assert_eq!(
+        hits, baseline,
+        "an id nobody offered must not enter the ranking: {hits:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn without_a_reranker_search_is_untouched() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    for query in [
+        "verbose output file name",
+        "--strip-components",
+        "copy a directory to another machine",
+    ] {
+        let baseline = fixture.chunk_ids(SearchRequest::new(query).with_limit(6));
+        let hits = reranked(
+            &fixture.index_dir(),
+            query,
+            Box::new(man_index::rerank::NoReranking),
+        )?;
+        assert_eq!(hits, baseline, "{query}: {hits:?}");
+    }
+    Ok(())
+}

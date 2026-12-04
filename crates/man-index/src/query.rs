@@ -290,6 +290,11 @@ pub struct IndexStats {
     /// Page count per section, highest first.
     pub per_section: Vec<(String, usize)>,
     pub embedding_model: Option<String>,
+    /// The reranking model, where one is attached. Absent means the fused
+    /// order is the final order — which is the honest thing to publish,
+    /// because a caller comparing two sessions' scores has no other way to
+    /// tell whether the numbers came from the same stage of the pipeline.
+    pub rerank_model: Option<String>,
     /// Seconds since the Unix epoch.
     pub updated_at: Option<i64>,
 }

@@ -1562,6 +1562,10 @@ PRAGMA foreign_keys = ON;
             confines_lexically: false,
             per_section,
             embedding_model: self.get_meta("embedding_model")?,
+            // The reranker's, likewise: a reranker is attached per process
+            // and nothing about it is written to disk, so this store has
+            // nothing to say about one.
+            rerank_model: None,
             updated_at: self
                 .get_meta("updated_at")?
                 .and_then(|value| value.parse().ok()),

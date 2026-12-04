@@ -17,6 +17,7 @@ pub mod lexical;
 pub mod meta;
 pub mod prior;
 pub mod query;
+pub mod rerank;
 pub mod rrf;
 pub mod schema;
 pub mod semantic;
@@ -158,6 +159,7 @@ pub struct ManIndex {
     meta: MetaStore,
     lexical: LexicalIndex,
     semantic: Box<dyn SemanticIndex>,
+    reranker: Box<dyn rerank::Reranker>,
     parser: ManParser,
     fusion: rrf::Fusion,
     prior: prior::Prior,
@@ -180,6 +182,7 @@ impl ManIndex {
             meta,
             lexical,
             semantic: Box::new(NoSemantics),
+            reranker: Box::new(rerank::NoReranking),
             parser: ManParser::new(),
             fusion: rrf::Fusion::default(),
             prior: prior::Prior::default(),
@@ -190,6 +193,22 @@ impl ManIndex {
     pub fn with_semantic(mut self, semantic: Box<dyn SemanticIndex>) -> Self {
         self.semantic = semantic;
         self
+    }
+
+    /// Attach a reranker over the fused window. Without one, the fused
+    /// order stands — see [`rerank`] for what the reranker is for, which is
+    /// not primarily reordering.
+    pub fn with_reranker(mut self, reranker: Box<dyn rerank::Reranker>) -> Self {
+        self.reranker = reranker;
+        self
+    }
+
+    pub fn set_reranker(&mut self, reranker: Box<dyn rerank::Reranker>) {
+        self.reranker = reranker;
+    }
+
+    pub fn reranker(&self) -> &dyn rerank::Reranker {
+        self.reranker.as_ref()
     }
 
     /// Replace the fusion rule: `k`, the per-list weights, and how ties are
@@ -1077,6 +1096,53 @@ impl ManIndex {
         Ok(report)
     }
 
+    /// Ask the reranker to judge the head of the fused window.
+    ///
+    /// Returns relevance by chunk id for the candidates it judged, and an
+    /// empty map when there is no reranker — in which case nothing is
+    /// fetched, nothing is copied and the fused order stands untouched,
+    /// which is the property [`rerank::NoReranking`] exists to guarantee.
+    ///
+    /// `candidates` is in fused order, so the window is its prefix. A
+    /// candidate whose row is missing (deleted since the last commit) is
+    /// skipped rather than offered, because the reranker would have nothing
+    /// to judge; it does not consume a slot of the window, since the window
+    /// bounds the work the reranker does and a row that is not there is no
+    /// work.
+    fn judge(
+        &self,
+        query: &str,
+        candidates: &[String],
+        rows: &std::collections::HashMap<String, meta::ChunkRow>,
+    ) -> Result<std::collections::HashMap<String, f32>> {
+        let window = self.reranker.window();
+        if window == 0 || candidates.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let passages: Vec<rerank::Passage> = candidates
+            .iter()
+            .filter_map(|chunk_id| rows.get(chunk_id))
+            .take(window)
+            .map(|row| rerank::Passage::clipped(&row.chunk_id, &row.heading, &row.body))
+            .collect();
+        if passages.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let judgments = self.reranker.judge(query, &passages)?;
+        // A judgment for something that was not offered is dropped rather
+        // than trusted. It would have to come from a reranker inventing a
+        // chunk id, and a fabricated id that reached `ranked` would be
+        // looked up in `rows`, miss, and silently shorten the answer — a
+        // wrong result that looks like a thin corpus.
+        let offered: std::collections::HashSet<&str> =
+            passages.iter().map(|p| p.chunk_id.as_str()).collect();
+        Ok(judgments
+            .into_iter()
+            .filter(|judgment| offered.contains(judgment.chunk_id.as_str()))
+            .map(|judgment| (judgment.chunk_id, judgment.relevance))
+            .collect())
+    }
+
     /// `search_man`: hybrid ranked search over chunks.
     pub fn search(&self, request: &SearchRequest) -> Result<Vec<SearchHit>> {
         let limit = request.effective_limit();
@@ -1181,6 +1247,12 @@ impl ManIndex {
             rows.retain(|_, row| !Self::outside_request(row, request));
         }
 
+        // The rerank step sits here and nowhere else: it needs the passage
+        // text, which `chunks_by_id` has only just fetched, and it has to
+        // run before the `limit` is taken, because deciding which
+        // candidates survive that cut is the whole point.
+        let judged = self.judge(&request.query, &candidates, &rows)?;
+
         // The prior re-weights the fused score, so it can only reorder what
         // the retrievers already surfaced — a page neither list fetched
         // cannot be promoted into the answer by preferring its section.
@@ -1203,7 +1275,17 @@ impl ManIndex {
             std::collections::HashMap::new()
         };
 
-        let mut ranked: Vec<(String, f32)> = Vec::with_capacity(candidates.len());
+        // Judged candidates rank above unjudged ones, and the two are never
+        // compared on value. A relevance from a cross-encoder and a fused
+        // RRF score are not the same quantity — §22 is precisely the finding
+        // that the system has no scale both can be read on — so a
+        // comparison between them would be arithmetic on two different
+        // units. The tier is the honest answer: inside the window the
+        // reranker's judgment decides the order, and candidates it was not
+        // given keep their fused order *below* that, which is also what
+        // makes a reranker with a window shorter than the fused list a
+        // meaningful thing to configure.
+        let mut ranked: Vec<(u8, String, f32)> = Vec::with_capacity(candidates.len());
         for (chunk_id, score) in fused.into_iter().take(limit * self.fusion.over_fetch) {
             // A chunk deleted since the last commit can still be in the
             // lexical index; skip rather than fail the search.
@@ -1220,12 +1302,16 @@ impl ManIndex {
                 self.prior
                     .weight(&row.page_name, &row.section, &page_terms, cited)
             };
-            ranked.push((chunk_id, score * weight));
+            let (tier, score) = match judged.get(&chunk_id) {
+                Some(relevance) => (1, *relevance),
+                None => (0, score),
+            };
+            ranked.push((tier, chunk_id, score * weight));
         }
         ranked.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.0.cmp(&b.0))
+            b.0.cmp(&a.0)
+                .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| a.1.cmp(&b.1))
         });
 
         let mut terms: Vec<String> = text.split_whitespace().map(str::to_string).collect();
@@ -1234,7 +1320,7 @@ impl ManIndex {
         let mut hits = Vec::with_capacity(limit);
         let mut per_page: std::collections::HashMap<(String, man_parser::Section), usize> =
             std::collections::HashMap::new();
-        for (chunk_id, score) in ranked {
+        for (_, chunk_id, score) in ranked {
             if hits.len() == limit {
                 break;
             }
@@ -1459,6 +1545,7 @@ impl ManIndex {
         if stats.embedding_model.is_none() {
             stats.embedding_model = self.semantic.model_id();
         }
+        stats.rerank_model = self.reranker.model_id();
         stats.confines_lexically = self.lexical.confining();
         Ok(stats)
     }
