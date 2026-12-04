@@ -62,7 +62,10 @@ impl Fixture {
             .join("models/bge-small-en-v1.5/tokenizer.json");
         let store = VectorStore::open(&temp.path().join("vectors"), BgeSmall::new(&tokenizer)?)?;
         let mut index = ManIndex::open(temp.path().join("index"))?.with_semantic(Box::new(store));
-        index.reindex(&ReindexRequest::new().over(vec![root.clone()]), &mut |_, _| {})?;
+        index.reindex(
+            &ReindexRequest::new().over(vec![root.clone()]),
+            &mut |_, _| {},
+        )?;
         Ok(Self {
             _temp: temp,
             root,
@@ -141,10 +144,10 @@ fn editing_a_page_replaces_its_vectors() -> anyhow::Result<()> {
         "Reticulate the splines.",
     );
     std::fs::write(fixture.root.join("man1").join("rsync.1"), &replaced)?;
-    let report =
-        fixture
-            .index
-            .reindex(&ReindexRequest::new().over(vec![fixture.root.clone()]), &mut |_, _| {})?;
+    let report = fixture.index.reindex(
+        &ReindexRequest::new().over(vec![fixture.root.clone()]),
+        &mut |_, _| {},
+    )?;
     assert_eq!(report.updated, 1, "{report:?}");
 
     let hits = fixture.search("reticulate the splines");
@@ -203,10 +206,10 @@ fn deleting_a_page_takes_its_vectors_with_it() -> anyhow::Result<()> {
     );
 
     std::fs::remove_file(fixture.root.join("man1").join("rsync.1"))?;
-    let report =
-        fixture
-            .index
-            .reindex(&ReindexRequest::new().over(vec![fixture.root.clone()]), &mut |_, _| {})?;
+    let report = fixture.index.reindex(
+        &ReindexRequest::new().over(vec![fixture.root.clone()]),
+        &mut |_, _| {},
+    )?;
     assert_eq!(report.removed, 1, "{report:?}");
 
     // A vector that outlives its chunk keeps answering for text that is no

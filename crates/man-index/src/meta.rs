@@ -362,7 +362,11 @@ impl MetaStore {
         );
         let mut statement = self.conn.prepare(&sql)?;
         let mut values: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(content.to_string())];
-        values.extend(scope.iter().map(|id| Box::new(*id) as Box<dyn rusqlite::ToSql>));
+        values.extend(
+            scope
+                .iter()
+                .map(|id| Box::new(*id) as Box<dyn rusqlite::ToSql>),
+        );
         let rows = statement.query_map(rusqlite::params_from_iter(values.iter()), |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -590,14 +594,25 @@ impl MetaStore {
     /// page of its own to insert. Storing the fingerprint anyway is what
     /// lets the next pass skip the file instead of reading and hashing it
     /// again to reach the same conclusion.
+    ///
+    /// Upserted rather than `INSERT OR REPLACE`d, and for the same reason
+    /// [`Self::put_environment`] is: `pages.path` references this table and
+    /// cascades on delete, and `REPLACE` is a delete. Refreshing the
+    /// fingerprint of a file whose page is staying exactly where it is would
+    /// otherwise take the page with it, and the claims written against it
+    /// next would fail a foreign key — which is how the reclaim path found
+    /// this out.
     pub fn touch_file(
         transaction: &rusqlite::Transaction<'_>,
         file: &ManFile,
         indexed_at: i64,
     ) -> Result<()> {
         transaction.execute(
-            "INSERT OR REPLACE INTO files (path, root, size, mtime, indexed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO files (path, root, size, mtime, indexed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(path) DO UPDATE SET
+                 root = excluded.root, size = excluded.size,
+                 mtime = excluded.mtime, indexed_at = excluded.indexed_at",
             params![
                 file.path.to_string_lossy(),
                 file.root.to_string_lossy(),

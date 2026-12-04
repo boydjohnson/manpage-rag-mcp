@@ -176,9 +176,8 @@ impl ManIndex {
         })?;
         let meta = MetaStore::open(&dir.join("meta.db"))?;
         let mut lexical = LexicalIndex::open(&dir.join("tantivy"))?;
-        lexical.set_confining(
-            meta.get_meta(LEXICAL_SCHEME)?.as_deref() == Some(LEXICAL_ENV_SCHEME),
-        );
+        lexical
+            .set_confining(meta.get_meta(LEXICAL_SCHEME)?.as_deref() == Some(LEXICAL_ENV_SCHEME));
         Ok(Self {
             dir,
             meta,
@@ -430,12 +429,11 @@ impl ManIndex {
                 all
             }
             Some(name) => {
-                let env = envs
-                    .iter()
-                    .find(|env| env.name == name)
-                    .ok_or_else(|| Error::NoSuchEnvironment {
+                let env = envs.iter().find(|env| env.name == name).ok_or_else(|| {
+                    Error::NoSuchEnvironment {
                         name: name.to_string(),
-                    })?;
+                    }
+                })?;
                 // A scoped pass folds against the database rather than
                 // against the pages it discovered, because the identical
                 // page it would have folded into may be outside the scope.
@@ -570,81 +568,23 @@ impl ManIndex {
 
             let mut names = group.names.clone();
             for (_, name, section) in &keys {
-                if !names
-                    .iter()
-                    .any(|(seen, at)| seen == name && at == section)
-                {
+                if !names.iter().any(|(seen, at)| seen == name && at == section) {
                     names.push((name.clone(), section.clone()));
                 }
             }
             aliases.push(names);
         }
 
-        let mut todo = Vec::new();
         let mut stale_chunks: Vec<String> = Vec::new();
 
-        for (at, group) in resolved.groups.iter().enumerate() {
-            let path = group.file.path.to_string_lossy().to_string();
-            match self.meta.fingerprint(&path)? {
-                Some((size, mtime))
-                    if !force
-                        && group.file.looks_unchanged(size, mtime)
-                        && !group.content.is_empty()
-                        && self
-                            .meta
-                            .claim_digest_of_content(&group.content)?
-                            .as_deref()
-                            == Some(&digests[at]) =>
-                {
-                    report.skipped += 1;
-                }
-                Some(_) => {
-                    stale_chunks.extend(self.meta.chunk_ids_for_path(&path)?);
-                    report.updated += 1;
-                    todo.push((at, path));
-                }
-                None => {
-                    report.indexed += 1;
-                    todo.push((at, path));
-                }
-            }
-        }
-
-        // Which of the pages still to write are a byte-identical copy of one
-        // already indexed outside the roots this pass walked.
+        // What this pass has to take out, which is two different questions,
+        // and both have to be answered before anything is decided: a page
+        // the pass is about to remove is not a page another page may fold
+        // into.
         //
-        // The database's half of §3.4's content fold, and *only* for what is
-        // outside the walk. Inside it the in-memory fold is authoritative:
-        // it saw every copy at once and collapsed them into one group, so a
-        // page `page_by_content` returns from a walked root is either this
-        // group's own previous row or a row this pass is about to remove —
-        // either way it is being rewritten, and folding into it would be
-        // claiming against a page_id that is on its way out. A full pass
-        // walks everything, so it never folds here at all.
-        let mut folds: std::collections::HashMap<usize, (i64, Vec<String>)> =
-            std::collections::HashMap::new();
-        if scoped {
-            for (at, _) in &todo {
-                let content = &resolved.groups[*at].content;
-                if content.is_empty() {
-                    continue;
-                }
-                let Some((page_id, held_at)) = self.meta.page_by_content(content)? else {
-                    continue;
-                };
-                if walked.iter().any(|root| under(&held_at, root)) {
-                    continue;
-                }
-                folds.insert(*at, (page_id, self.meta.chunk_ids_for_page(page_id)?));
-            }
-        }
-        report.folded = folds.len();
-
-        // What this pass has to take out, which is two different questions.
-        //
-        // A scoped pass may only answer either one for what it could have
-        // seen: every other indexed path belongs to an environment it never
-        // looked for, and absence from a pass that did not look is not
+        // A scoped pass may only answer either question for what it could
+        // have seen. Every other indexed path belongs to an environment it
+        // never looked for, and absence from a pass that did not look is not
         // evidence of anything.
         let in_scope = |path: &str| !scoped || walked.iter().any(|root| under(path, root));
 
@@ -677,6 +617,86 @@ impl ManIndex {
                 stale_chunks.extend(self.meta.chunk_ids_for_path(&path)?);
                 orphans.push(path);
             }
+        }
+
+        // Pages whose content this index already holds, and where.
+        //
+        // The database's half of §3.4's content fold. The fold itself sees
+        // the whole corpus at once and so needs no help; what it cannot see
+        // is the index — and there are two ways a page's content can already
+        // be in there.
+        //
+        // Under *another* path, which is the copied tree a scoped pass was
+        // built for: the byte-identical page it would have folded into sits
+        // outside the roots it walked.
+        //
+        // Or under *this* path, unchanged, with only the set of names
+        // claiming it having moved — a symlink appeared beside it, a `.so`
+        // stub now folds into it, an environment was registered that can see
+        // it. Nothing about the page's text is different, so its chunks and
+        // its vectors are already right, down to the ids, which are hashes
+        // of that text. Re-inserting the page would re-chunk it and put
+        // 2,509 pages through the embedding model to compute vectors
+        // identical to the ones being thrown away. That was three quarters
+        // of a quarter-hour in §10.5's table, and it is the open item §3.7
+        // recorded and did not fix.
+        //
+        // Either way the write is the same: replace the claims, rewrite the
+        // lexical documents, and leave the text alone. A page the pass is
+        // about to remove is not eligible — claiming against a page_id on
+        // its way out — unless it is removing it in order to write this very
+        // page back, which is the `held == path` case.
+        let reusable = |path: &str, held: &str| {
+            held == path || (!gone.iter().any(|p| p == held) && !orphans.iter().any(|p| p == held))
+        };
+
+        let mut todo = Vec::new();
+        let mut folds: std::collections::HashMap<usize, (i64, Vec<String>)> =
+            std::collections::HashMap::new();
+
+        for (at, group) in resolved.groups.iter().enumerate() {
+            let path = group.file.path.to_string_lossy().to_string();
+            let unchanged = !group.content.is_empty()
+                && self
+                    .meta
+                    .claim_digest_of_content(&group.content)?
+                    .as_deref()
+                    == Some(&digests[at]);
+            if let Some((size, mtime)) = self.meta.fingerprint(&path)?
+                && !force
+                && group.file.looks_unchanged(size, mtime)
+                && unchanged
+            {
+                report.skipped += 1;
+                continue;
+            }
+
+            // `force` is "read it all again and mean it", so it does not
+            // take this path: a caller who forces a reindex is asking for
+            // the vectors to be rebuilt, which is the one thing folding
+            // declines to do.
+            let held = if force || group.content.is_empty() {
+                None
+            } else {
+                self.meta.page_by_content(&group.content)?
+            };
+            if let Some((page_id, held_at)) = held
+                && reusable(&path, &held_at)
+            {
+                report.folded += 1;
+                folds.insert(at, (page_id, self.meta.chunk_ids_for_page(page_id)?));
+                todo.push((at, path));
+                continue;
+            }
+
+            match self.meta.fingerprint(&path)? {
+                Some(_) => {
+                    stale_chunks.extend(self.meta.chunk_ids_for_path(&path)?);
+                    report.updated += 1;
+                }
+                None => report.indexed += 1,
+            }
+            todo.push((at, path));
         }
 
         let mut writer = self.lexical.writer()?;

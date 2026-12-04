@@ -7,9 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use man_index::ManIndex;
-use man_index::query::{
-    FlagRequest, ReindexRequest, SearchRequest, SectionFilter, SectionRequest,
-};
+use man_index::query::{FlagRequest, ReindexRequest, SearchRequest, SectionFilter, SectionRequest};
 
 const TAR: &str = r#".Dd April 23, 2024
 .Dt TAR 1
@@ -506,15 +504,21 @@ fn a_shadowed_duplicate_is_indexed_once_and_reported() -> anyhow::Result<()> {
     std::fs::write(other.join("man1").join("tar.1"), TAR)?;
 
     let roots = vec![fixture.root.clone(), other.clone()];
-    let report = fixture.index.reindex(&ReindexRequest::new().over(roots.clone()).forced(true), &mut |_, _| {})?;
+    let report = fixture.index.reindex(
+        &ReindexRequest::new().over(roots.clone()).forced(true),
+        &mut |_, _| {},
+    )?;
     assert_eq!(report.shadowed, 1, "{report:?}");
     assert_eq!(fixture.index.stats()?.pages, 6, "{report:?}");
 
     // Precedence is manpath order, so putting the other root first hands it
     // the page — exactly what `man tar` would show.
-    let report = fixture
-        .index
-        .reindex(&ReindexRequest::new().over(vec![other, fixture.root.clone()]).forced(true), &mut |_, _| {})?;
+    let report = fixture.index.reindex(
+        &ReindexRequest::new()
+            .over(vec![other, fixture.root.clone()])
+            .forced(true),
+        &mut |_, _| {},
+    )?;
     assert_eq!(report.shadowed, 1, "{report:?}");
     Ok(())
 }
@@ -863,7 +867,10 @@ fn progress_is_reported_during_a_build() -> anyhow::Result<()> {
     let mut index = ManIndex::open(temp.path().join("index"))?;
 
     let mut calls: Vec<(usize, usize)> = Vec::new();
-    index.reindex(&ReindexRequest::new().over(vec![root]), &mut |done, total| calls.push((done, total)))?;
+    index.reindex(
+        &ReindexRequest::new().over(vec![root]),
+        &mut |done, total| calls.push((done, total)),
+    )?;
 
     let last = calls.last().copied().expect("progress was reported");
     assert_eq!(last.0, last.1, "progress did not finish at the total");
@@ -888,9 +895,16 @@ fn body_text_is_not_stored_twice() -> anyhow::Result<()> {
         found_in.is_empty(),
         "body prose was stored in the lexical index: {found_in:?}"
     );
+    // The WAL is read first, and the order is load-bearing. A committed write
+    // lands in the WAL and a checkpoint later moves it into the database file;
+    // it never travels the other way. Reading the database first leaves a
+    // window where a checkpoint between the two reads hides the bytes from
+    // both — absent from the database when that was read, gone from the WAL by
+    // the time this read it. Reading the WAL first cannot lose: either it is
+    // still there, or it has already reached the file this checks next.
     assert!(
-        contains(&fixture.index.directory().join("meta.db"), needle)?
-            || wal_contains(fixture.index.directory(), needle)?,
+        wal_contains(fixture.index.directory(), needle)?
+            || contains(&fixture.index.directory().join("meta.db"), needle)?,
         "body prose is missing from the metadata store"
     );
     Ok(())
@@ -1011,8 +1025,13 @@ fn a_new_stub_names_its_target_without_the_target_changing() -> anyhow::Result<(
     // The stub is not a page of its own, and gzip.1 is byte-for-byte what it
     // was — so a reindex that asked only about fingerprints would skip the
     // one page there is, index nothing, and lose the name altogether.
-    assert_eq!(report.indexed, 0, "{report:?}");
-    assert_eq!(report.updated, 1, "{report:?}");
+    //
+    // It is `folded` rather than `updated` because the page's *text* did not
+    // change, only the set of names claiming it: the claims are rewritten
+    // and the chunks and vectors, which are hashes of that text, are left
+    // where they are.
+    assert_eq!((report.indexed, report.updated), (0, 0), "{report:?}");
+    assert_eq!(report.folded, 1, "{report:?}");
     assert_eq!(report.aliases, 1, "{report:?}");
 
     let response = fixture
@@ -1261,8 +1280,7 @@ GNU tar saves many files together into a single tape or disk archive.
 Use wildcards when matching member names against the archive.
 "#;
 
-    let mut fixture =
-        Fixture::with_pages(&[("man1", "tar.1", TAR), ("man1", "rsync.1", RSYNC)])?;
+    let mut fixture = Fixture::with_pages(&[("man1", "tar.1", TAR), ("man1", "rsync.1", RSYNC)])?;
     let elsewhere = fixture.root.parent().unwrap().join("host-b").join("man");
     std::fs::create_dir_all(elsewhere.join("man1"))?;
     std::fs::write(elsewhere.join("man1").join("tar.1"), GNU_TAR)?;
@@ -1406,8 +1424,7 @@ Climb walks upwards from the working directory until it finds a marker.
 Stop at the first directory containing NAME.
 "#;
 
-    let mut fixture =
-        Fixture::with_pages(&[("man1", "tar.1", TAR), ("man1", "rsync.1", RSYNC)])?;
+    let mut fixture = Fixture::with_pages(&[("man1", "tar.1", TAR), ("man1", "rsync.1", RSYNC)])?;
     // An alias on this host's tar, which only this host's tree knows about.
     // The folded page's lexical documents get rewritten from the *other*
     // tree's group, so this is the name that goes missing if the rewrite
@@ -1447,11 +1464,17 @@ Stop at the first directory containing NAME.
     let report = fixture.reindex_with(ReindexRequest::new().in_environment("host-b"))?;
     assert_eq!(report.scope.as_deref(), Some("host-b"));
     assert_eq!(
-        (report.indexed, report.folded, report.removed, report.skipped),
-        (2, 1, 0, 0),
-        "one new page and one byte-identical copy, and nothing removed: \
-         this host's own pages were never looked for, so their absence from \
-         this pass is not evidence that they are gone — {report:?}"
+        (
+            report.indexed,
+            report.folded,
+            report.removed,
+            report.skipped
+        ),
+        (1, 1, 0, 0),
+        "one new page, one byte-identical copy folded into the page already \
+         here, and nothing removed: this host's own pages were never looked \
+         for, so their absence from this pass is not evidence that they are \
+         gone — {report:?}"
     );
     // Two pages written, one of which folded, so only one page row appeared.
     assert_eq!(fixture.index.stats()?.pages, 3);
@@ -1529,7 +1552,11 @@ Stop at the first directory containing NAME.
     // discovering that the scoped pass had left the corpus in a state only
     // a scoped pass could read.
     let full = fixture.reindex(false)?;
-    assert_eq!((full.indexed, full.updated, full.removed), (0, 0, 0), "{full:?}");
+    assert_eq!(
+        (full.indexed, full.updated, full.removed),
+        (0, 0, 0),
+        "{full:?}"
+    );
     assert_eq!(fixture.index.stats()?.pages, 3);
     assert!(
         fixture
@@ -1538,6 +1565,121 @@ Stop at the first directory containing NAME.
             .is_some()
     );
     Ok(())
+}
+
+/// A name appearing beside a page does not put the page through the model
+/// again.
+///
+/// The claim digest moves whenever the set of names reaching a page moves —
+/// a symlink appears, a `.so` stub folds in, an environment is registered
+/// that can see it — and none of those touches a byte of the page. Every
+/// `chunk_id` is a hash of that text, so the chunks and the vectors are
+/// already correct; re-inserting the page would compute them again to get
+/// the same answer. DESIGN.md §10.5 measured that at 2,509 pages and three
+/// quarters of a quarter-hour.
+#[test]
+fn a_name_appearing_beside_a_page_does_not_re_embed_it() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("man");
+    std::fs::create_dir_all(root.join("man1"))?;
+    std::fs::write(root.join("man1").join("gzip.1"), GZIP)?;
+
+    let counted = std::sync::Arc::new(Counted::default());
+    let mut index = ManIndex::open(temp.path().join("index"))?
+        .with_semantic(Box::new(SharedCounted(std::sync::Arc::clone(&counted))));
+    let request = ReindexRequest::new().over(vec![root.clone()]);
+
+    let first = index.reindex(&request, &mut |_, _| {})?;
+    assert_eq!(first.indexed, 1);
+    assert_eq!(counted.embedded(), 1, "the page had to be embedded once");
+
+    // A second name for the same page, and nothing else.
+    std::os::unix::fs::symlink(
+        root.join("man1").join("gzip.1"),
+        root.join("man1").join("gunzip.1"),
+    )?;
+    let second = index.reindex(&request, &mut |_, _| {})?;
+    assert_eq!(
+        (
+            second.indexed,
+            second.updated,
+            second.skipped,
+            second.folded
+        ),
+        (0, 0, 0, 1),
+        "{second:?}"
+    );
+    assert_eq!(
+        counted.embedded(),
+        1,
+        "the page's text did not change, so it must not have been embedded \
+         again — and the vectors it already has are the right ones"
+    );
+    assert_eq!(
+        counted.forgotten(),
+        0,
+        "nor may its chunks have been dropped and rebuilt on the way"
+    );
+
+    // And the name it was all for does resolve.
+    let found = index
+        .get_section(&SectionRequest::new("gunzip"))?
+        .expect("the new name should reach the page");
+    assert_eq!(found.page_name, "gzip");
+    assert_eq!(index.stats()?.pages, 1);
+    Ok(())
+}
+
+/// A retriever that counts what it was asked to embed and to forget.
+#[derive(Default)]
+struct Counted {
+    embedded: std::sync::atomic::AtomicUsize,
+    forgotten: std::sync::atomic::AtomicUsize,
+}
+
+impl Counted {
+    fn embedded(&self) -> usize {
+        self.embedded.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn forgotten(&self) -> usize {
+        self.forgotten.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+struct SharedCounted(std::sync::Arc<Counted>);
+
+impl man_index::semantic::SemanticIndex for SharedCounted {
+    fn search(
+        &self,
+        _query: &str,
+        _limit: usize,
+        _environment: Option<&str>,
+    ) -> man_index::Result<Vec<man_index::semantic::SemanticHit>> {
+        Ok(Vec::new())
+    }
+
+    fn index_pages(&mut self, pages: &[man_parser::ManPage]) -> man_index::Result<()> {
+        self.0
+            .embedded
+            .fetch_add(pages.len(), std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn forget_chunks(&mut self, chunk_ids: &[String]) -> man_index::Result<()> {
+        self.0
+            .forgotten
+            .fetch_add(chunk_ids.len(), std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn model_id(&self) -> Option<String> {
+        Some("counted".to_string())
+    }
+
+    fn is_ready(&self) -> bool {
+        true
+    }
 }
 
 /// A retriever that reports a fixed recall, and counts how often it was

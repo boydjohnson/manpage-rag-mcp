@@ -2368,8 +2368,13 @@ is a more likely answer than `gh-search-repos(1)`.
    environment cannot see the byte-identical page it would have folded into,
    so `pages` gained a unique `content` and a scoped pass asks the database
    what the fold answers in memory. A registered tree costs 17 seconds
-   instead of 931, and the gap is mostly a full pass re-embedding 2,509
-   pages whose claims moved and whose bytes did not.
+   instead of 931 — but measuring *why* showed that the saving was almost
+   entirely a full pass re-embedding 2,509 pages whose claims moved and
+   whose bytes did not, not the walking a scope skips. So a full pass now
+   replaces claims instead of rewriting such a page, which closes §3.7's
+   open item and brings it to 21 seconds; scoping's own worth is the four
+   seconds between the two, and grows with the part of the corpus a pass
+   need not look at.
 
 ### 10.4 What the set cannot do
 
@@ -2517,6 +2522,12 @@ into each chunk's tantivy document and each vector's metadata would mean
 *reindexing a page because an environment was registered* — re-embedding
 passages whose text did not change, which is the expensive half of a build
 (§3.7). A claim row is a row.
+
+That hazard turned out to be real and already present, in the SQLite half
+rather than the retrievers: a page whose claim digest moved was rewritten
+and re-embedded even though no field about environments had been added to
+anything. It cost 910 of a full pass's 931 seconds and is fixed below; the
+reasoning here was sound about the cost and wrong about where it lived.
 
 What that cost was over-fetch. A retriever that ranks over every chunk in
 the index and knows nothing of the environment has to be asked for
@@ -2959,7 +2970,14 @@ against the page that is there and index no second copy — no new page row, no
 new chunks, nothing re-embedded. That is what makes a copied tree nearly
 free, and `ReindexReport.folded` counts it. Only for what is *outside* the
 walk: inside it the in-memory fold is authoritative, and a page the database
-returns from a walked root is one this pass is about to rewrite anyway.
+returns from a walked root is one this pass is already deciding about.
+
+`folded` later grew to cover a second shape, and the growth is why the full
+pass stopped being slow (below): a page whose file this pass *did* walk,
+whose bytes are unchanged, and whose claims are not. There is nothing to
+parse and nothing to embed — only a claim set to replace — so it takes the
+same outcome rather than a rewrite, whether the claims moved because a tree
+was registered, forgotten, or folded into this page from elsewhere.
 
 The constraint then caught a bug in this very change, which is the better
 argument for writing an invariant down than for trusting it — and the whole
@@ -3010,36 +3028,67 @@ it is the only one that wrote everything.
 
 This host's own index, 16,292 pages, with its `/usr/share/man` copied
 elsewhere as if it had arrived from another machine — 2,983 files, 25 of
-them altered — then registered and indexed. The same job twice, from the
-same starting index, once scoped and once not:
+them altered — then registered and indexed. The same job three times, from
+the same starting index: scoped, unscoped as the full pass was first
+written, and unscoped once it reclaims.
 
 | | indexed | updated | folded | skipped | time |
 | --- | --- | --- | --- | --- | --- |
-| scoped to `host-b` | 2,530 | 0 | **2,509** | 0 | **17 s** |
-| a full pass | 21 | 2,509 | 0 | 13,783 | **931 s** |
+| scoped to `host-b` | 21 | 0 | **2,509** | 0 | **17 s** |
+| a full pass, as first written | 21 | **2,509** | 0 | 13,783 | **931 s** |
+| a full pass, reclaiming | 21 | 0 | **2,509** | 13,783 | **21 s** |
 
-Both end at the same index, to the row: 16,313 pages, 114,918 chunks, 80,179
-flag entries, 104,137 claims. And a full pass run over the scoped result
-afterwards reports nothing to do — 0 indexed, 0 updated, 0 removed, 16,313
-skipped in 13 s — which is the assurance that matters more than the ratio:
-the scoped pass did not leave the corpus in a state only a scoped pass can
-read.
+All three end at the same index, to the row: 16,313 pages, 114,918 chunks,
+80,179 flag entries, 104,137 claims. And a full pass run over the scoped
+result afterwards reports nothing to do — 0 indexed, 0 updated, 0 removed,
+16,313 skipped in 9 s — which is the assurance that matters more than any
+ratio: the scoped pass did not leave the corpus in a state only a scoped
+pass can read.
 
-Fifty-three times is a larger number than "it skipped some walking", and the
-reason is the `updated: 2,509` in the second row. A full pass folds
-globally, so the copied tree's 2,509 byte-identical pages merge into the
-host's existing groups — whose claim sets now include `host-b`, so the claim
-digest moved, so the page is rewritten, so it is **re-embedded**. 2,509
-pages whose bytes nobody touched, through the model again. The scoped pass
-writes `replace_claims` against the page that is already there and embeds
-nothing.
+The third row is the interesting one, and it was not the plan. Scoping was
+built to make the first row possible, and the 17 s against 931 s looked like
+its vindication. It was not. Almost none of that gap was the walking the
+scope skips; it was the `updated: 2,509` in the middle row. A full pass
+folds globally, so the copied tree's 2,509 byte-identical pages merge into
+the host's existing groups — whose claim sets now include `host-b`, so the
+claim digest moved, so the page was rewritten, so it was **re-embedded**.
+2,509 pages whose bytes nobody touched, through the model again, to compute
+vectors identical to the ones being discarded.
 
-That is §3.7's open item — a page whose claims change is re-embedded though
-its content-addressed chunk ids are not — showing up as three quarters of a
-quarter-hour, and now with an obvious shape to its fix: a page whose content
-hash is unchanged should have its claims replaced rather than its row
-re-inserted, in a full pass exactly as in a scoped one. The machinery is
-written; only the full pass does not use it yet.
+So a page whose content hash is unchanged now has its claims replaced rather
+than its row re-inserted, in a full pass exactly as in a scoped one — the
+machinery the scoped pass already needed, `touch_file` plus
+`replace_claims`, reached by the same decision. A full pass costs 21 s
+instead of 931. That is §3.7's recorded open item closed, not narrowed: a
+page whose claims change is no longer re-embedded, whatever the pass.
+
+Which leaves scoping's own contribution measurable, and it is the four
+seconds between the first row and the third. That is what 13,783 digest and
+fingerprint comparisons cost on this corpus, and it is the honest size of
+the feature: scoping is what lets a pass *not look* at the rest of the
+corpus, worth more the larger the untouched part grows and the slower the
+filesystem under it, but it was never the fifty-three times. The re-embed
+was. A measurement that attributes a saving to the change you happened to
+be making is the easiest kind to get wrong, and this one only came apart
+because the obvious follow-up was cheap enough to build and measure.
+
+Three notes from building it. `folded` became an outcome of its own rather
+than a subset of `indexed` — the scoped pass used to report `indexed 2,530`
+for 21 pages it wrote and 2,509 it did not, which hid exactly the number
+this section is about. And `force` deliberately does not take the reclaim
+path: `force` is "read it all again and mean it", so it re-parses and
+re-embeds, because the one thing it exists for is the case where you no
+longer trust what is on disk to describe what is in the index.
+
+A third, which is the same trap twice. `touch_file` was an `INSERT OR
+REPLACE`, and the reclaim path made that fatal: `pages.path` references
+`files` and cascades on delete, `REPLACE` is a delete, so touching the file
+deleted the page row the next statement was about to claim against. Two
+tests failed on a foreign key. `put_environment` hit the identical cascade
+earlier in this project (above), which is the argument for the upsert being
+the default shape in this codebase rather than the thing you reach for after
+a failure — `INSERT OR REPLACE` on any row another table points at is a
+delete waiting to be discovered.
 
 The limitation is worth stating exactly, because it is narrower than it
 sounds. Two *scoped* passes can disagree. If a pass scoped to `host`

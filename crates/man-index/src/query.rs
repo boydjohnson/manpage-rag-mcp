@@ -361,11 +361,17 @@ pub struct ReindexReport {
     /// section 3 alone publishes `strcasecmp.3` under four.
     pub aliases: usize,
     pub failed: usize,
-    /// Pages this pass found already indexed under another path, byte for
-    /// byte, so it recorded the environment's claim on the page that was
-    /// there instead of indexing a second copy. The reason a registered
-    /// tree copied from a similar host costs almost nothing: an identical
-    /// page is neither parsed into new chunks nor embedded again.
+    /// Pages whose text this index already held, so only their claims were
+    /// written.
+    ///
+    /// An outcome of its own, counted instead of `indexed` or `updated` and
+    /// not alongside them. Two ways to reach it, one write either way:
+    /// the page was found under *another* path, byte for byte, so a second
+    /// copy of it was not indexed — a registered tree copied from a similar
+    /// host is mostly this; or it was found under *this* path with only the
+    /// set of names claiming it having moved, so its chunks and vectors,
+    /// which are hashes of text that did not change, were left alone rather
+    /// than recomputed to the same values.
     pub folded: usize,
     /// The environment this pass was confined to, if any.
     pub scope: Option<String>,
