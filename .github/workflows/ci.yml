@@ -21,6 +21,13 @@
 # job, not a flourish: the first command above is green on exactly the tree
 # the second one fails on.
 #
+# There was a fourth defect behind those three, and it is why the `clippy`
+# job gates instead of advising. Gating eval.rs's `main` orphaned the seven
+# stub helpers that existed only to feed it, so once the compile errors were
+# gone a weightless checkout had eleven dead items that no `cargo build` would
+# ever mention. Only `clippy --all-targets -- -D warnings` reaches them. Fixed
+# in 4ef3487 (#4); see the comment on that job.
+#
 # So: a green run here means the workspace builds and its model-free tests pass
 # without the weights. It does **not** mean the encoder paths were exercised.
 # `tests/embed.rs` and `tests/store.rs` are whole-file `#![cfg(have_onnx_model)]`
@@ -56,16 +63,19 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_NET_RETRY: 3
   RUST_BACKTRACE: 1
-  # The floor the lockfile actually permits, not the `rust-version` in the root
-  # Cargo.toml. That says 1.89, but the locked dependencies refuse it:
+  # The floor the lockfile actually permits. Pinned to an exact version rather
+  # than `stable` so that a toolchain release cannot turn a run red on its own;
+  # bump this line deliberately.
   #
-  #   burn@0.22.1          requires rustc 1.95
-  #   cubecl-zspace@0.11.4 requires rustc 1.95
-  #   roaring@0.11.5       requires rustc 1.90.0
+  # 1.95 is not a guess. The maximum declared `rust-version` over everything
+  # cargo resolves is 1.95 — burn 0.22.1, cubecl-zspace 0.11.4,
+  # hi_sparse_bitset 0.9.0 and sysinfo 0.39.6 among them — and cargo exits 101
+  # before compiling a line of this workspace on anything lower.
   #
-  # so `cargo build` on 1.89 exits 101 before compiling a line of this
-  # workspace. Pinned rather than `stable` so a toolchain release cannot turn
-  # a run red on its own; bump this line deliberately.
+  # The root Cargo.toml said `rust-version = 1.89` when this workflow was
+  # written, which no checkout could honour. That was reconciled in bf3271d
+  # (#3) rather than here, because a workflow is the wrong place to fix a
+  # manifest; the two numbers now agree, and should be bumped together.
   RUST_VERSION: "1.95.0"
 
 jobs:
@@ -206,65 +216,30 @@ jobs:
         with:
           key: clippy
 
-      # A gate, not advice. The expectation when this file was written was a
-      # backlog of pre-existing lints to grandfather in; there is none. On
-      # ddf387b, with no weights, clippy reports **zero** warnings across every
-      # library, binary and test suite in the workspace. The cheapest moment to
-      # hold a zero is while it is still zero, so this denies warnings outright
-      # rather than counting them and hoping someone reads the count.
+      # A gate, over every target, denying warnings outright.
+      #
+      # This step was advisory for exactly one revision of this file, and the
+      # reason it is not any more is worth keeping, because it is the strongest
+      # argument for the gate existing at all.
+      #
+      # The weightless build turned out to be broken four ways, not three.
+      # Three were compile errors that `cargo build --workspace --all-targets`
+      # reports (eval.rs, store.rs, index.rs — see the header). The fourth was
+      # only reachable *after* those three were fixed: gating eval.rs's `main`
+      # orphaned the seven `cfg(not(have_onnx_model))` stub helpers that existed
+      # only to feed it, and `clippy --all-targets -- -D warnings` on a
+      # weightless checkout then reported eleven dead items. No build step can
+      # see that. `cargo build` compiles dead code without complaint.
+      #
+      # So a non-gating clippy would have been a job named for a check it does
+      # not perform — §24's defect class, wearing CI's clothes. Verified green
+      # on a weightless checkout of bf3271d at Rust 1.95.0: build, this gate
+      # and fmt all exit 0.
       #
       # `-D warnings` denies rustc's own warnings too, not just clippy's, which
-      # is the intent. It is safe against lint drift because RUST_VERSION is
-      # pinned: a new clippy release cannot turn this red on its own.
-      - name: cargo clippy --workspace --lib --bins --tests -- -D warnings
-        run: cargo clippy --workspace --lib --bins --tests -- -D warnings
-
-      # Advisory, because today it cannot be measured. `--all-targets` reaches
-      # crates/man-embed/examples/, and on a checkout without weights those do
-      # not compile (the `test` job above reports it). Clippy therefore never
-      # gets to lint them, and a gate here would only restate that build
-      # failure in a second colour. The two warnings it does find — both
-      # `unused_imports`, in the examples that fail to build — are visible in
-      # the job summary.
-      #
-      # Drop `continue-on-error` and fold this into the step above once
-      # `cargo build --workspace --all-targets` is green.
-      - name: cargo clippy --workspace --all-targets (advisory)
-        continue-on-error: true
-        run: |
-          # Non-zero exit is expected while this is advisory, so the count
-          # below is the output that matters. The `|| true` must not hide a
-          # clippy that died outright: a crash produces no JSON and so reports
-          # zero warnings, which the "no diagnostics" branch calls out with
-          # stderr rather than passing silently.
-          cargo clippy --workspace --all-targets --message-format=json \
-            > "$RUNNER_TEMP/clippy.json" 2> "$RUNNER_TEMP/clippy.err" || true
-          lints=$(jq -r 'select(.reason == "compiler-message")
-                         | .message
-                         | select(.level == "warning")
-                         | .code.code // "uncoded"' \
-                    "$RUNNER_TEMP/clippy.json" || true)
-          total=$(printf '%s' "$lints" | grep -c . || true)
-          {
-            echo "### clippy --all-targets (advisory)"
-            echo
-            echo "**${total} warnings.** This step does not gate;"
-            echo "\`--lib --bins --tests\` does, at zero."
-            echo
-            if [ "$total" -gt 0 ]; then
-              echo "| count | lint |"
-              echo "| ----: | :--- |"
-              printf '%s\n' "$lints" | sort | uniq -c | sort -rn \
-                | awk '{ printf "| %s | `%s` |\n", $1, $2 }'
-            else
-              echo "No warning diagnostics were parsed. If that is a surprise,"
-              echo "clippy may have failed outright — stderr:"
-              echo
-              echo '```'
-              tail -n 30 "$RUNNER_TEMP/clippy.err" || true
-              echo '```'
-            fi
-            echo
-            echo "Code behind \`cfg(have_onnx_model)\` is not linted here,"
-            echo "for the same reason it is not compiled here."
-          } >> "$GITHUB_STEP_SUMMARY"
+      # is the intent — eleven of the twelve findings above were rustc's
+      # `dead_code`, not a clippy lint. It is safe against lint drift because
+      # RUST_VERSION is pinned: a new clippy release cannot turn this red on
+      # its own.
+      - name: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
