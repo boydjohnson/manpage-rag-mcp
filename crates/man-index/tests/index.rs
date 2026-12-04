@@ -1228,3 +1228,101 @@ Use wildcards when matching member names against the archive.
     ));
     Ok(())
 }
+
+/// A retriever that reports a fixed recall, and counts how often it was
+/// asked.
+struct Measured {
+    check: man_index::semantic::RecallCheck,
+    asks: std::sync::atomic::AtomicUsize,
+}
+
+/// The index owns its retriever, so the test keeps a handle through this,
+/// the way [`Shared`] does.
+struct SharedMeasured(std::sync::Arc<Measured>);
+
+impl man_index::semantic::SemanticIndex for SharedMeasured {
+    fn search(
+        &self,
+        _query: &str,
+        _limit: usize,
+        _environment: Option<&str>,
+    ) -> man_index::Result<Vec<man_index::semantic::SemanticHit>> {
+        Ok(Vec::new())
+    }
+
+    fn recall_check(
+        &self,
+        probes: usize,
+        window: usize,
+    ) -> man_index::Result<Option<man_index::semantic::RecallCheck>> {
+        self.0
+            .asks
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Some(man_index::semantic::RecallCheck {
+            probes,
+            window,
+            ..self.0.check
+        }))
+    }
+
+    fn is_ready(&self) -> bool {
+        true
+    }
+}
+
+/// The recall check has to reach somewhere a reader can see it, which is the
+/// whole point of it existing: DESIGN.md §10.5 is the account of an
+/// approximate index degrading where only a labelled set could notice, and a
+/// figure that stays inside `reindex` is no better than that.
+///
+/// It also must not run when nothing changed. `commit` rebuilds no trees
+/// then, so the answer would be the previous one recomputed at the cost of a
+/// pass over every vector — and a no-op reindex should stay a no-op.
+#[test]
+fn the_recall_check_is_reported_and_kept() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("man");
+    std::fs::create_dir_all(root.join("man1"))?;
+    std::fs::write(root.join("man1").join("tar.1"), TAR)?;
+
+    let semantic = std::sync::Arc::new(Measured {
+        check: man_index::semantic::RecallCheck {
+            probes: 0,
+            window: 0,
+            mean: 0.9125,
+            worst: 0.4,
+        },
+        asks: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let mut index = ManIndex::open(temp.path().join("index"))?
+        .with_semantic(Box::new(SharedMeasured(std::sync::Arc::clone(&semantic))));
+
+    let roots = vec![root.clone()];
+    let first = index.reindex(&roots, false, &mut |_, _| {})?;
+    assert_eq!(first.indexed, 1);
+    let check = first.semantic_recall.expect("a page was indexed");
+    assert_eq!(check.mean, 0.9125);
+    assert_eq!(check.worst, 0.4);
+    assert!(check.probes > 0 && check.window > 0, "{check:?}");
+
+    // Through SQLite and back, so a server that never reindexes can still
+    // say what its retriever's recall was.
+    let kept = index.stats()?.semantic_recall.expect("kept");
+    assert_eq!(kept, check);
+
+    // Nothing changed: not asked again, and the stored figure stands.
+    let second = index.reindex(&roots, false, &mut |_, _| {})?;
+    assert_eq!(second.skipped, 1);
+    assert_eq!(second.semantic_recall, None, "no trees were rebuilt");
+    assert_eq!(
+        semantic.asks.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "one pass over every vector is not free"
+    );
+    assert_eq!(
+        index.stats()?.semantic_recall,
+        Some(check),
+        "still readable"
+    );
+    Ok(())
+}

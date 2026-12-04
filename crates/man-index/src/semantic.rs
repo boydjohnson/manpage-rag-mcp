@@ -28,6 +28,33 @@ pub struct SemanticHit {
     pub score: f32,
 }
 
+/// How much of the true nearest-neighbour window the approximate search
+/// actually returns.
+///
+/// An approximate index has a recall, and until this existed nothing but the
+/// labelled set could see it. §3.7.12 measured 84.9% on one forest and
+/// concluded the missing 15% cost nothing; §10.5 then grew the corpus by 4%,
+/// the trees were rebuilt, and three labelled answers fell into that 15%.
+/// The deficiency had not changed — only which chunks it happened to hold —
+/// and a server with no labelled set of its own had no way to notice.
+///
+/// So this is a self-check, not an evaluation. It says how well the trees
+/// index the vectors that are in them; it says nothing about whether those
+/// vectors answer anyone's question.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RecallCheck {
+    /// How many probes were run.
+    pub probes: usize,
+    /// How many neighbours each probe asked for.
+    pub window: usize,
+    /// Mean fraction of the exact window the approximate search returned.
+    pub mean: f32,
+    /// The worst single probe. A healthy mean hides a forest that fails
+    /// badly on one region of the space, and §3.7.12's worst query was
+    /// 35.9% against a mean of 84.9%, so the two are reported together.
+    pub worst: f32,
+}
+
 /// A ranked semantic retriever over chunks.
 ///
 /// The write half is part of the trait rather than a separate interface
@@ -75,6 +102,20 @@ pub trait SemanticIndex: Send + Sync {
     fn forget_environment(&mut self, name: &str) -> Result<()> {
         let _ = name;
         Ok(())
+    }
+
+    /// Measure the approximate search against an exact one.
+    ///
+    /// Called at the end of a reindex that changed something, so a forest
+    /// that splits this corpus badly is reported rather than discovered
+    /// later by a labelled set the server does not have. `None` from a
+    /// retriever that cannot answer it, including one with nothing indexed.
+    ///
+    /// The cost is one pass over every vector, so it is priced for once per
+    /// reindex and nowhere near a query path.
+    fn recall_check(&self, probes: usize, window: usize) -> Result<Option<RecallCheck>> {
+        let _ = (probes, window);
+        Ok(None)
     }
 
     /// Embed and store the passages of `pages`.

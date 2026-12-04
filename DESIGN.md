@@ -1466,6 +1466,92 @@ exactly why it would have stayed: 88 empty pages in 20,000 look like the
 manual's own untidiness rather than like a predicate that is one backslash
 wrong.
 
+### 3.7.14 The index measures its own recall
+
+§3.7.12 measured this index's approximate recall at 84.9% and declined to buy
+the rest. §10.5 then grew the corpus by 4%, the trees were rebuilt, and three
+labelled answers fell into the missing 15% — the same deficiency, holding
+different chunks. Nothing in the index noticed. A labelled set caught it, and
+a shipped server does not have one.
+
+So `reindex` now ends by measuring the trees against an exact search and
+reporting the result in its report, in `man://index/stats`, and as a
+`tracing` warning when it is poor. `examples/store.rs --recall` asks the same
+question of an index already built, which costs seconds rather than the hour
+a rebuild does.
+
+**The probes are the stored vectors.** Querying with points already in the
+index is what makes this need no queries, no encoder and no labelled data,
+which is the only way it can run on a corpus nobody has labelled — anyone
+else's. The probes are spread evenly through the id space rather than drawn
+at random, because a check whose own value moves is no use for noticing that
+something else moved, and one pass over every vector serves all 32 at once:
+per-probe passes would be 32 × 494 MB, the difference between seconds and
+minutes.
+
+It is a ceiling rather than an estimate, and the arithmetic says by how
+much. A query drawn from the dataset sits exactly on a leaf the trees were
+built around, so it is easier than a real question; at arroy's own budget
+this reports **0.872** where §3.7.12's real queries reported 0.849. Optimistic
+by 2 points, in the predicted direction, which is about as much agreement as
+two different methods owe each other.
+
+What makes it trustworthy is that it moves with the thing it is a proxy for:
+
+| oversampling | probe mean | worst probe | labelled recall@6 | MRR@6 |
+| --- | --- | --- | --- | --- |
+| ×1 (arroy's own) | 0.872 | **0.300** | 73.0% | 0.556 |
+| ×2 | 0.922 | 0.600 | 74.3% | 0.567 |
+| ×4 (shipped) | **0.962** | 0.760 | 77.0% | 0.587 |
+| ×8 | 0.979 | 0.860 | 77.0% | 0.589 |
+
+Four configurations, monotone in both columns, on a corpus where the labelled
+set independently agrees. That is the whole claim: not that 0.962 is good,
+but that a drop in it means a drop in answers.
+
+Rebuilding the forest over the same corpus moves the figure by about half a
+point — three successive rebuilds here reported 0.960, 0.962 and 0.966, with
+the worst probe steady at 0.74 — so the check has its own seed noise and it
+is an order of magnitude below the floors. Reading a change of a point as a
+regression would be reading the seed.
+
+**The worst probe is the signal, not the mean.** The configuration that
+silently lost three answers reports a mean of 0.872 — which reads as healthy,
+and is why it was never questioned — and a worst probe of **0.300**, which
+does not. The failure is not a forest that is uniformly poor; it is one that
+indexes most of the space adequately and one region of it badly, and the mean
+is the statistic that hides exactly that. §3.7.12 had already seen the same
+shape from the other side, a 35.9% worst query against an 84.9% mean, and
+read it as a curiosity. So both are reported, and both have a floor: 0.80 on
+the mean, below anything either known configuration produces here, and 0.50
+on the worst probe, which the configuration that failed would have tripped.
+
+Whether it discriminates at all is the one thing the real corpus cannot show,
+since every forest built over it is healthy. A synthetic corpus can be made
+unhealthy on purpose, and a single tree is a forest that cannot route:
+
+| trees | oversampling | mean | worst |
+| --- | --- | --- | --- |
+| 1 | ×1 | 0.356 | 0.100 |
+| 1 | ×4 | 0.663 | 0.350 |
+| 12 | ×1 | 0.950 | 0.900 |
+| 12 | ×4 | 1.000 | 1.000 |
+
+Both knobs move it, which matters because either can be why recall is poor
+and the check should answer for the configuration rather than for the trees
+alone. The floors fall between the first row and the last, so the warning is
+not decoration.
+
+It found a bug immediately, which is the sort of thing a self-check is for.
+The per-environment candidate bitmaps (§10.5) were being built before the
+commit that flushes buffered vectors, so a page embedded earlier in the same
+reindex had no passage ids yet and came out of the bitmap entirely: the
+registered environment's semantic half searched nothing. The index went on
+answering, because the lexical half has no environment clause to go blind
+with — half a retriever doing nothing is not a visible failure. The fix is
+that recording an environment flushes first, rather than that the caller
+orders the two correctly, and there is a test that fails without it.
+
 ## 4. Data model
 
 ```rust
@@ -2206,13 +2292,14 @@ is a more likely answer than `gh-search-repos(1)`.
    and moved three labelled answers into the lost 15%, which is the same
    deficiency finally costing something. Oversampling is now ×4 by default:
    three cases and 0.031 of MRR for 26 ms a query, flat from ×4 to ×16. The
-   thing this made visible is still open and is now urgent rather than
-   tidy: **nothing in the server reports its own recall**, so a corpus whose
-   trees split badly degrades silently — which is exactly what happened
-   here, and it was caught by a labelled set that a shipped server does not
-   have. `exact_hits` is the measurement; whether something like it belongs
-   in `reindex` as a one-off check is no longer undecided so much as
-   overdue.
+   thing this made visible is **done**, §3.7.14: `reindex` measures the
+   trees against an exact search and reports it, so an index that degrades
+   this way says so instead of waiting for a labelled set a shipped server
+   does not have. It probes with its own stored vectors, which is what lets
+   it run on a corpus nobody has labelled, and it agrees monotonically with
+   the labelled set across four configurations. The worst probe turned out
+   to be the signal rather than the mean: the configuration that silently
+   lost the three answers reports 0.872 mean and 0.300 worst.
 4. **Quantization** (§9.4.1), a recall question that now has a recall number
    to be judged against.
 5. **~~The `.so` alias mechanism~~** — done, §3.3 and §3.7.13. It was not

@@ -270,6 +270,10 @@ pub struct IndexStats {
     pub chunks: usize,
     pub flag_entries: usize,
     pub see_also_edges: usize,
+    /// The approximate retriever's own recall, as last measured by a
+    /// reindex. An approximate index that never reports this degrades
+    /// silently, which DESIGN.md §10.5 is the account of.
+    pub semantic_recall: Option<crate::semantic::RecallCheck>,
     /// Environments resolved against this index.
     pub environments: usize,
     /// `(environment, name, section)` rows: every name that reaches a page,
@@ -289,15 +293,22 @@ pub struct ReindexReport {
     pub updated: usize,
     pub skipped: usize,
     pub removed: usize,
-    /// Files passed over because a higher-precedence manual root already
-    /// supplied that `(name, section)`. Eight copies of `node(1)` are eight
-    /// toolchains on the `MANPATH`, not eight pages worth indexing.
+    /// Files a higher-precedence manual root already supplied that
+    /// `(name, section)` for, as the host's own environment resolves it.
+    /// Eight copies of `node(1)` are eight toolchains on the `MANPATH` —
+    /// reported here, and no longer discarded: each belongs to its own
+    /// environment (DESIGN.md §10.5).
     pub shadowed: usize,
     /// Extra names indexed pages answer to, beyond their canonical one.
     /// `man ssh` and `man slogin` are one page and two names, not two pages:
     /// section 3 alone publishes `strcasecmp.3` under four.
     pub aliases: usize,
     pub failed: usize,
+    /// How much of the true nearest-neighbour window the approximate search
+    /// returns, measured after the trees were built. `None` when nothing
+    /// changed — the trees were not rebuilt, so neither was the answer — or
+    /// when there is no semantic retriever to ask.
+    pub semantic_recall: Option<crate::semantic::RecallCheck>,
     pub duration_ms: u64,
 }
 

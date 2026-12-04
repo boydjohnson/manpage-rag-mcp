@@ -808,6 +808,13 @@ impl MetaStore {
             chunks: count("SELECT COUNT(*) FROM chunks")?,
             flag_entries: count("SELECT COUNT(*) FROM entries")?,
             see_also_edges: count("SELECT COUNT(*) FROM see_also")?,
+            // Written by the reindex that last rebuilt the trees. A figure
+            // that will not parse is reported as absent rather than as an
+            // error: it is a diagnostic, and failing `stats` over it would
+            // make the diagnostic worse than not having it.
+            semantic_recall: self
+                .get_meta("semantic_recall")?
+                .and_then(|raw| serde_json::from_str(&raw).ok()),
             environments: count("SELECT COUNT(*) FROM environments")?,
             claims: count("SELECT COUNT(*) FROM claims")?,
             per_section,

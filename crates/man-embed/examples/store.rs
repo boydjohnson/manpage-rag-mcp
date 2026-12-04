@@ -2,9 +2,16 @@
 //!
 //!     cargo run --release -p man-embed --features metal --example store -- <dir>
 //!
-//! DESIGN.md §10.3 item 7 records that nothing in the server reports its own
-//! state; this is the smallest version of that — enough to check a reindex
-//! actually forgot the passages it removed, rather than trusting that it did.
+//! DESIGN.md §10.3 item 7 records that nothing in the server reported its
+//! own state; this is the smallest version of that — enough to check a
+//! reindex actually forgot the passages it removed, rather than trusting
+//! that it did.
+//!
+//! `--recall [probes] [window]` runs the self-check a reindex runs, without
+//! reindexing: one pass over every vector, so seconds rather than the hour a
+//! rebuild costs. Useful for asking the question of an index that is already
+//! built, and for asking it at a configuration the shipped one does not use
+//! (`--oversample 1` is arroy's own budget).
 
 use man_index::semantic::SemanticIndex;
 
@@ -20,5 +27,41 @@ fn main() -> anyhow::Result<()> {
     )?;
     println!("vectors {}", store.len());
     println!("trees   {}", store.trees()?);
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let number = |after: &str| -> Option<usize> {
+        let at = args.iter().position(|arg| arg == after)?;
+        args.get(at + 1)?.parse().ok()
+    };
+    let store = match number("--oversample").and_then(std::num::NonZeroUsize::new) {
+        Some(factor) => store.with_oversampling(factor),
+        None => store,
+    };
+    for name in args
+        .iter()
+        .skip_while(|arg| *arg != "--environments")
+        .skip(1)
+    {
+        match store.environment_len(name)? {
+            Some(reach) => println!("env {name:<24} {reach} passages"),
+            None => println!("env {name:<24} no environments recorded"),
+        }
+    }
+    if args.iter().any(|arg| arg == "--recall") {
+        let probes = number("--recall").unwrap_or(32);
+        let window = args
+            .iter()
+            .position(|arg| arg == "--recall")
+            .and_then(|at| args.get(at + 2))
+            .and_then(|raw| raw.parse().ok())
+            .unwrap_or(50);
+        match store.recall_check(probes, window)? {
+            Some(check) => println!(
+                "recall  {:.3} mean, {:.3} worst, {} probes at {}",
+                check.mean, check.worst, check.probes, check.window
+            ),
+            None => println!("recall  not measurable"),
+        }
+    }
     Ok(())
 }

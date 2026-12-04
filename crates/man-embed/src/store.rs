@@ -5,7 +5,7 @@ use std::path::Path;
 use arroy::distances::Cosine;
 use heed::types::{Bytes, Str, U32};
 use heed::{CommitOrAbort, Database, Env, EnvOpenOptions};
-use man_index::semantic::{SemanticHit, SemanticIndex};
+use man_index::semantic::{RecallCheck, SemanticHit, SemanticIndex};
 use man_parser::ManPage;
 use rand::SeedableRng;
 use roaring::RoaringBitmap;
@@ -262,6 +262,11 @@ impl<E: Embedder> SemanticIndex for VectorStore<E> {
             .map_err(|error| man_index::Error::Semantic(Box::new(error)))
     }
 
+    fn recall_check(&self, probes: usize, window: usize) -> man_index::Result<Option<RecallCheck>> {
+        self.measure_recall(probes, window)
+            .map_err(|error| man_index::Error::Semantic(Box::new(error)))
+    }
+
     fn index_pages(&mut self, pages: &[ManPage]) -> man_index::Result<()> {
         self.buffer(pages)
             .map_err(|error| man_index::Error::Semantic(Box::new(error)))
@@ -461,6 +466,132 @@ impl<E: Embedder> VectorStore<E> {
         Ok(out)
     }
 
+    /// Measure the trees against an exact search, using the stored vectors
+    /// as the queries.
+    ///
+    /// Probing with points that are already in the index is what makes this
+    /// need no queries, no encoder and no labelled data — which is the whole
+    /// reason it can run on anyone's corpus at the end of a reindex. It is
+    /// also why the number it reports is optimistic: a query drawn from the
+    /// dataset sits exactly on a leaf the trees were built around, so a real
+    /// question is at least this hard to answer and probably harder. As a
+    /// regression detector that is fine, and as an absolute figure it is a
+    /// ceiling rather than an estimate. §3.7.12's 84.9% was measured the
+    /// other way, with real queries, and the two numbers are not comparable.
+    ///
+    /// The probes are spread evenly through the id space rather than chosen
+    /// at random, so two runs over one index agree: a check whose own value
+    /// moves is no use for noticing that something else moved.
+    ///
+    /// One pass over every vector serves all the probes at once. Doing it
+    /// per probe would be `probes` passes over 494 MB, which is the
+    /// difference between a few seconds and a few minutes.
+    fn measure_recall(&self, probes: usize, window: usize) -> Result<Option<RecallCheck>> {
+        if probes == 0 || window == 0 {
+            return Ok(None);
+        }
+        let rtxn = self.env.read_txn()?;
+        let Some(reader) = open_reader(&rtxn, self.vectors)? else {
+            return Ok(None);
+        };
+        let items = reader.item_ids();
+        // Fewer vectors than the window asks for leaves nothing to be
+        // approximate about: every search is exact and the figure would be
+        // a tautology.
+        if items.len() <= window as u64 {
+            return Ok(None);
+        }
+
+        let step = (items.len() / probes as u64).max(1);
+        let chosen: Vec<u32> = items.iter().step_by(step as usize).take(probes).collect();
+        let mut queries = Vec::with_capacity(chosen.len());
+        for &id in &chosen {
+            let Some(vector) = reader.item_vector(&rtxn, id)? else {
+                continue;
+            };
+            let norm = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
+            queries.push((id, vector, norm.max(f32::EPSILON)));
+        }
+        if queries.is_empty() {
+            return Ok(None);
+        }
+
+        // The exact window for every probe, in one pass. A bounded
+        // insertion into a `window`-length list beats a heap here: `window`
+        // is tens, and almost every candidate loses to the worst kept one
+        // after the first few hundred vectors, so the common case is a
+        // single comparison.
+        let mut exact: Vec<Vec<(f32, u32)>> = vec![Vec::with_capacity(window + 1); queries.len()];
+        for item in reader.iter(&rtxn)? {
+            let (id, vector) = item?;
+            let norm = vector
+                .iter()
+                .map(|x| x * x)
+                .sum::<f32>()
+                .sqrt()
+                .max(f32::EPSILON);
+            for (at, (probe, query, query_norm)) in queries.iter().enumerate() {
+                // A probe is its own nearest neighbour, in both lists, so
+                // counting it would add the same constant to each and
+                // flatter the result.
+                if id == *probe {
+                    continue;
+                }
+                let dot: f32 = query.iter().zip(&vector).map(|(x, y)| x * y).sum();
+                let cosine = dot / (query_norm * norm);
+                let keep = &mut exact[at];
+                if keep.len() == window && cosine <= keep[window - 1].0 {
+                    continue;
+                }
+                let at_pos = keep.partition_point(|(seen, _)| *seen > cosine);
+                keep.insert(at_pos, (cosine, id));
+                keep.truncate(window);
+            }
+        }
+
+        let mut total = 0.0f32;
+        let mut worst = 1.0f32;
+        let mut counted = 0usize;
+        for (at, (probe, _, _)) in queries.iter().enumerate() {
+            let truth: std::collections::HashSet<u32> =
+                exact[at].iter().map(|(_, id)| *id).collect();
+            if truth.is_empty() {
+                continue;
+            }
+            // The shipped configuration, so the figure describes what a
+            // caller actually gets rather than an arroy default nothing
+            // uses.
+            let mut query_builder = reader.nns(window + 1);
+            if let Some(search_k) = self.search_k {
+                query_builder.search_k(search_k);
+            } else if let Some(oversampling) = self.oversampling {
+                query_builder.oversampling(oversampling);
+            }
+            let Some(found) = query_builder.by_item(&rtxn, *probe)? else {
+                continue;
+            };
+            let hit = found
+                .iter()
+                .filter(|(id, _)| id != probe)
+                .take(window)
+                .filter(|(id, _)| truth.contains(id))
+                .count();
+            let fraction = hit as f32 / truth.len() as f32;
+            total += fraction;
+            worst = worst.min(fraction);
+            counted += 1;
+        }
+        if counted == 0 {
+            return Ok(None);
+        }
+        Ok(Some(RecallCheck {
+            probes: counted,
+            window,
+            mean: total / counted as f32,
+            worst,
+        }))
+    }
+
     /// Record which passages an environment can reach, as the bitmap arroy
     /// filters with.
     ///
@@ -469,6 +600,14 @@ impl<E: Embedder> VectorStore<E> {
     /// belong to a chunk. Neither could build this alone, which is why it
     /// crosses the boundary as a chunk list rather than as a query.
     fn record_environment(&mut self, name: &str, chunk_ids: &[String]) -> Result<()> {
+        // Anything still buffered has no passage ids yet — they are assigned
+        // by `flush` — so a page embedded earlier in this same reindex would
+        // be missing from the bitmap and invisible to the semantic half of
+        // its own environment. That is how it first went wrong: the bitmaps
+        // were built before the commit that flushes, the lexical half has no
+        // environment clause to go blind with, and the result searched
+        // correctly while half of it did nothing.
+        self.flush()?;
         let mut wtxn = self.env.write_txn()?;
         let mut bitmap = RoaringBitmap::new();
         for chunk_id in chunk_ids {

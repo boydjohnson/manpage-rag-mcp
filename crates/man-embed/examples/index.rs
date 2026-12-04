@@ -31,7 +31,88 @@ fn main() -> anyhow::Result<()> {
         );
     }
 
+    // Environments are persisted state, and registering one is the only
+    // way to reach a manual tree that is on no `manpath` — a host's pages
+    // copied to `/tmp/that-host/man` over ssh, say (DESIGN.md §10.5).
+    // Until the MCP server exists this is where that lives, because
+    // otherwise the mechanism is unreachable outside the tests.
+    if args.first().is_some_and(|a| a == "--register") {
+        let (Some(name), Some(root)) = (args.get(1), args.get(2)) else {
+            eprintln!("usage: --register <name> <root>... [--in <dir>]");
+            return Ok(());
+        };
+        let roots: Vec<std::path::PathBuf> = args[2..]
+            .iter()
+            .take_while(|arg| !arg.starts_with("--"))
+            .map(Into::into)
+            .collect();
+        let _ = root;
+        return register(index_dir(&args), name, roots);
+    }
+    if args.first().is_some_and(|a| a == "--forget") {
+        let Some(name) = args.get(1) else {
+            eprintln!("usage: --forget <name> [--in <dir>]");
+            return Ok(());
+        };
+        return forget(index_dir(&args), name);
+    }
+    if args.first().is_some_and(|a| a == "--environments") {
+        return environments(index_dir(&args));
+    }
+
     build(args.first().map_or("target/man-rag", String::as_str))
+}
+
+/// The index directory, from `--in <dir>` or the default.
+///
+/// A flag rather than a positional, because the environment subcommands
+/// already take names and roots positionally and a bare path among them
+/// would be ambiguous.
+fn index_dir(args: &[String]) -> String {
+    args.iter()
+        .position(|arg| arg == "--in")
+        .and_then(|at| args.get(at + 1))
+        .cloned()
+        .unwrap_or_else(|| "target/man-rag".to_string())
+}
+
+fn open_meta_only(dir: &str) -> anyhow::Result<man_index::ManIndex> {
+    Ok(man_index::ManIndex::open(
+        std::path::Path::new(dir).join("index"),
+    )?)
+}
+
+fn register(dir: String, name: &str, roots: Vec<std::path::PathBuf>) -> anyhow::Result<()> {
+    let mut index = open_meta_only(&dir)?;
+    index.register_environment(name, roots.clone())?;
+    println!("registered {name} over {roots:?}");
+    println!("it claims nothing until the next reindex walks those roots");
+    Ok(())
+}
+
+fn forget(dir: String, name: &str) -> anyhow::Result<()> {
+    let mut index = open_meta_only(&dir)?;
+    if index.forget_environment(name)? {
+        println!("forgot {name}; its pages stay indexed until the next reindex");
+    } else {
+        println!("no environment named {name}");
+    }
+    Ok(())
+}
+
+fn environments(dir: String) -> anyhow::Result<()> {
+    let index = open_meta_only(&dir)?;
+    for env in index.environments()? {
+        println!(
+            "{:<24} {:?} extends {:?} trusted {} roots {}",
+            env.name,
+            env.origin,
+            env.extends,
+            env.trusted,
+            env.roots.len()
+        );
+    }
+    Ok(())
 }
 
 /// Passage statistics, parse-only: the cost of the embedding job before
@@ -146,6 +227,7 @@ fn query(dir: &str, extra: &[String]) -> anyhow::Result<()> {
     let mut index = index;
     let mut limit = man_index::query::DEFAULT_SEARCH_LIMIT;
     let mut lists = false;
+    let mut environment: Option<String> = None;
     let mut rest: Vec<&str> = Vec::new();
     let mut extra = extra.iter();
     while let Some(arg) = extra.next() {
@@ -183,6 +265,9 @@ fn query(dir: &str, extra: &[String]) -> anyhow::Result<()> {
             });
         } else if arg == "--lists" {
             lists = true;
+        } else if arg == "--env" {
+            environment = extra.next().map(ToString::to_string);
+            eprintln!("environment {environment:?}");
         } else if arg == "--cited" {
             let value = extra
                 .next()
@@ -212,7 +297,7 @@ fn query(dir: &str, extra: &[String]) -> anyhow::Result<()> {
     if lists {
         return dump_lists(&index, queries, limit);
     }
-    run_queries(&index, queries, limit)
+    run_queries_in(&index, queries, limit, environment.as_deref())
 }
 
 /// Print the semantic list as the store returns it: score, page, chunk.
@@ -317,6 +402,15 @@ fn build(dir: &str) -> anyhow::Result<()> {
         report.removed,
         report.failed
     );
+    if let Some(check) = report.semantic_recall {
+        println!(
+            "semantic recall {:.1}% mean, {:.1}% worst, over {} probes at {}",
+            check.mean * 100.0,
+            check.worst * 100.0,
+            check.probes,
+            check.window
+        );
+    }
     let stats = index.stats()?;
     println!(
         "pages {} chunks {} flag entries {} environments {} claims {} model {:?}",
@@ -348,11 +442,22 @@ const SAMPLES: &[&str] = &[
 
 #[cfg(have_onnx_model)]
 fn run_queries(index: &man_index::ManIndex, queries: &[&str], limit: usize) -> anyhow::Result<()> {
+    run_queries_in(index, queries, limit, None)
+}
+
+fn run_queries_in(
+    index: &man_index::ManIndex,
+    queries: &[&str],
+    limit: usize,
+    environment: Option<&str>,
+) -> anyhow::Result<()> {
     use man_index::query::SearchRequest;
 
     for query in queries {
         let started = Instant::now();
-        let hits = index.search(&SearchRequest::new(*query).with_limit(limit))?;
+        let mut request = SearchRequest::new(*query).with_limit(limit);
+        request.environment = environment.map(str::to_string);
+        let hits = index.search(&request)?;
         println!(
             "\n=== {query:?}  ({:?}, {} hits)",
             started.elapsed(),

@@ -216,3 +216,143 @@ fn an_environment_confines_the_search_to_its_own_chunks() -> anyhow::Result<()> 
     assert_eq!(store.search(query, 20, Some("half"))?, whole);
     Ok(())
 }
+
+/// The self-check has to notice a bad forest, because noticing is its only
+/// job: DESIGN.md §10.5 is the account of an approximate index quietly
+/// losing three answers when its trees were rebuilt, caught by a labelled
+/// set a shipped server does not have.
+///
+/// So this asks the one question that matters about it — does the number
+/// move when the thing it measures gets worse. One tree is a forest that
+/// cannot route a query; twelve is enough for this corpus. Both of arroy's
+/// knobs are exercised, because either can be why recall is poor and the
+/// check should answer for the configuration as a whole.
+#[test]
+fn the_recall_check_notices_a_forest_that_cannot_route() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("man");
+    std::fs::create_dir_all(&source)?;
+    let pages = corpus(&source, 400, 4)?;
+    let dir = temp.path().join("vectors");
+
+    let measure = |trees: usize, over: usize| -> anyhow::Result<man_index::semantic::RecallCheck> {
+        let mut store = VectorStore::open(&dir, Cheap)?
+            .with_tree_count(trees)
+            .with_oversampling(std::num::NonZeroUsize::new(over).expect("nonzero"));
+        if store.len() == 0 {
+            store.index_pages(&pages)?;
+            store.commit()?;
+        }
+        // The tree count is what varies, and `commit` rebuilds nothing for
+        // a count change because nothing arroy tracks has changed.
+        store.rebuild_trees()?;
+        Ok(store
+            .recall_check(16, 20)?
+            .expect("there are vectors to measure"))
+    };
+
+    let starved = measure(1, 1)?;
+    let healthy = measure(12, 4)?;
+    assert_eq!(starved.probes, 16);
+    assert_eq!(starved.window, 20);
+
+    // A single tree cannot route, and the check says so loudly rather than
+    // shading a point or two.
+    assert!(starved.mean < 0.6, "one tree measured {}", starved.mean);
+    assert!(
+        healthy.mean > 0.95,
+        "twelve trees measured {}",
+        healthy.mean
+    );
+
+    // The floors `ManIndex` warns below have to fall between them, or the
+    // warning is decoration.
+    assert!(
+        starved.mean < 0.80 && healthy.mean > 0.80,
+        "{} and {} do not straddle the mean floor",
+        starved.mean,
+        healthy.mean
+    );
+    assert!(
+        starved.worst < 0.50 && healthy.worst > 0.50,
+        "{} and {} do not straddle the worst-probe floor",
+        starved.worst,
+        healthy.worst
+    );
+
+    // Either knob alone improves it, so a poor figure does not point only
+    // at the trees.
+    assert!(measure(12, 1)?.mean > starved.mean, "more trees");
+    assert!(measure(1, 4)?.mean > starved.mean, "more oversampling");
+
+    // The worst probe is reported separately because a healthy mean hides a
+    // forest that fails on one region, and it cannot exceed the mean.
+    assert!(starved.worst <= starved.mean);
+    Ok(())
+}
+
+/// Nothing to be approximate about is not a recall of zero. Fewer vectors
+/// than the window asks for means every search is exact, and reporting 1.0
+/// there would be a tautology dressed as a measurement.
+#[test]
+fn a_corpus_smaller_than_the_window_is_not_measured() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("man");
+    std::fs::create_dir_all(&source)?;
+    let pages = corpus(&source, 3, 2)?;
+
+    let mut store = VectorStore::open(&temp.path().join("vectors"), Cheap)?;
+    store.index_pages(&pages)?;
+    store.commit()?;
+    assert!(store.len() > 0);
+    assert_eq!(
+        store.recall_check(8, 50)?,
+        None,
+        "window exceeds the corpus"
+    );
+    assert_eq!(store.recall_check(0, 50)?, None, "no probes asked for");
+    assert_eq!(store.recall_check(8, 0)?, None, "no window asked for");
+    Ok(())
+}
+
+/// An environment recorded before the store has flushed must still see the
+/// pages it was given.
+///
+/// This is the bug the real index shipped with for one reindex. Passage ids
+/// are assigned by the flush, so chunks still sitting in the buffer have
+/// none, and a bitmap built from them comes out empty. What made it hard to
+/// see is that the index went on answering: the lexical half has no
+/// environment clause, so it returned the right pages while the semantic
+/// half of that environment searched nothing at all. Half a retriever is not
+/// a visible failure, which is exactly why it needs a test rather than a
+/// careful ordering.
+#[test]
+fn an_environment_recorded_before_the_flush_still_sees_its_pages() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("man");
+    std::fs::create_dir_all(&source)?;
+    let pages = corpus(&source, 40, 3)?;
+
+    let mut store = VectorStore::open(&temp.path().join("vectors"), Cheap)?;
+    // Buffered and deliberately not committed, which is the state a reindex
+    // is in between embedding a batch and building the trees.
+    store.index_pages(&pages)?;
+
+    let ids: Vec<String> = pages
+        .iter()
+        .flat_map(|page| page.chunks.iter().map(|chunk| chunk.chunk_id.clone()))
+        .collect();
+    store.set_environment("pending", &ids)?;
+    let reach = store.environment_len("pending")?.expect("recorded");
+    assert!(reach > 0, "the bitmap was built from unflushed chunks");
+
+    store.commit()?;
+    assert_eq!(
+        store.environment_len("pending")?,
+        Some(reach),
+        "and the flush did not change what it reaches"
+    );
+    let hits = store.search("how padded7 reads its input", 5, Some("pending"))?;
+    assert!(!hits.is_empty(), "the semantic half must answer too");
+    Ok(())
+}

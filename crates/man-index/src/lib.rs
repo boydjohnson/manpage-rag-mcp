@@ -84,6 +84,35 @@ pub enum Error {
 /// worse failure for a tool an agent calls in a loop.
 const MAX_REACH_SCALE: f32 = 8.0;
 
+/// How many probes the post-reindex recall check runs, and how deep.
+///
+/// 32 probes over a 50-deep window costs one pass over every vector and a
+/// few seconds, against the hour a full build takes. The window is deeper
+/// than any search returns on purpose: `DEFAULT_SEARCH_LIMIT` is 6 and the
+/// interesting failure is a forest that finds the right region and not the
+/// right point in it, which a 6-deep window cannot distinguish from one
+/// that finds nothing.
+const RECALL_PROBES: usize = 32;
+const RECALL_WINDOW: usize = 50;
+
+/// Below either of these, the check warns rather than informs.
+///
+/// Set from the measurements rather than from taste. On this host's 224,085
+/// vectors the shipped configuration reports a mean of 0.962 and a worst
+/// probe of 0.760; arroy's own node budget, which is what §3.7.12 measured
+/// and what §10.5 found had silently lost three labelled answers, reports
+/// 0.872 and **0.300**.
+///
+/// So the mean is the weaker signal of the two and the floors are set
+/// accordingly: 0.80 sits below both configurations' means and catches only
+/// a forest that split materially worse than either, while 0.50 on the
+/// worst probe catches the shape of the failure that actually happened —
+/// a forest that indexes most of the space adequately and one region of it
+/// badly. A mean of 0.872 reads as healthy. A worst of 0.300 does not, and
+/// should not have.
+const RECALL_FLOOR_MEAN: f32 = 0.80;
+const RECALL_FLOOR_WORST: f32 = 0.50;
+
 /// How many chunks of a single page one search may return.
 ///
 /// Two: enough for a page whose answer is split between `DESCRIPTION` and
@@ -471,22 +500,50 @@ impl ManIndex {
         }
         progress(total, total);
 
-        // Each environment's reach, handed to the semantic retriever so it
-        // can confine a query instead of being filtered afterwards. After
-        // the pages are written, because it is read back out of them, and
-        // for every environment rather than the ones that changed: a page's
-        // claims moving changes the reach of every environment that could
-        // see it, and recomputing is one query.
-        for (env, env_id) in envs.iter().zip(&env_ids) {
-            let chunks = self.meta.chunks_in(*env_id)?;
-            self.semantic.set_environment(&env.name, &chunks)?;
-        }
-
         writer.commit()?;
         self.lexical.refresh()?;
         // Builds the approximate-search trees, which for a first index is by
         // far the longest step in this function.
         self.semantic.commit()?;
+
+        // Each environment's reach, handed to the semantic retriever so it
+        // can confine a query instead of filtering afterwards. After the
+        // commit, because a retriever that buffers has not assigned its
+        // passages anything to be named by until it flushes — and for every
+        // environment rather than the ones that changed, because a page's
+        // claims moving changes the reach of every environment that could
+        // see it and recomputing is one query.
+        for (env, env_id) in envs.iter().zip(&env_ids) {
+            let chunks = self.meta.chunks_in(*env_id)?;
+            self.semantic.set_environment(&env.name, &chunks)?;
+        }
+
+        // And then asks how well they came out. Only when something
+        // changed: `commit` rebuilds nothing otherwise, so the trees — and
+        // therefore the answer — are the ones the last reindex measured,
+        // and a no-op reindex should stay a no-op.
+        if report.indexed + report.updated + report.removed > 0 {
+            report.semantic_recall = self.semantic.recall_check(RECALL_PROBES, RECALL_WINDOW)?;
+            if let Some(check) = report.semantic_recall {
+                self.meta.set_meta(
+                    "semantic_recall",
+                    &serde_json::to_string(&check).expect("four scalars serialize"),
+                )?;
+                if check.mean < RECALL_FLOOR_MEAN || check.worst < RECALL_FLOOR_WORST {
+                    tracing::warn!(
+                        mean = check.mean,
+                        worst = check.worst,
+                        probes = check.probes,
+                        "the approximate index is returning less of its own \
+                         window than expected; searches will miss pages that \
+                         are indexed. More trees or a larger node budget \
+                         (ManIndex's semantic store) buy it back"
+                    );
+                } else {
+                    tracing::info!(mean = check.mean, worst = check.worst, "semantic recall");
+                }
+            }
+        }
         self.meta.set_meta("updated_at", &indexed_at.to_string())?;
         if let Some(model) = self.semantic.model_id() {
             self.meta.set_meta("embedding_model", &model)?;
