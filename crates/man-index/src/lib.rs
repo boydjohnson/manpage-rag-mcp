@@ -30,8 +30,8 @@ use man_parser::{ManParser, Section};
 use crate::lexical::LexicalIndex;
 use crate::meta::MetaStore;
 use crate::query::{
-    FlagRequest, FlagResponse, IndexStats, ManRefOut, ReindexReport, SearchHit, SearchRequest,
-    SectionFilter, SectionRequest, SectionResponse, SectionText,
+    FlagRequest, FlagResponse, IndexStats, ManRefOut, ReindexReport, ReindexRequest, SearchHit,
+    SearchRequest, SectionFilter, SectionRequest, SectionResponse, SectionText,
 };
 use crate::semantic::{NoSemantics, SemanticIndex};
 
@@ -55,6 +55,14 @@ pub enum Error {
     EmptyQuery,
     #[error("no environment named {name}")]
     NoSuchEnvironment { name: String },
+    /// A reindex was scoped to one environment, and the index cannot say
+    /// which page a given content is already indexed as.
+    #[error(
+        "{pages} indexed pages have no content hash, so a reindex scoped to \
+         one environment could index a second copy of a page already here: \
+         reindex every root once first"
+    )]
+    CannotScope { pages: usize },
     /// The index on disk was built with other chunk ids than this build
     /// makes. Not a migration: every id in it is wrong, and the lexical and
     /// semantic stores are keyed by those ids.
@@ -125,13 +133,21 @@ const LEXICAL_ENV_SCHEME: &str = "env-v1";
 ///
 /// So the mean is the weaker signal of the two and the floors are set
 /// accordingly: 0.80 sits below both configurations' means and catches only
-/// a forest that split materially worse than either, while 0.50 on the
-/// worst probe catches the shape of the failure that actually happened —
-/// a forest that indexes most of the space adequately and one region of it
-/// badly. A mean of 0.872 reads as healthy. A worst of 0.300 does not, and
-/// should not have.
+/// a forest that split materially worse than either, while the worst-probe
+/// floor catches the shape of the failure that actually happened — a forest
+/// that indexes most of the space adequately and one region of it badly. A
+/// mean of 0.872 reads as healthy. A worst of 0.300 does not, and should
+/// not have.
+///
+/// The worst-probe floor was 0.50 and is 0.40, because a healthy build of
+/// this corpus came in at **0.480** and warned about nothing. Healthy
+/// worsts measured here are 0.760, 0.700 and 0.480; the failure is 0.300.
+/// The minimum of 32 probes is simply a noisy statistic — the minimum of
+/// more probes is lower still, so more probes would widen it rather than
+/// settle it — and if this floor ever has to be tight, the fix is a low
+/// percentile instead of the minimum, not a different number here.
 const RECALL_FLOOR_MEAN: f32 = 0.80;
-const RECALL_FLOOR_WORST: f32 = 0.50;
+const RECALL_FLOOR_WORST: f32 = 0.40;
 
 /// How many chunks of a single page one search may return.
 ///
@@ -335,14 +351,19 @@ impl ManIndex {
         Ok(dropped)
     }
 
+    /// Index every page the request's scope reaches, skipping files whose
+    /// size and mtime are unchanged unless forced.
+    ///
+    /// `progress` is called as pages are parsed, for MCP progress
+    /// notifications during a first build.
     pub fn reindex(
         &mut self,
-        roots: &[PathBuf],
-        force: bool,
+        request: &ReindexRequest,
         progress: &mut dyn FnMut(usize, usize),
     ) -> Result<ReindexReport> {
         let started = Instant::now();
-        let discovered_roots = man_parser::man_roots(roots);
+        let force = request.force;
+        let discovered_roots = man_parser::man_roots(&request.roots);
 
         // A registered environment's roots are not on the manpath — that is
         // what makes it registered — so they have to be walked too or it
@@ -368,8 +389,6 @@ impl ManIndex {
                 untrusted_roots.push(root.clone());
             }
         }
-        let mut all_roots = discovered_roots.clone();
-        all_roots.extend(untrusted_roots.iter().cloned());
 
         // Two parsers, because trust follows provenance (§3.3, §10.5). A
         // tree that arrived over `scp` from another machine must not resolve
@@ -391,10 +410,95 @@ impl ManIndex {
             env_names.insert(id, env.name.clone());
         }
 
-        let found = man_parser::discover(&all_roots);
+        // What this pass walks, and which environments it may therefore
+        // speak for.
+        //
+        // An environment can only be resolved correctly if every root on
+        // its search path was walked: `resolve_for` applies first-root-wins
+        // over the claims this pass discovered, and a root it never looked
+        // at contributes no claim to be shadowed by. So the scope is not
+        // "the environment named" but *every environment whose search path
+        // this pass covers* — which for a full pass is all of them, and for
+        // a pass scoped to `homebrew` is `homebrew` and the `system` it
+        // extends. Taking the extra ones is free: their roots were walked
+        // either way, and leaving them out would strand claims this pass is
+        // in a position to get right.
+        let walked = match request.environment.as_deref() {
+            None => {
+                let mut all = discovered_roots.clone();
+                all.extend(untrusted_roots.iter().cloned());
+                all
+            }
+            Some(name) => {
+                let env = envs
+                    .iter()
+                    .find(|env| env.name == name)
+                    .ok_or_else(|| Error::NoSuchEnvironment {
+                        name: name.to_string(),
+                    })?;
+                // A scoped pass folds against the database rather than
+                // against the pages it discovered, because the identical
+                // page it would have folded into may be outside the scope.
+                // An index written before `pages.content` existed cannot
+                // answer that, and guessing would mean a second page row
+                // for a content already indexed — which §3.4 explains is
+                // not a duplicate but a theft: the two share chunk ids, and
+                // `chunks` is keyed by chunk id.
+                let unhashed = self.meta.pages_without_content()?;
+                if unhashed > 0 {
+                    return Err(Error::CannotScope { pages: unhashed });
+                }
+                env.search_path(&envs)
+            }
+        };
+        let scope: Vec<i64> = envs
+            .iter()
+            .zip(&env_ids)
+            .filter(|(env, _)| env.search_path(&envs).iter().all(|r| walked.contains(r)))
+            .map(|(_, id)| *id)
+            .collect();
+        let scoped = request.environment.is_some();
+        tracing::info!(
+            roots = walked.len(),
+            environments = scope.len(),
+            scope = request.environment.as_deref().unwrap_or("(every root)"),
+            "reindex scope"
+        );
+
+        let found = man_parser::discover(&walked);
         let discovered = found.len();
+        let walked_paths: Vec<String> = found
+            .iter()
+            .map(|file| file.path.to_string_lossy().to_string())
+            .collect();
         let resolved = man_parser::resolve_within(found, &untrusted_roots);
         let pages = resolved.groups.len();
+
+        // Every path this pass established still exists, which is two sets
+        // and not one.
+        //
+        // What the removal pass is really asking is "is this file still on
+        // disk". Every file the walk returned is, and so is every group's
+        // representative — and those are not the same list in either
+        // direction. A file folded away into another group is on disk and is
+        // nobody's representative; a `.so` stub pointing out of its own root
+        // makes the *target* the representative, and
+        // `/usr/share/man/man1/cvcp.1` is one line of `.so` pointing into
+        // `/System/Library/Filesystems/acfs.fs`, which no manual root
+        // contains and no walk will ever return. Judging liveness by the
+        // walk alone deletes those 75 pages on this host and re-indexes them
+        // on the pass after; judging it by the groups alone deletes the
+        // fingerprint of every folded file, which is the bookkeeping a
+        // scoped pass exists to leave behind.
+        let live_paths: std::collections::HashSet<String> = walked_paths
+            .into_iter()
+            .chain(
+                resolved
+                    .groups
+                    .iter()
+                    .map(|group| group.file.path.to_string_lossy().to_string()),
+            )
+            .collect();
         // Every file contributes exactly one name to exactly one group, so
         // the names account for every file that was not folded away.
         let named: usize = resolved.groups.iter().map(|g| g.names.len()).sum();
@@ -404,70 +508,176 @@ impl ManIndex {
             // copy, so nothing is discarded any more (DESIGN.md §10.5).
             shadowed: resolved.shadowed_in(&discovered_roots),
             aliases: named.saturating_sub(pages),
+            scope: request.environment.clone(),
             ..ReindexReport::default()
         };
         tracing::info!(discovered, pages, environments = envs.len(), "resolved");
 
-        // Every environment's resolution, bucketed by the page it lands on.
-        // One pass over each environment's claims rather than one query per
-        // page per environment: sixteen environments over sixteen thousand
-        // pages is a quarter of a million lookups either way, and this way
-        // they are vector pushes.
+        // Every environment in scope's resolution, bucketed by the page it
+        // lands on. One pass over each environment's claims rather than one
+        // query per page per environment: sixteen environments over sixteen
+        // thousand pages is a quarter of a million lookups either way, and
+        // this way they are vector pushes.
         let mut claims: Vec<Vec<(i64, String, Section)>> = vec![Vec::new(); pages];
         for (env, env_id) in envs.iter().zip(&env_ids) {
+            if !scope.contains(env_id) {
+                continue;
+            }
             for claim in resolved.resolve_for(&env.search_path(&envs)) {
                 claims[claim.group].push((*env_id, claim.name.clone(), claim.section.clone()));
             }
         }
-        let digests: Vec<String> = claims
-            .iter()
-            .map(|rows| claim_digest(rows, &env_names))
-            .collect();
-        // The same claims as a set of environment names, which is all the
-        // lexical half needs: it filters by environment, not by the name a
-        // page is claimed under.
-        let labels: Vec<Vec<String>> = claims
-            .iter()
-            .map(|rows| env_labels(rows, &env_names))
-            .collect();
 
         // Decide everything with read-only queries first, so the write
         // transactions below stay short.
+        //
+        // A scoped pass asks one more question per page here: which of the
+        // page's claims belong to environments it is not speaking for. Those
+        // have to be added back before either the claim digest or the
+        // lexical index's environment labels can describe the whole page —
+        // the digest covers every claim, and a document rewritten with only
+        // this pass's labels would drop the others out of the clause.
+        let mut digests: Vec<String> = Vec::with_capacity(pages);
+        let mut labels: Vec<Vec<String>> = Vec::with_capacity(pages);
+        // Every name the page is claimed under anywhere, which for a folded
+        // page is more than the group this pass built knows about: the page
+        // already indexed may answer to names from a tree outside the scope,
+        // and the lexical documents are rewritten from scratch, so a name
+        // left out here is a name that stops matching.
+        let mut aliases: Vec<Vec<(String, Section)>> = Vec::with_capacity(pages);
+        for (at, group) in resolved.groups.iter().enumerate() {
+            let mut keys: Vec<(String, String, Section)> = claims[at]
+                .iter()
+                .map(|(id, name, section)| {
+                    (
+                        env_names.get(id).cloned().unwrap_or_default(),
+                        name.clone(),
+                        section.clone(),
+                    )
+                })
+                .collect();
+            if scoped && !group.content.is_empty() {
+                keys.extend(self.meta.claims_outside(&group.content, &scope)?);
+            }
+            digests.push(claim_digest(&keys));
+            let mut seen: Vec<String> = Vec::new();
+            for (env, _, _) in &keys {
+                if !env.is_empty() && !seen.contains(env) {
+                    seen.push(env.clone());
+                }
+            }
+            labels.push(seen);
+
+            let mut names = group.names.clone();
+            for (_, name, section) in &keys {
+                if !names
+                    .iter()
+                    .any(|(seen, at)| seen == name && at == section)
+                {
+                    names.push((name.clone(), section.clone()));
+                }
+            }
+            aliases.push(names);
+        }
+
         let mut todo = Vec::new();
         let mut stale_chunks: Vec<String> = Vec::new();
-        let mut live_paths = std::collections::HashSet::with_capacity(pages);
 
-        for (at, group) in resolved.groups.into_iter().enumerate() {
+        for (at, group) in resolved.groups.iter().enumerate() {
             let path = group.file.path.to_string_lossy().to_string();
-            live_paths.insert(path.clone());
             match self.meta.fingerprint(&path)? {
                 Some((size, mtime))
                     if !force
                         && group.file.looks_unchanged(size, mtime)
-                        && self.meta.claim_digest(&path)?.as_deref() == Some(&digests[at]) =>
+                        && !group.content.is_empty()
+                        && self
+                            .meta
+                            .claim_digest_of_content(&group.content)?
+                            .as_deref()
+                            == Some(&digests[at]) =>
                 {
                     report.skipped += 1;
                 }
                 Some(_) => {
                     stale_chunks.extend(self.meta.chunk_ids_for_path(&path)?);
                     report.updated += 1;
-                    todo.push((group, path, at));
+                    todo.push((at, path));
                 }
                 None => {
                     report.indexed += 1;
-                    todo.push((group, path, at));
+                    todo.push((at, path));
                 }
             }
         }
 
+        // Which of the pages still to write are a byte-identical copy of one
+        // already indexed outside the roots this pass walked.
+        //
+        // The database's half of §3.4's content fold, and *only* for what is
+        // outside the walk. Inside it the in-memory fold is authoritative:
+        // it saw every copy at once and collapsed them into one group, so a
+        // page `page_by_content` returns from a walked root is either this
+        // group's own previous row or a row this pass is about to remove —
+        // either way it is being rewritten, and folding into it would be
+        // claiming against a page_id that is on its way out. A full pass
+        // walks everything, so it never folds here at all.
+        let mut folds: std::collections::HashMap<usize, (i64, Vec<String>)> =
+            std::collections::HashMap::new();
+        if scoped {
+            for (at, _) in &todo {
+                let content = &resolved.groups[*at].content;
+                if content.is_empty() {
+                    continue;
+                }
+                let Some((page_id, held_at)) = self.meta.page_by_content(content)? else {
+                    continue;
+                };
+                if walked.iter().any(|root| under(&held_at, root)) {
+                    continue;
+                }
+                folds.insert(*at, (page_id, self.meta.chunk_ids_for_page(page_id)?));
+            }
+        }
+        report.folded = folds.len();
+
+        // What this pass has to take out, which is two different questions.
+        //
+        // A scoped pass may only answer either one for what it could have
+        // seen: every other indexed path belongs to an environment it never
+        // looked for, and absence from a pass that did not look is not
+        // evidence of anything.
+        let in_scope = |path: &str| !scoped || walked.iter().any(|root| under(path, root));
+
+        // Files that are no longer on disk: the fingerprint goes, and the
+        // page cascades from it.
         let mut gone = Vec::new();
         for path in self.meta.indexed_paths()? {
-            if !live_paths.contains(&path) {
+            if !live_paths.contains(&path) && in_scope(&path) {
                 stale_chunks.extend(self.meta.chunk_ids_for_path(&path)?);
                 gone.push(path);
             }
         }
         report.removed = gone.len();
+
+        // Files still on disk whose *page* has moved to another path. Two
+        // copies of a page are one group, and which copy represents it is
+        // decided by root order — so searching the same roots in a different
+        // order moves the page to the other copy's path, and the row under
+        // the old path has to go or the page is indexed twice. Its content
+        // is unique, so the index would refuse the second insert rather than
+        // do it quietly, which is how this came to light at all.
+        let survivors: std::collections::HashSet<&str> = resolved
+            .groups
+            .iter()
+            .filter_map(|group| group.file.path.to_str())
+            .collect();
+        let mut orphans = Vec::new();
+        for path in self.meta.indexed_page_paths()? {
+            if live_paths.contains(&path) && !survivors.contains(path.as_str()) && in_scope(&path) {
+                stale_chunks.extend(self.meta.chunk_ids_for_path(&path)?);
+                orphans.push(path);
+            }
+        }
 
         let mut writer = self.lexical.writer()?;
         for chunk_id in &stale_chunks {
@@ -476,6 +686,15 @@ impl ManIndex {
         // The same list, so the two indexes cannot come to disagree about
         // which chunks exist.
         self.semantic.forget_chunks(&stale_chunks)?;
+        // A folded page keeps its chunks in SQLite and its vectors in the
+        // store — they are the same chunks, under the same content-derived
+        // ids — but its lexical documents are rewritten, because a label set
+        // is not something tantivy can add to a document in place.
+        for (_, chunks) in folds.values() {
+            for chunk_id in chunks {
+                self.lexical.delete_chunk(&writer, chunk_id);
+            }
+        }
 
         let total = todo.len();
         let indexed_at = now_secs();
@@ -485,9 +704,22 @@ impl ManIndex {
         // pays per-page commit costs.
         const BATCH: usize = 500;
         {
+            // Every path this pass will rewrite, dropped before any of them
+            // is written back. One transaction rather than per batch,
+            // because `pages.content` is unique: a page whose content moved
+            // to another path between passes would otherwise collide with
+            // its own previous row, depending on which batch landed first.
             let transaction = self.meta.transaction()?;
             for path in &gone {
                 MetaStore::remove_path(&transaction, path)?;
+            }
+            for path in &orphans {
+                MetaStore::remove_page(&transaction, path)?;
+            }
+            for (at, path) in &todo {
+                if !folds.contains_key(at) {
+                    MetaStore::remove_path(&transaction, path)?;
+                }
             }
             transaction.commit()?;
         }
@@ -495,8 +727,8 @@ impl ManIndex {
         for batch in todo.chunks(BATCH) {
             let mut parsed = Vec::with_capacity(batch.len());
             let transaction = self.meta.transaction()?;
-            for (group, path, at) in batch {
-                MetaStore::remove_path(&transaction, path)?;
+            for (at, path) in batch {
+                let group = &resolved.groups[*at];
                 // Parses the group as one page, under the name the page
                 // declares for itself rather than whichever of its names the
                 // directory walk happened to reach first.
@@ -507,23 +739,44 @@ impl ManIndex {
                 };
                 match parser.parse_group(group) {
                     Ok(page) => {
-                        MetaStore::insert_page(
-                            &transaction,
-                            &group.file,
-                            &page,
-                            &meta::PageClaims {
-                                rows: &claims[*at],
-                                digest: &digests[*at],
-                            },
-                            indexed_at,
-                        )?;
+                        let page_claims = meta::PageClaims {
+                            rows: &claims[*at],
+                            digest: &digests[*at],
+                        };
+                        match folds.get(at) {
+                            // The page is already indexed, byte for byte,
+                            // under a path outside this pass. Record the
+                            // claims against it and the fingerprint of the
+                            // file that led here, so a later pass can skip
+                            // the file without re-reading it — and index no
+                            // second copy of anything.
+                            Some((page_id, _)) => {
+                                MetaStore::touch_file(&transaction, &group.file, indexed_at)?;
+                                MetaStore::replace_claims(
+                                    &transaction,
+                                    *page_id,
+                                    &scope,
+                                    &page_claims,
+                                    (&page.id.name, &page.id.section),
+                                )?;
+                            }
+                            None => {
+                                MetaStore::insert_page(
+                                    &transaction,
+                                    &group.file,
+                                    &page,
+                                    &page_claims,
+                                    indexed_at,
+                                )?;
+                                parsed.push(page.clone());
+                            }
+                        }
                         self.lexical
-                            .add_page(&writer, &page, &group.names, &labels[*at])?;
-                        parsed.push(page);
+                            .add_page(&writer, &page, &aliases[*at], &labels[*at])?;
                     }
                     Err(error) => {
                         report.failed += 1;
-                        tracing::warn!(path = %group.file.path.display(), %error, "skipping page");
+                        tracing::warn!(path = %path, %error, "skipping page");
                     }
                 }
                 done += 1;
@@ -548,9 +801,8 @@ impl ManIndex {
         // can confine a query instead of filtering afterwards. After the
         // commit, because a retriever that buffers has not assigned its
         // passages anything to be named by until it flushes — and for every
-        // environment rather than the ones that changed, because a page's
-        // claims moving changes the reach of every environment that could
-        // see it and recomputing is one query.
+        // environment rather than the ones in scope, because removing a page
+        // inside the scope takes every environment's claim on it with it.
         for (env, env_id) in envs.iter().zip(&env_ids) {
             let chunks = self.meta.chunks_in(*env_id)?;
             self.semantic.set_environment(&env.name, &chunks)?;
@@ -584,12 +836,14 @@ impl ManIndex {
         }
         // Every live page was written this pass, so every document in the
         // lexical index carries its environments and the clause can be
-        // required. A pass that skipped pages says nothing either way:
-        // those pages were labelled by whichever pass last wrote them, and
-        // if that pass predates the field they carry no label at all. So
-        // the flag is only ever set by a complete pass, and once set it
-        // stays — every later write labels too.
-        if report.skipped == 0 && self.lexical.can_confine() {
+        // required. Only a full pass can say that: a scoped one wrote a
+        // slice of the corpus and knows nothing about the documents outside
+        // it, and a pass that skipped pages says nothing either way — those
+        // pages were labelled by whichever pass last wrote them, and if that
+        // pass predates the field they carry no label at all. So the flag is
+        // only ever set by a complete pass that wrote everything, and once
+        // set it stays, because every later write labels too.
+        if !scoped && report.skipped == 0 && self.lexical.can_confine() {
             self.meta.set_meta(LEXICAL_SCHEME, LEXICAL_ENV_SCHEME)?;
             self.lexical.set_confining(true);
         }
@@ -939,27 +1193,21 @@ fn clip(body: &str, budget: usize) -> (String, bool, usize) {
     (kept, true, omitted)
 }
 
-/// Hash of a page's whole claim set, under its environments' names.
+/// Hash of a page's whole claim set, as `(environment name, name, section)`.
 ///
 /// Names rather than ids, so an index whose environments were renumbered
-/// does not look as though every page in it moved. Sorted, because the
-/// order claims are collected in follows the environment list and the digest
-/// must not depend on it.
-fn claim_digest(
-    rows: &[(i64, String, Section)],
-    names: &std::collections::HashMap<i64, String>,
-) -> String {
-    let mut keys: Vec<(&str, &str, &str)> = rows
+/// does not look as though every page in it moved. Sorted, because the order
+/// the claims were collected in is not a property of the page, and deduped,
+/// because a pass scoped to one environment assembles the set from two
+/// sources — what it resolved, and what the database holds for the
+/// environments it is not speaking for.
+fn claim_digest(keys: &[(String, String, Section)]) -> String {
+    let mut keys: Vec<(&str, &str, &str)> = keys
         .iter()
-        .map(|(id, name, section)| {
-            (
-                names.get(id).map(String::as_str).unwrap_or(""),
-                name.as_str(),
-                section.as_str(),
-            )
-        })
+        .map(|(env, name, section)| (env.as_str(), name.as_str(), section.as_str()))
         .collect();
     keys.sort_unstable();
+    keys.dedup();
     let mut hasher = blake3::Hasher::new();
     for (env, name, section) in keys {
         for part in [env, name, section] {
@@ -970,20 +1218,16 @@ fn claim_digest(
     hasher.finalize().to_hex()[..24].to_string()
 }
 
-/// The distinct environments a page's claims belong to.
-fn env_labels(
-    rows: &[(i64, String, Section)],
-    names: &std::collections::HashMap<i64, String>,
-) -> Vec<String> {
-    let mut labels: Vec<String> = Vec::new();
-    for (id, _, _) in rows {
-        if let Some(name) = names.get(id)
-            && !labels.contains(name)
-        {
-            labels.push(name.clone());
-        }
-    }
-    labels
+/// Whether `path` lies under `root`.
+///
+/// A string prefix rather than `Path::starts_with`, because both sides came
+/// from the same root list: the question is which root a discovered file was
+/// found under, not whether two paths are the same place by different names.
+fn under(path: &str, root: &Path) -> bool {
+    let root = root.to_string_lossy();
+    path.len() > root.len()
+        && path.starts_with(root.as_ref())
+        && path.as_bytes()[root.len()] == b'/'
 }
 
 fn now_secs() -> i64 {

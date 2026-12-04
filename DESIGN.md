@@ -1519,8 +1519,21 @@ A fourth rebuild, later, came in at 0.951 and **0.700** (§10.5), which
 widens both halves of that: the mean has a span of about 1.5 points and the
 worst probe of 6, so the worst probe is the noisier number by roughly five
 to one *as well as* the more sensitive one. The labelled set was identical
-across the 0.951 and 0.962 forests. Both figures are still well clear of the
-floors, which is the only question the check is asked.
+across the 0.951 and 0.962 forests.
+
+Then a fifth, after a scoped reindex added 2,530 pages to the same corpus,
+reported a worst probe of **0.480** — below the 0.50 floor, warning about a
+forest with nothing wrong with it. So the healthy worsts measured on this
+corpus are 0.760, 0.700 and 0.480 against the failure's 0.300, and a floor
+of 0.50 sat inside the healthy range. It is 0.40 now.
+
+That is as tight as this statistic goes. The minimum of 32 probes is noisy
+by construction, and the minimum of *more* probes is lower still — so more
+probes widens the spread rather than settling it, and there is no number
+here that separates 0.480 from 0.300 reliably. If this floor ever has to be
+tight, what it needs is a low percentile rather than the minimum. Recorded
+rather than done: the check's job is to catch 0.300, and at 0.40 it still
+does.
 
 **The worst probe is the signal, not the mean.** The configuration that
 silently lost three answers reports a mean of 0.872 — which reads as healthy,
@@ -2349,8 +2362,14 @@ is a more likely answer than `gh-search-repos(1)`.
    go missing turned out to be §3.7.12's approximate loss reshuffled by a
    bigger corpus — now bought back by defaulting oversampling to ×4. Two
    wrong explanations are recorded in §10.5 with the right one, because both
-   were plausible and each implied a different fix. What stays open is
-   `reindex_man_pages` taking an environment instead of walking every root.
+   were plausible and each implied a different fix. `reindex_man_pages` now
+   takes an environment too, which turned out to be a question about §3.4's
+   content fold rather than about environments: a pass confined to one
+   environment cannot see the byte-identical page it would have folded into,
+   so `pages` gained a unique `content` and a scoped pass asks the database
+   what the fold answers in memory. A registered tree costs 17 seconds
+   instead of 931, and the gap is mostly a full pass re-embedding 2,509
+   pages whose claims moved and whose bytes did not.
 
 ### 10.4 What the set cannot do
 
@@ -2658,7 +2677,7 @@ So the environment set is persisted state the client can change, and §6 gains:
 | `list_environments` | the names, their roots, page counts, and which is the default | `ManIndex::environments` |
 | `register_environment` | a name and an ordered list of roots | `ManIndex::register_environment` |
 | `forget_environment` | drops the claims; pages shared with another environment stay | `ManIndex::forget_environment` |
-| `reindex_man_pages` | gains an optional `environment` — index just the new one | not done: reindex walks every root |
+| `reindex_man_pages` | gains an optional `environment` — index just the new one | `ReindexRequest::in_environment` |
 
 and `search_man`, `get_man_section`, `lookup_flag` and `get_see_also` gain an
 optional `environment` — `SearchRequest`, `SectionRequest` and `FlagRequest`
@@ -2673,6 +2692,12 @@ immediately and claims nothing, because its roots have not been walked;
 environment's roots — and that is when its pages become findable. A reindex
 is what the registration costs, and saying so is better than pretending a
 registration is cheap.
+
+Which is why `reindex_man_pages` takes an environment: a registration whose
+only way to become searchable is an hour spent proving that nothing on this
+host's twenty roots moved is a mechanism nobody will use twice. "Scoping a
+reindex" is taken up below, because it turned out to be a question about
+§3.4's content fold rather than about environments.
 
 Two corrections to what is written above, both forced by that case:
 
@@ -2877,6 +2902,161 @@ labelled set did not move at all between those two forests. That is the
 check's resolution, stated from the only angle that can state it: it
 separates a forest that split badly (0.872 / **0.300**, §10.5) from one that
 did not, and it cannot be read to a point either way.
+
+#### Scoping a reindex, and the fold it re-opened
+
+`reindex_man_pages` takes an environment. A scoped pass walks that
+environment's **search path** — its own roots plus what it extends,
+transitively — rather than only its own roots, because `resolve_for` applies
+first-root-wins over the claims the pass discovered, and a root nobody looked
+at contributes no claim to be shadowed by. Scope `homebrew` without walking
+the `system` it extends and `homebrew` resolves to its own copies of pages
+`system` should have been shadowing.
+
+For the same reason the scope is not "the environment named" but **every
+environment whose search path this pass covers**: `homebrew` and the `system`
+it extends, and for a full pass all sixteen. Taking the extra ones is free —
+their roots were walked either way — and leaving them out would strand
+claims the pass was in a position to get right.
+
+Three things a scoped pass must not do, each of which is the same mistake
+from a different angle: *treating what it did not look at as information.*
+
+- **Remove what it never looked for.** The removal pass asks which indexed
+  paths were absent from this walk; absence from a pass that did not look is
+  not evidence that a file is gone. Confined to the roots walked.
+- **Drop another environment's claims on a page it rewrites.** Re-inserting a
+  page cascades every claim on it away, which is correct when the pass
+  recomputed them all and catastrophic when it recomputed one environment's.
+  `replace_claims` deletes only the scope's own rows.
+- **Rewrite a lexical document with only its own labels and names.** A
+  tantivy document cannot be added to in place, so a page's documents are
+  deleted and rebuilt — and rebuilt from this pass's group, which knows this
+  pass's aliases and this pass's environments. The page's `host` label going
+  missing means the clause now excludes it from `host`; an alias only the
+  other tree supplies going missing means a name quietly stops matching.
+  Both come back from `claims_outside`, which is the one extra query a
+  scoped pass runs per page.
+
+#### A scoped pass cannot fold against pages it did not discover
+
+§3.4's content fold is why `pages` never needed splitting into contents and
+claims (above): it looks at the whole corpus at once and guarantees one
+indexed page per distinct content. A pass confined to one environment looks
+at a slice, and the slice is exactly where the duplicates are — a manual tree
+copied off a similar machine is mostly pages this host already has, byte for
+byte.
+
+Two pages holding one content is not a duplicate, it is a theft. Every
+`chunk_id` hashes the content, `chunks` is keyed by `chunk_id`, and the
+insert is `INSERT OR REPLACE` — so the second page's chunks are the first
+page's chunks, re-pointed, and the first page is left with none.
+
+So `pages` gained `content`, with a `UNIQUE` index, and a scoped pass asks
+the database the question the fold answers in memory: is this content already
+indexed somewhere I did not walk? If it is, record the environment's claims
+against the page that is there and index no second copy — no new page row, no
+new chunks, nothing re-embedded. That is what makes a copied tree nearly
+free, and `ReindexReport.folded` counts it. Only for what is *outside* the
+walk: inside it the in-memory fold is authoritative, and a page the database
+returns from a walked root is one this pass is about to rewrite anyway.
+
+The constraint then caught a bug in this very change, which is the better
+argument for writing an invariant down than for trusting it — and the whole
+of what follows came out of one line.
+
+A scoped pass has to leave a fingerprint for the copy it folded away, or the
+next pass reads and hashes that file again to reach the same conclusion. The
+removal pass decides what to delete from what is no longer *live*, and
+"live" had meant "is some group's representative file" — which a folded copy
+is not. So liveness was widened to mean "the walk returned it", and both
+halves of that turned out to be wrong in opposite directions.
+
+**Too wide.** Two copies of a page are one group, and *which* copy
+represents it is decided by root order, so searching the same roots in a
+different order moves the page to the other copy's path. Under the old
+meaning the row at the old path was not live and was removed; under the new
+one the file is still on disk, so nothing removed it and the page was
+indexed twice. The existing test for this asserts only that one copy was
+shadowed, so it would have passed — the unique index is what turned it into
+a failure, and the removal pass now asks two questions rather than one: a
+file gone from disk loses its fingerprint, and a file still on disk whose
+page moved loses its page.
+
+**Too narrow.** A `.so` stub may point out of its own root, which makes the
+*target* the group's representative: `/usr/share/man/man1/cvcp.1` on this
+host is one line of `.so` pointing into
+`/System/Library/Filesystems/acfs.fs`, a directory no manual root contains
+and no walk will ever return. Judged by the walk alone those pages are not
+live, so a reindex that changed nothing deleted them and the pass after
+re-indexed them: **75 pages on this host, oscillating**, reported as removed
+by a no-op pass. So liveness is the union — every path the walk returned,
+and every group's representative — because those are two different sets in
+two different directions and the removal pass needs both.
+
+The skip check moved for the same reason, from the file's path to the page's
+content. A folded file has a fingerprint and no page of its own, so asking
+for its claim digest by path finds nothing and the file never skips.
+
+An index written before the column cannot answer any of this, and guessing
+would mean the second page row. A scoped pass refuses it by name
+(`Error::CannotScope`, quoting how many pages are unhashed) and says to
+reindex every root once first, which is a thing you were going to do anyway
+to get a labelled lexical index (above). A full pass remains the only one
+that may turn the environment clause on, for the same reason it always was:
+it is the only one that wrote everything.
+
+#### What it came to, and the window it leaves open
+
+This host's own index, 16,292 pages, with its `/usr/share/man` copied
+elsewhere as if it had arrived from another machine — 2,983 files, 25 of
+them altered — then registered and indexed. The same job twice, from the
+same starting index, once scoped and once not:
+
+| | indexed | updated | folded | skipped | time |
+| --- | --- | --- | --- | --- | --- |
+| scoped to `host-b` | 2,530 | 0 | **2,509** | 0 | **17 s** |
+| a full pass | 21 | 2,509 | 0 | 13,783 | **931 s** |
+
+Both end at the same index, to the row: 16,313 pages, 114,918 chunks, 80,179
+flag entries, 104,137 claims. And a full pass run over the scoped result
+afterwards reports nothing to do — 0 indexed, 0 updated, 0 removed, 16,313
+skipped in 13 s — which is the assurance that matters more than the ratio:
+the scoped pass did not leave the corpus in a state only a scoped pass can
+read.
+
+Fifty-three times is a larger number than "it skipped some walking", and the
+reason is the `updated: 2,509` in the second row. A full pass folds
+globally, so the copied tree's 2,509 byte-identical pages merge into the
+host's existing groups — whose claim sets now include `host-b`, so the claim
+digest moved, so the page is rewritten, so it is **re-embedded**. 2,509
+pages whose bytes nobody touched, through the model again. The scoped pass
+writes `replace_claims` against the page that is already there and embeds
+nothing.
+
+That is §3.7's open item — a page whose claims change is re-embedded though
+its content-addressed chunk ids are not — showing up as three quarters of a
+quarter-hour, and now with an obvious shape to its fix: a page whose content
+hash is unchanged should have its claims replaced rather than its row
+re-inserted, in a full pass exactly as in a scoped one. The machinery is
+written; only the full pass does not use it yet.
+
+The limitation is worth stating exactly, because it is narrower than it
+sounds. Two *scoped* passes can disagree. If a pass scoped to `host`
+rewrites a page that a `host-b` pass had folded into, the page row is
+replaced and `host-b`'s claim on it cascades away — so `host-b` loses that
+page until its own next pass. It heals rather than rots: the content
+`host-b`'s file holds is no longer in `pages`, so the next `host-b` pass
+neither skips the file nor folds it, and indexes it as the page of its own
+that it now is. A full pass recomputes everything and never opens the window
+at all.
+
+What would close it is re-keying `pages` by content and letting several files
+point at one page — the `contents`/`claims` split the proposal above called
+for and this section called unnecessary. It was unnecessary *because the full
+pass folds globally*; a scoped pass is precisely the case that makes it
+necessary again. Noted rather than built: the window needs two scoped passes
+over overlapping content to open, and one pass of either kind to close.
 
 #### What this cannot be scored against
 

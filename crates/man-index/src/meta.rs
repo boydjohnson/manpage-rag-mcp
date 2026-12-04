@@ -45,7 +45,24 @@ CREATE TABLE IF NOT EXISTS pages (
     -- fingerprint in `files` cannot see any of those, and claims are written
     -- only when the page is written, so without this a new alias would
     -- vanish rather than move.
-    claim_digest  TEXT
+    claim_digest  TEXT,
+    -- `blake3` of the page's bytes: the page's identity, and what every
+    -- `chunk_id` under it hashes.
+    --
+    -- Stored because a scoped reindex cannot see the pages it would have
+    -- folded against. §3.4's content fold guarantees one indexed page per
+    -- distinct content by looking at the whole corpus at once; a pass
+    -- confined to one environment looks at a slice of it, so it has to ask
+    -- the database the same question the fold answers in memory. The
+    -- `UNIQUE` index is that guarantee written down rather than trusted:
+    -- two pages sharing a content would give their chunks one id, and
+    -- `chunks` is keyed by `chunk_id`, so the second page's insert would
+    -- quietly take the first page's chunks away from it.
+    --
+    -- `NULL` on a page written before the column existed, and on one whose
+    -- bytes could not be read. `NULL`s do not collide in a SQLite unique
+    -- index, which is what lets both cases coexist with the constraint.
+    content       TEXT
 );
 CREATE INDEX IF NOT EXISTS pages_name ON pages(name);
 CREATE INDEX IF NOT EXISTS pages_name_section ON pages(name, section);
@@ -166,7 +183,85 @@ impl MetaStore {
         conn.execute_batch(SCHEMA)?;
         let store = Self { conn };
         store.check_id_scheme()?;
+        store.add_content_column()?;
         Ok(store)
+    }
+
+    /// Give `pages.content` to a database written before it existed, and its
+    /// index to every database.
+    ///
+    /// `CREATE TABLE IF NOT EXISTS` does nothing to a table that is already
+    /// there, so the column has to be added explicitly or it is simply
+    /// absent from every index built before this. A migration rather than a
+    /// refusal because nothing already stored is *wrong*: the ids are the
+    /// same ids, and the column is only read by a reindex scoped to one
+    /// environment, which refuses to run until a full pass has filled it
+    /// (see [`Self::pages_without_content`]).
+    ///
+    /// The unique index lives here rather than in `SCHEMA` because the
+    /// schema batch runs first, and an index over a column the table does
+    /// not have yet fails the whole batch — which is how this was found:
+    /// every pre-existing index stopped opening at all.
+    fn add_content_column(&self) -> Result<()> {
+        let present = self
+            .conn
+            .prepare("SELECT 1 FROM pragma_table_info('pages') WHERE name = 'content'")?
+            .exists([])?;
+        if !present {
+            self.conn
+                .execute_batch("ALTER TABLE pages ADD COLUMN content TEXT")?;
+        }
+        self.conn
+            .execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS pages_content ON pages(content)")?;
+        self.backfill_content()
+    }
+
+    /// Hash the bytes of every page whose content is not recorded.
+    ///
+    /// Adding the column is not enough, because the reindex skip check reads
+    /// it: a page with no content recorded fails that check however unchanged
+    /// its file is, so the first pass after the migration would re-chunk and
+    /// **re-embed the whole corpus** — an hour on this host, to recompute
+    /// values it already had.
+    ///
+    /// A page's content is the hash of the file at `pages.path`, which is the
+    /// same file and the same hash `resolve` computes for the group, so the
+    /// column can be filled without the model and without re-reading the
+    /// manual's structure. Reading sixteen thousand files costs seconds, and
+    /// it happens once.
+    ///
+    /// A file that cannot be read is left `NULL` and tried again next time.
+    /// `NULL`s do not collide under the unique index, and a page whose bytes
+    /// are unreadable is exactly the page a scoped reindex should refuse to
+    /// reason about.
+    fn backfill_content(&self) -> Result<()> {
+        let unhashed: Vec<(i64, String)> = {
+            let mut statement = self
+                .conn
+                .prepare("SELECT page_id, path FROM pages WHERE content IS NULL")?;
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        if unhashed.is_empty() {
+            return Ok(());
+        }
+        tracing::info!(
+            pages = unhashed.len(),
+            "hashing page contents, once, so the next reindex can skip"
+        );
+        let transaction = self.conn.unchecked_transaction()?;
+        for (page_id, path) in unhashed {
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let content = blake3::hash(&bytes).to_hex()[..24].to_string();
+            transaction.execute(
+                "UPDATE pages SET content = ?1 WHERE page_id = ?2",
+                params![content, page_id],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Refuse an index whose ids were built under another scheme.
@@ -199,7 +294,144 @@ impl MetaStore {
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
-        Ok(Self { conn })
+        let store = Self { conn };
+        store.add_content_column()?;
+        Ok(store)
+    }
+
+    /// How many indexed pages have no content hash recorded.
+    ///
+    /// Non-zero means the index predates the column, and a reindex scoped to
+    /// one environment would be folding against a question the database
+    /// cannot answer. The scoped pass refuses rather than risk a second page
+    /// row for a content already indexed.
+    pub fn pages_without_content(&self) -> Result<usize> {
+        let missing: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM pages WHERE content IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(missing as usize)
+    }
+
+    /// The page already indexed under `content`, if there is one.
+    ///
+    /// The database's half of §3.4's content fold: in a scoped pass the
+    /// byte-identical page this one would have folded into may be outside
+    /// the scope entirely, indexed under a path this pass never walked.
+    pub fn page_by_content(&self, content: &str) -> Result<Option<(i64, String)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT page_id, path FROM pages WHERE content = ?1",
+                params![content],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Chunk ids belonging to a page, by id rather than by path.
+    pub fn chunk_ids_for_page(&self, page_id: i64) -> Result<Vec<String>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT chunk_id FROM chunks WHERE page_id = ?1 ORDER BY ordinal")?;
+        let rows = statement.query_map(params![page_id], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Claims on the page holding `content` that belong to no environment in
+    /// `scope`, as `(environment name, name, section)`.
+    ///
+    /// What a scoped pass is *not* allowed to touch, and therefore what it
+    /// has to add back before it can say what the page's whole claim set is
+    /// — both for the claim digest, which covers all of it, and for the
+    /// lexical index's environment labels, which a rewritten document would
+    /// otherwise drop.
+    pub fn claims_outside(
+        &self,
+        content: &str,
+        scope: &[i64],
+    ) -> Result<Vec<(String, String, Section)>> {
+        let holes = vec!["?"; scope.len()].join(",");
+        let sql = format!(
+            "SELECT e.name, c.name, c.section
+             FROM claims c
+             JOIN environments e ON e.env_id = c.env_id
+             JOIN pages p ON p.page_id = c.page_id
+             WHERE p.content = ?1 AND c.env_id NOT IN ({holes})"
+        );
+        let mut statement = self.conn.prepare(&sql)?;
+        let mut values: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(content.to_string())];
+        values.extend(scope.iter().map(|id| Box::new(*id) as Box<dyn rusqlite::ToSql>));
+        let rows = statement.query_map(rusqlite::params_from_iter(values.iter()), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                Section::new(&row.get::<_, String>(2)?),
+            ))
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// The claim digest recorded for whichever page holds `content`.
+    ///
+    /// The reindex skip check asks this rather than [`Self::claim_digest`],
+    /// because a file can be indexed without having a page of its own: a
+    /// folded copy leaves a fingerprint and no `pages` row, so looking the
+    /// digest up by its path would find nothing and the file would be
+    /// re-read on every pass. The content hash is the page's identity and
+    /// is the right key for a question about the page.
+    pub fn claim_digest_of_content(&self, content: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT claim_digest FROM pages WHERE content = ?1",
+                params![content],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// Replace one page's claims for the environments in `scope`, leaving
+    /// every other environment's alone.
+    ///
+    /// The write a scoped pass does in place of inserting a page: the page
+    /// row already exists — this pass found a byte-identical copy of a page
+    /// another environment supplied, or walked a root it shares with one —
+    /// and re-inserting it would cascade every other environment's claims
+    /// away as a side effect of recording this one's.
+    pub fn replace_claims(
+        transaction: &rusqlite::Transaction<'_>,
+        page_id: i64,
+        scope: &[i64],
+        claims: &PageClaims<'_>,
+        canonical: (&str, &Section),
+    ) -> Result<()> {
+        for env_id in scope {
+            transaction.execute(
+                "DELETE FROM claims WHERE page_id = ?1 AND env_id = ?2",
+                params![page_id, env_id],
+            )?;
+        }
+        for (env_id, name, section) in claims.rows {
+            transaction.execute(
+                "INSERT OR REPLACE INTO claims (env_id, name, section, page_id, canonical)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    env_id,
+                    name,
+                    section.as_str(),
+                    page_id,
+                    name == canonical.0 && section == canonical.1
+                ],
+            )?;
+        }
+        transaction.execute(
+            "UPDATE pages SET claim_digest = ?1 WHERE page_id = ?2",
+            params![claims.digest, page_id],
+        )?;
+        Ok(())
     }
 
     /// Record an environment, replacing one of the same name.
@@ -351,6 +583,56 @@ impl MetaStore {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
+    /// Record a file's fingerprint without indexing a page for it.
+    ///
+    /// What a folded page leaves behind: the file is real and was read, but
+    /// its content is already indexed under another path, so there is no
+    /// page of its own to insert. Storing the fingerprint anyway is what
+    /// lets the next pass skip the file instead of reading and hashing it
+    /// again to reach the same conclusion.
+    pub fn touch_file(
+        transaction: &rusqlite::Transaction<'_>,
+        file: &ManFile,
+        indexed_at: i64,
+    ) -> Result<()> {
+        transaction.execute(
+            "INSERT OR REPLACE INTO files (path, root, size, mtime, indexed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                file.path.to_string_lossy(),
+                file.root.to_string_lossy(),
+                file.size as i64,
+                file.mtime,
+                indexed_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Paths that have a page of their own, as opposed to a fingerprint and
+    /// nothing else.
+    ///
+    /// The two sets differ by the files that folded into another page, which
+    /// is why the removal pass has to ask both questions: a file that is
+    /// gone from disk loses its fingerprint, and a file still on disk whose
+    /// page moved to another path loses its page.
+    pub fn indexed_page_paths(&self) -> Result<Vec<String>> {
+        let mut statement = self.conn.prepare("SELECT path FROM pages")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Drop a page, keeping the fingerprint of the file it was parsed from.
+    ///
+    /// For a file that is still on disk but is no longer the page's
+    /// representative — the fold picked another copy this time, because the
+    /// roots were searched in a different order. Dropping the whole path
+    /// would throw away a fingerprint that is still true.
+    pub fn remove_page(transaction: &rusqlite::Transaction<'_>, path: &str) -> Result<()> {
+        transaction.execute("DELETE FROM pages WHERE path = ?1", params![path])?;
+        Ok(())
+    }
+
     /// Drop a path and everything cascading from it.
     pub fn remove_path(transaction: &rusqlite::Transaction<'_>, path: &str) -> Result<()> {
         transaction.execute("DELETE FROM files WHERE path = ?1", params![path])?;
@@ -373,22 +655,12 @@ impl MetaStore {
         indexed_at: i64,
     ) -> Result<()> {
         let path = file.path.to_string_lossy().to_string();
-        transaction.execute(
-            "INSERT OR REPLACE INTO files (path, root, size, mtime, indexed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                path,
-                file.root.to_string_lossy(),
-                file.size as i64,
-                file.mtime,
-                indexed_at
-            ],
-        )?;
+        Self::touch_file(transaction, file, indexed_at)?;
         transaction.execute(
             "INSERT INTO pages
                 (path, name, section, section_group, title, summary, os, date,
-                 macro_set, alias_target, claim_digest)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                 macro_set, alias_target, claim_digest, content)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 path,
                 page.id.name,
@@ -401,6 +673,11 @@ impl MetaStore {
                 format!("{:?}", page.macro_set),
                 page.alias_target,
                 claims.digest,
+                // Empty rather than absent means the bytes could not be
+                // read. Stored as NULL, because an empty string is a value
+                // and would collide with the next unreadable page under the
+                // unique index.
+                (!page.id.content.is_empty()).then_some(page.id.content.as_str()),
             ],
         )?;
         let page_id = transaction.last_insert_rowid();

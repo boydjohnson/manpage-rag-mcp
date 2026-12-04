@@ -295,6 +295,55 @@ pub struct IndexStats {
 }
 
 /// `reindex_man_pages`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ReindexRequest {
+    /// Manual roots to index, overriding the host's `manpath`. Empty means
+    /// discover it.
+    #[serde(default)]
+    pub roots: Vec<std::path::PathBuf>,
+    /// Reindex a file whose size and mtime are unchanged.
+    #[serde(default)]
+    pub force: bool,
+    /// Index one environment rather than every root there is.
+    ///
+    /// The case this exists for is a tree registered a moment ago: walking
+    /// 34,000 files across twenty roots to find the 900 that just arrived is
+    /// most of an hour spent proving nothing changed. Scoped, the pass walks
+    /// that environment's own search path — its roots plus what it extends,
+    /// because the resolution needs the roots it inherits to be shadowed
+    /// correctly — and leaves every page outside it alone, claims included.
+    ///
+    /// Omitted means every root on the manpath plus every registered
+    /// environment's, which is the only pass that can reconcile the whole
+    /// corpus and the only one that may turn the lexical environment clause
+    /// on (DESIGN.md §10.5).
+    #[serde(default)]
+    pub environment: Option<String>,
+}
+
+impl ReindexRequest {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Index these roots instead of the host's `manpath`.
+    pub fn over(mut self, roots: Vec<std::path::PathBuf>) -> Self {
+        self.roots = roots;
+        self
+    }
+
+    pub fn forced(mut self, force: bool) -> Self {
+        self.force = force;
+        self
+    }
+
+    /// Confine the pass to one environment's search path.
+    pub fn in_environment(mut self, environment: impl Into<String>) -> Self {
+        self.environment = Some(environment.into());
+        self
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReindexReport {
     pub indexed: usize,
@@ -312,6 +361,14 @@ pub struct ReindexReport {
     /// section 3 alone publishes `strcasecmp.3` under four.
     pub aliases: usize,
     pub failed: usize,
+    /// Pages this pass found already indexed under another path, byte for
+    /// byte, so it recorded the environment's claim on the page that was
+    /// there instead of indexing a second copy. The reason a registered
+    /// tree copied from a similar host costs almost nothing: an identical
+    /// page is neither parsed into new chunks nor embedded again.
+    pub folded: usize,
+    /// The environment this pass was confined to, if any.
+    pub scope: Option<String>,
     /// How much of the true nearest-neighbour window the approximate search
     /// returns, measured after the trees were built. `None` when nothing
     /// changed — the trees were not rebuilt, so neither was the answer — or

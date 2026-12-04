@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use man_index::ManIndex;
-use man_index::query::{FlagRequest, SearchRequest, SectionRequest};
+use man_index::query::{FlagRequest, ReindexRequest, SearchRequest, SectionRequest};
 
 const SAMPLES: &[&str] = &[
     "throttle bandwidth during transfer",
@@ -77,7 +77,7 @@ fn main() -> anyhow::Result<()> {
 fn build(index: &mut ManIndex) -> anyhow::Result<()> {
     eprintln!("indexing into {}", index.directory().display());
     let started = Instant::now();
-    let report = index.reindex(&[], false, &mut |done, total| {
+    let report = index.reindex(&ReindexRequest::new(), &mut |done, total| {
         if done % 2000 == 0 || done == total {
             eprintln!("  {done}/{total}");
         }

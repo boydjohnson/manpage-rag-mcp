@@ -7,7 +7,9 @@
 use std::path::{Path, PathBuf};
 
 use man_index::ManIndex;
-use man_index::query::{FlagRequest, SearchRequest, SectionFilter, SectionRequest};
+use man_index::query::{
+    FlagRequest, ReindexRequest, SearchRequest, SectionFilter, SectionRequest,
+};
 
 const TAR: &str = r#".Dd April 23, 2024
 .Dt TAR 1
@@ -190,8 +192,20 @@ impl Fixture {
     }
 
     fn reindex(&mut self, force: bool) -> anyhow::Result<man_index::query::ReindexReport> {
-        let roots = vec![self.root.clone()];
-        Ok(self.index.reindex(&roots, force, &mut |_, _| {})?)
+        self.reindex_with(ReindexRequest::new().forced(force))
+    }
+
+    /// A pass over this fixture's root with whatever else the request asks
+    /// for — a scope, most usefully.
+    fn reindex_with(
+        &mut self,
+        request: ReindexRequest,
+    ) -> anyhow::Result<man_index::query::ReindexReport> {
+        let request = ReindexRequest {
+            roots: vec![self.root.clone()],
+            ..request
+        };
+        Ok(self.index.reindex(&request, &mut |_, _| {})?)
     }
 
     fn page_path(&self, section: &str, file: &str) -> PathBuf {
@@ -492,7 +506,7 @@ fn a_shadowed_duplicate_is_indexed_once_and_reported() -> anyhow::Result<()> {
     std::fs::write(other.join("man1").join("tar.1"), TAR)?;
 
     let roots = vec![fixture.root.clone(), other.clone()];
-    let report = fixture.index.reindex(&roots, true, &mut |_, _| {})?;
+    let report = fixture.index.reindex(&ReindexRequest::new().over(roots.clone()).forced(true), &mut |_, _| {})?;
     assert_eq!(report.shadowed, 1, "{report:?}");
     assert_eq!(fixture.index.stats()?.pages, 6, "{report:?}");
 
@@ -500,7 +514,7 @@ fn a_shadowed_duplicate_is_indexed_once_and_reported() -> anyhow::Result<()> {
     // the page — exactly what `man tar` would show.
     let report = fixture
         .index
-        .reindex(&[other, fixture.root.clone()], true, &mut |_, _| {})?;
+        .reindex(&ReindexRequest::new().over(vec![other, fixture.root.clone()]).forced(true), &mut |_, _| {})?;
     assert_eq!(report.shadowed, 1, "{report:?}");
     Ok(())
 }
@@ -834,7 +848,7 @@ fn indexing_an_empty_tree_is_not_an_error() -> anyhow::Result<()> {
     std::fs::create_dir_all(&empty)?;
     let mut index = ManIndex::open(temp.path().join("index"))?;
 
-    let report = index.reindex(&[empty], false, &mut |_, _| {})?;
+    let report = index.reindex(&ReindexRequest::new().over(vec![empty]), &mut |_, _| {})?;
     assert_eq!(report.indexed, 0);
     assert_eq!(index.stats()?.pages, 0);
     Ok(())
@@ -849,7 +863,7 @@ fn progress_is_reported_during_a_build() -> anyhow::Result<()> {
     let mut index = ManIndex::open(temp.path().join("index"))?;
 
     let mut calls: Vec<(usize, usize)> = Vec::new();
-    index.reindex(&[root], false, &mut |done, total| calls.push((done, total)))?;
+    index.reindex(&ReindexRequest::new().over(vec![root]), &mut |done, total| calls.push((done, total)))?;
 
     let last = calls.last().copied().expect("progress was reported");
     assert_eq!(last.0, last.1, "progress did not finish at the total");
@@ -1318,6 +1332,214 @@ Use wildcards when matching member names against the archive.
     Ok(())
 }
 
+/// A page reached only through a `.so` stub pointing out of its own root
+/// survives a second reindex.
+///
+/// `/usr/share/man/man1/cvcp.1` on this host is one line — `.so
+/// ../../../../System/Library/Filesystems/acfs.fs/.../cvcp.1` — so the file
+/// the group is parsed from lies under no manual root at all, and no walk
+/// will ever return it. A removal pass that decides what still exists from
+/// the walk alone therefore deletes it, and the pass after re-indexes it:
+/// 75 pages on this host, oscillating, reported as removed by a reindex
+/// that changed nothing.
+#[test]
+fn a_page_sourced_from_outside_every_root_is_not_removed_next_pass() -> anyhow::Result<()> {
+    let mut fixture = Fixture::with_pages(&[("man1", "tar.1", TAR)])?;
+    // The real page, somewhere no manual root reaches.
+    let outside = fixture.root.parent().unwrap().join("vendor");
+    std::fs::create_dir_all(&outside)?;
+    std::fs::write(
+        outside.join("cvcp.1"),
+        ".TH CVCP 1\n.SH NAME\ncvcp \\- copy files on a StorNext volume\n\
+         .SH DESCRIPTION\nCopies files, preserving extended attributes.\n",
+    )?;
+    // And the stub on the manpath that is the only way to reach it.
+    std::fs::write(
+        fixture.root.join("man1").join("cvcp.1"),
+        format!(".so {}\n", outside.join("cvcp.1").display()),
+    )?;
+
+    // The fixture indexed tar(1) when it was built, so this pass adds the
+    // one page the stub reaches.
+    let first = fixture.reindex(false)?;
+    assert_eq!((first.indexed, first.skipped), (1, 1), "{first:?}");
+    assert!(
+        fixture
+            .index
+            .get_section(&SectionRequest::new("cvcp"))?
+            .is_some(),
+        "the stub did not reach the page it sources"
+    );
+
+    let second = fixture.reindex(false)?;
+    assert_eq!(
+        (second.indexed, second.updated, second.removed),
+        (0, 0, 0),
+        "a pass that changed nothing removed a page: {second:?}"
+    );
+    assert!(
+        fixture
+            .index
+            .get_section(&SectionRequest::new("cvcp"))?
+            .is_some(),
+        "the page sourced from outside every root was removed"
+    );
+    Ok(())
+}
+
+/// A reindex scoped to one environment indexes that environment and leaves
+/// the rest of the corpus — pages, claims and labels — exactly as it was.
+///
+/// The case it exists for, end to end: a manual tree copied off another
+/// machine, registered, and indexed without walking this host's twenty
+/// roots to prove nothing on them changed. DESIGN.md §10.5.
+#[test]
+fn a_scoped_reindex_indexes_one_environment_and_folds_the_rest() -> anyhow::Result<()> {
+    const CLIMB: &str = r#".TH CLIMB 1 "2024-01-01" "climb 2.0"
+.SH NAME
+climb \- ascend a directory tree looking for a marker file
+.SH DESCRIPTION
+Climb walks upwards from the working directory until it finds a marker.
+.SH OPTIONS
+.TP
+.B \-\-marker = \fINAME\fR
+Stop at the first directory containing NAME.
+"#;
+
+    let mut fixture =
+        Fixture::with_pages(&[("man1", "tar.1", TAR), ("man1", "rsync.1", RSYNC)])?;
+    // An alias on this host's tar, which only this host's tree knows about.
+    // The folded page's lexical documents get rewritten from the *other*
+    // tree's group, so this is the name that goes missing if the rewrite
+    // forgets what the page was already claimed as.
+    std::os::unix::fs::symlink(
+        fixture.page_path("man1", "tar.1"),
+        fixture.root.join("man1").join("gtar.1"),
+    )?;
+    fixture.reindex(false)?;
+    assert!(
+        !fixture
+            .index
+            .lexical_search(&SearchRequest::new("gtar"))?
+            .is_empty(),
+        "the alias has to be findable before the scoped pass, or the test \
+         below proves nothing"
+    );
+
+    // The other machine's manual: one page byte-identical to this host's,
+    // and one page this host has never heard of.
+    let elsewhere = fixture.root.parent().unwrap().join("host-b").join("man");
+    std::fs::create_dir_all(elsewhere.join("man1"))?;
+    std::fs::write(elsewhere.join("man1").join("tar.1"), TAR)?;
+    std::fs::write(elsewhere.join("man1").join("climb.1"), CLIMB)?;
+    fixture
+        .index
+        .register_environment("host-b", vec![elsewhere.clone()])?;
+
+    // An environment nobody registered is an error rather than an empty
+    // pass, exactly as it is for a search.
+    assert!(
+        fixture
+            .reindex_with(ReindexRequest::new().in_environment("host-c"))
+            .is_err()
+    );
+
+    let report = fixture.reindex_with(ReindexRequest::new().in_environment("host-b"))?;
+    assert_eq!(report.scope.as_deref(), Some("host-b"));
+    assert_eq!(
+        (report.indexed, report.folded, report.removed, report.skipped),
+        (2, 1, 0, 0),
+        "one new page and one byte-identical copy, and nothing removed: \
+         this host's own pages were never looked for, so their absence from \
+         this pass is not evidence that they are gone — {report:?}"
+    );
+    // Two pages written, one of which folded, so only one page row appeared.
+    assert_eq!(fixture.index.stats()?.pages, 3);
+
+    // The folded page is claimed by both environments, out of one row.
+    for environment in ["host", "host-b"] {
+        let tar = fixture
+            .index
+            .get_section(&SectionRequest::new("tar").in_environment(environment))?;
+        assert!(
+            tar.is_some_and(|page| page.summary.as_deref() == Some("manipulate tape archives")),
+            "tar went missing in {environment}"
+        );
+    }
+
+    // Its lexical documents were rewritten, and kept everything the rewrite
+    // could have dropped: this host's environment label, and this host's
+    // alias for the page.
+    assert!(
+        !fixture
+            .index
+            .lexical_search(&SearchRequest::new("--strip-components"))?
+            .is_empty(),
+        "the folded page lost its `host` label, so the clause now excludes it"
+    );
+    assert!(
+        !fixture
+            .index
+            .lexical_search(&SearchRequest::new("gtar"))?
+            .is_empty(),
+        "the folded page lost the alias only this host's tree supplied"
+    );
+
+    // What each environment can and cannot reach, after a pass that only
+    // ever looked at one of them.
+    assert!(
+        fixture
+            .index
+            .get_section(&SectionRequest::new("rsync"))?
+            .is_some(),
+        "a scoped pass removed a page it never walked"
+    );
+    assert!(
+        fixture
+            .index
+            .get_section(&SectionRequest::new("climb").in_environment("host-b"))?
+            .is_some()
+    );
+    assert!(
+        fixture
+            .index
+            .get_section(&SectionRequest::new("climb"))?
+            .is_none(),
+        "this host has no climb(1)"
+    );
+    assert!(
+        fixture
+            .index
+            .get_section(&SectionRequest::new("rsync").in_environment("host-b"))?
+            .is_none()
+    );
+
+    // Run again and it is a no-op, the folded file included: its fingerprint
+    // was recorded even though it got no page of its own, which is what
+    // stops the next pass from reading and hashing it to reach the same
+    // conclusion.
+    let again = fixture.reindex_with(ReindexRequest::new().in_environment("host-b"))?;
+    assert_eq!(
+        (again.indexed, again.updated, again.folded, again.skipped),
+        (0, 0, 0, 2),
+        "{again:?}"
+    );
+
+    // And a full pass afterwards agrees with all of it, rather than
+    // discovering that the scoped pass had left the corpus in a state only
+    // a scoped pass could read.
+    let full = fixture.reindex(false)?;
+    assert_eq!((full.indexed, full.updated, full.removed), (0, 0, 0), "{full:?}");
+    assert_eq!(fixture.index.stats()?.pages, 3);
+    assert!(
+        fixture
+            .index
+            .get_section(&SectionRequest::new("climb").in_environment("host-b"))?
+            .is_some()
+    );
+    Ok(())
+}
+
 /// A retriever that reports a fixed recall, and counts how often it was
 /// asked.
 struct Measured {
@@ -1387,7 +1609,7 @@ fn the_recall_check_is_reported_and_kept() -> anyhow::Result<()> {
         .with_semantic(Box::new(SharedMeasured(std::sync::Arc::clone(&semantic))));
 
     let roots = vec![root.clone()];
-    let first = index.reindex(&roots, false, &mut |_, _| {})?;
+    let first = index.reindex(&ReindexRequest::new().over(roots.clone()), &mut |_, _| {})?;
     assert_eq!(first.indexed, 1);
     let check = first.semantic_recall.expect("a page was indexed");
     assert_eq!(check.mean, 0.9125);
@@ -1400,7 +1622,7 @@ fn the_recall_check_is_reported_and_kept() -> anyhow::Result<()> {
     assert_eq!(kept, check);
 
     // Nothing changed: not asked again, and the stored figure stands.
-    let second = index.reindex(&roots, false, &mut |_, _| {})?;
+    let second = index.reindex(&ReindexRequest::new().over(roots.clone()), &mut |_, _| {})?;
     assert_eq!(second.skipped, 1);
     assert_eq!(second.semantic_recall, None, "no trees were rebuilt");
     assert_eq!(

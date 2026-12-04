@@ -6,9 +6,15 @@
 //!
 //! # The real thing.
 //! cargo run --release -p man-embed --example index --features metal -- /tmp/man-rag
+//!
+//! # Just one environment, for a tree that was registered a moment ago.
+//! cargo run --release -p man-embed --example index --features metal -- \
+//!     /tmp/man-rag --scope host-b
 //! ```
 
 use std::time::Instant;
+
+use man_index::query::ReindexRequest;
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -60,7 +66,17 @@ fn main() -> anyhow::Result<()> {
         return environments(index_dir(&args));
     }
 
-    build(args.first().map_or("target/man-rag", String::as_str))
+    let scope = args
+        .iter()
+        .position(|arg| arg == "--scope")
+        .and_then(|at| args.get(at + 1))
+        .map(String::as_str);
+    build(
+        args.first()
+            .filter(|arg| !arg.starts_with("--"))
+            .map_or("target/man-rag", String::as_str),
+        scope,
+    )
 }
 
 /// The index directory, from `--in <dir>` or the default.
@@ -375,7 +391,13 @@ fn build(_dir: &str) -> anyhow::Result<()> {
 }
 
 #[cfg(have_onnx_model)]
-fn build(dir: &str) -> anyhow::Result<()> {
+/// Build or refresh the index.
+///
+/// `scope` confines the pass to one environment's search path, which is
+/// what makes a tree registered a moment ago cheap to index: the point of
+/// `--register` is unreachable without it, since the alternative is walking
+/// every root on the manpath to prove nothing on them moved.
+fn build(dir: &str, scope: Option<&str>) -> anyhow::Result<()> {
     use man_embed::{BgeSmall, Embedder, VectorStore};
     use man_index::ManIndex;
 
@@ -389,17 +411,24 @@ fn build(dir: &str) -> anyhow::Result<()> {
     let mut index = ManIndex::open(dir.join("index"))?.with_semantic(Box::new(store));
 
     let started = Instant::now();
-    let report = index.reindex(&[], false, &mut |done, total| {
+    let request = match scope {
+        Some(name) => ReindexRequest::new().in_environment(name),
+        None => ReindexRequest::new(),
+    };
+    let report = index.reindex(&request, &mut |done, total| {
         if done % 2000 == 0 || done == total {
             eprintln!("  {done}/{total}  {:.0}s", started.elapsed().as_secs_f64());
         }
     })?;
     println!("\n=== reindex in {:?}", started.elapsed());
     println!(
-        "indexed {} updated {} skipped {} shadowed {} removed {} failed {}",
+        "scope {} indexed {} updated {} skipped {} folded {} shadowed {} \
+         removed {} failed {}",
+        report.scope.as_deref().unwrap_or("(every root)"),
         report.indexed,
         report.updated,
         report.skipped,
+        report.folded,
         report.shadowed,
         report.removed,
         report.failed
