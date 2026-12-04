@@ -238,11 +238,13 @@ this machine actually has.
 
 Every search hit carries a `chunk_uri`. Reading it as a resource returns \
 that exact section, and the URI is worth keeping in your notes because it \
-stays valid. It is not the cheaper call: a resource read is bounded at \
-20,000 characters against `get_man_section`'s default 8,000, and it takes \
-no budget argument, so on a long `OPTIONS` section it returns more than you \
-probably want. Use `get_man_section` with `max_chars` when the budget \
-matters and the URI when the exact section does.
+stays valid. A read is bounded the way `get_man_section` is — 8,000 \
+characters of body by default — and takes the same budget as a URI \
+parameter: `man://1/tar/OPTIONS?max_chars=20000`, clamped to 200..=40,000. \
+A read that was cut short says so in its `_meta`, as `man-rag/truncated` \
+and `man-rag/omitted_chars`, rather than only in the prose it appends. Use \
+the URI when the exact section is what you want, and the tool when you want \
+several headings in one call.
 
 Every tool takes an optional `environment`. Omitted, it means this host's \
 own manual, which is almost always what you want. `list_environments` shows \

@@ -198,6 +198,41 @@ impl Served {
             .collect::<Vec<_>>()
             .join("\n"))
     }
+
+    /// Read a resource and keep the two things [`Self::read`] drops: the
+    /// mime type it arrived as, and its `_meta`.
+    ///
+    /// Separate rather than folded into `read` because every other test
+    /// wants the body alone, and a tuple at each of those call sites would
+    /// be noise. `_meta` comes back as `{}` when absent, so a test asserting
+    /// on a key says what it means either way.
+    async fn read_parts(
+        &self,
+        uri: &str,
+    ) -> Result<(String, Option<String>, Value), rmcp::service::ServiceError> {
+        let result = self
+            .client
+            .read_resource(ReadResourceRequestParams::new(uri))
+            .await?;
+        let content = result
+            .contents
+            .into_iter()
+            .next()
+            .expect("a read returned no contents");
+        match content {
+            rmcp::model::ResourceContents::TextResourceContents {
+                text,
+                mime_type,
+                meta,
+                ..
+            } => Ok((
+                text,
+                mime_type,
+                meta.map(|meta| Value::Object(meta.0)).unwrap_or(json!({})),
+            )),
+            other => panic!("a manual resource came back as a blob: {other:?}"),
+        }
+    }
 }
 
 #[tokio::test]
@@ -711,6 +746,143 @@ async fn the_index_reports_its_own_health_as_a_resource() -> anyhow::Result<()> 
         stats["chunks"].as_u64().unwrap_or(0) >= 2,
         "the chunk count is missing: {stats}"
     );
+    Ok(())
+}
+
+/// A body long enough that the default budget cannot hold it, and the
+/// ceiling can.
+fn verbose_page() -> String {
+    use std::fmt::Write;
+    let mut page = String::from(
+        ".Dd January 1, 2024\n.Dt VERBOSE 1\n.Os\n.Sh NAME\n.Nm verbose\n\
+         .Nd a page with more body than one budget and less than another\n\
+         .Sh DESCRIPTION\n",
+    );
+    for n in 0..200 {
+        let _ = writeln!(
+            page,
+            "Sentence {n} exists so that this section is longer than the \
+             default budget and shorter than the ceiling."
+        );
+    }
+    page
+}
+
+#[tokio::test]
+async fn a_read_delivers_the_mime_type_it_was_listed_with() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+
+    // The defect this guards is not a wrong type, it is two types: the list
+    // said `application/json` and `text/markdown` while every read went out
+    // as `text/plain`, because `ResourceContents::text` fills that in and
+    // nothing overrode it. A caller that believed the catalogue parsed
+    // markdown as JSON or gave up on it.
+    let listed = served.client.list_all_resources().await?;
+    for resource in &listed {
+        let declared = resource.mime_type.as_deref();
+        let (_, delivered, _) = served.read_parts(&resource.uri).await?;
+        assert_eq!(
+            delivered.as_deref(),
+            declared,
+            "{} is listed as {declared:?} and read as {delivered:?}",
+            resource.uri
+        );
+    }
+
+    // And the templates, which `resources/list` does not carry, so the loop
+    // above cannot see them.
+    let templates = served.client.list_resource_templates(None).await?;
+    for template in &templates.resource_templates {
+        let declared = template.mime_type.as_deref();
+        assert_eq!(
+            declared,
+            Some("text/markdown"),
+            "{} is not declared as markdown",
+            template.uri_template
+        );
+    }
+    for uri in ["man://1/tar", "man://1/tar/OPTIONS"] {
+        let (_, delivered, _) = served.read_parts(uri).await?;
+        assert_eq!(
+            delivered.as_deref(),
+            Some("text/markdown"),
+            "{uri} was delivered as {delivered:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_read_takes_a_budget_and_says_which_one_it_applied() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    std::fs::write(served.root.join("man1/verbose.1"), verbose_page())?;
+    let root = served.root.to_string_lossy().into_owned();
+    served
+        .ok("reindex_man_pages", json!({ "paths": [root] }))
+        .await?;
+
+    // The default is the tool's default, not the 20,000 this path used to
+    // stop at: one body reached through two doors had two budgets, and a
+    // caller learned the difference by diffing two responses.
+    let (text, _, meta) = served.read_parts("man://1/verbose/DESCRIPTION").await?;
+    assert_eq!(meta["man-rag/max_chars"], json!(8_000), "{meta}");
+    assert_eq!(meta["man-rag/truncated"], json!(true), "{meta}");
+    assert!(
+        meta["man-rag/omitted_chars"].as_u64().unwrap_or(0) > 0,
+        "a truncated read omitted nothing: {meta}"
+    );
+    // The prose note stays. It is legible exactly where the text stops, and
+    // §18.5 asked for a field as well as it, not instead of it.
+    assert!(
+        text.contains("truncated"),
+        "the body does not say it was cut: {text}"
+    );
+
+    // Asked for the ceiling, the same URI returns the whole thing.
+    let (_, _, meta) = served
+        .read_parts("man://1/verbose/DESCRIPTION?max_chars=40000")
+        .await?;
+    assert_eq!(meta["man-rag/max_chars"], json!(40_000), "{meta}");
+    assert_eq!(meta["man-rag/truncated"], json!(false), "{meta}");
+    assert_eq!(meta["man-rag/omitted_chars"], json!(0), "{meta}");
+
+    // And the bounds are the tool's bounds, applied rather than advertised
+    // (§11.2): a budget outside them is clamped into them and the response
+    // says what was actually used.
+    let (_, _, meta) = served
+        .read_parts("man://1/verbose/DESCRIPTION?max_chars=1")
+        .await?;
+    assert_eq!(meta["man-rag/max_chars"], json!(200), "{meta}");
+    let (_, _, meta) = served
+        .read_parts("man://1/verbose/DESCRIPTION?max_chars=999999")
+        .await?;
+    assert_eq!(meta["man-rag/max_chars"], json!(40_000), "{meta}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_parameter_the_read_path_does_not_take_is_refused() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+
+    // §19 arrived through the front door once already: a misspelled filter
+    // was accepted and discarded, and the search silently widened past what
+    // the caller asked for. The URI grammar is the same hazard with a
+    // different spelling, so it gets the same answer — refused, by name.
+    for uri in [
+        "man://1/tar/OPTIONS?maxchars=200",
+        "man://1/tar/OPTIONS?max_char=200",
+        "man://1/tar/OPTIONS?max_chars=plenty",
+        "man://1/tar/OPTIONS?max_chars",
+        "man://1/tar/OPTIONS?environment=container",
+        "man://index/stats?max_chars=200",
+    ] {
+        let read = served.read_parts(uri).await;
+        assert!(read.is_err(), "{uri} was accepted: {read:?}");
+    }
+
+    // A URI with no query is untouched by any of that.
+    let (text, _, _) = served.read_parts("man://1/tar/OPTIONS").await?;
+    assert!(text.contains("## OPTIONS"), "{text}");
     Ok(())
 }
 

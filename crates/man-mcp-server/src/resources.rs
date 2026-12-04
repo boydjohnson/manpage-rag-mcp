@@ -14,24 +14,55 @@
 //! URI is the thing an agent writes down and comes back to, and a URI whose
 //! meaning depends on an argument beside it is not one. An environment's
 //! pages are reachable through the tools, which take the name.
+//!
+//! `?max_chars=` is the one parameter a URI may carry, and it is not an
+//! exception to that paragraph (DESIGN.md §24). The argument is *in* the
+//! URI rather than beside it, so the string an agent wrote down still reads
+//! back the same; and a budget changes how much of the named thing comes
+//! back rather than which thing is named, so two reads of the same path at
+//! different budgets are still reads of one resource. `environment` is
+//! neither: it decides which page the path resolves to.
 
-use man_index::query::{SectionFilter, SectionRequest};
+use man_index::query::{SectionFilter, SectionRequest, SectionResponse};
 use rmcp::ErrorData;
 use rmcp::model::{
-    ListResourceTemplatesResult, ListResourcesResult, ReadResourceResponse, ReadResourceResult,
-    Resource, ResourceContents, ResourceTemplate,
+    ListResourceTemplatesResult, ListResourcesResult, MetaObject, ReadResourceResponse,
+    ReadResourceResult, Resource, ResourceContents, ResourceTemplate,
 };
 
 use crate::Index;
-
-/// Characters of a section's body a resource read returns.
-///
-/// Larger than the tool's default, because a caller that asked for one
-/// heading by URI has already narrowed to the thing it wants and has no
-/// second call available to ask for more of it.
-const RESOURCE_CHARS: usize = 20_000;
+use crate::tools::{SECTION_CHARS_DEFAULT, SECTION_CHARS_MAX, SECTION_CHARS_MIN};
 
 const STATS_URI: &str = "man://index/stats";
+
+/// The mime types, named once because they are stated twice.
+///
+/// `resources/list` advertises a type and `resources/read` delivers one, and
+/// for three resources those two disagreed: the list said `application/json`
+/// and `text/markdown` while every read went out as `text/plain`, because
+/// `ResourceContents::text` fills that in and nothing overrode it. §11.2's
+/// lesson was a bound advertised and not applied; this was the same defect
+/// wearing a type, and the fix is the same shape — one constant, read by
+/// both the declaration and the thing that honours it.
+const STATS_MIME: &str = "application/json";
+const PAGE_MIME: &str = "text/markdown";
+
+/// The budget a read applied, and what it cost.
+///
+/// In `_meta` because `resources/read` has nowhere else to put it: the result
+/// is a list of contents and a content is a uri, a type and a body, so a
+/// fact *about* the body has no field of its own. §18.5 is the reason it
+/// needs one — truncation arrived as a parenthesis in the prose, which a
+/// model reads and a program cannot branch on. The note stays, because it is
+/// legible exactly where the text stops; these are for the caller that has
+/// to decide whether to ask for more.
+///
+/// Prefixed, because an unprefixed `_meta` key is the protocol's to define
+/// and a server that squats on one is a server that breaks on a spec
+/// revision it had no part in.
+const META_MAX_CHARS: &str = "man-rag/max_chars";
+const META_TRUNCATED: &str = "man-rag/truncated";
+const META_OMITTED: &str = "man-rag/omitted_chars";
 
 /// The resources that exist without a page being named.
 pub fn fixed_list() -> ListResourcesResult {
@@ -41,7 +72,7 @@ pub fn fixed_list() -> ListResourcesResult {
              embedding model, measured semantic recall, and when it was last \
              updated.",
         )
-        .with_mime_type("application/json");
+        .with_mime_type(STATS_MIME);
     ListResourcesResult::with_all_items(vec![stats])
 }
 
@@ -52,23 +83,43 @@ pub fn fixed_list() -> ListResourcesResult {
 /// how to build the URI, and `search_man` hands back the ones worth reading.
 pub fn templates() -> ListResourceTemplatesResult {
     let page = ResourceTemplate::new("man://{section}/{name}", "manual page")
-        .with_description("A page's summary and the headings it has, e.g. man://1/tar.")
-        .with_mime_type("text/markdown");
+        .with_description(
+            "A page's summary and the headings it has, e.g. man://1/tar. \
+             Takes ?max_chars=N for the body budget.",
+        )
+        .with_mime_type(PAGE_MIME);
     let heading = ResourceTemplate::new("man://{section}/{name}/{heading}", "page section")
         .with_description(
             "One section of one page, e.g. man://8/mount/EXIT_STATUS. Spaces in \
-             a heading become underscores.",
+             a heading become underscores. Takes ?max_chars=N for the body \
+             budget.",
         )
-        .with_mime_type("text/markdown");
+        .with_mime_type(PAGE_MIME);
     ListResourceTemplatesResult::with_all_items(vec![page, heading])
 }
 
 /// Read one resource.
 pub async fn read(index: &Index, uri: &str) -> Result<ReadResourceResponse, ErrorData> {
-    if uri == STATS_URI {
+    let (path, query) = match uri.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (uri, None),
+    };
+
+    if path == STATS_URI {
+        // Not budgeted: the index's own counts are serialized whole or not
+        // at all, so a budget here would be a parameter with nothing to do.
+        // Refused rather than ignored, for §19's reason — a parameter a
+        // server accepts and discards is worse than one it will not take.
+        if query.is_some() {
+            return Err(ErrorData::invalid_params(
+                format!("{STATS_URI} takes no parameters"),
+                None,
+            ));
+        }
         return read_stats(index, uri).await;
     }
-    let Some(rest) = uri.strip_prefix("man://") else {
+
+    let Some(rest) = path.strip_prefix("man://") else {
         return Err(not_found(uri));
     };
     let mut parts = rest.splitn(3, '/');
@@ -84,12 +135,17 @@ pub async fn read(index: &Index, uri: &str) -> Result<ReadResourceResponse, Erro
     // search hit an agent is about to quote back.
     let heading = parts.next().map(|raw| raw.replace('_', " "));
 
+    // After the path and not before it: the query grammar belongs to URIs
+    // this server owns, so `http://example.invalid/tar?x=1` is a resource
+    // that does not exist rather than a parameter that was spelled wrong.
+    let max_chars = budget(query, uri)?;
+
     let filter: SectionFilter = section.parse().map_err(|_| not_found(uri))?;
     let request = SectionRequest {
         name: name.to_string(),
         section: Some(filter),
         headings: heading.clone().into_iter().collect(),
-        max_chars: Some(RESOURCE_CHARS),
+        max_chars: Some(max_chars),
         environment: None,
     };
     let found = index.with(move |index| index.get_section(&request)).await?;
@@ -106,7 +162,67 @@ pub async fn read(index: &Index, uri: &str) -> Result<ReadResourceResponse, Erro
         Some(_) => render_sections(&page),
         None => render_page(&page),
     };
-    Ok(ReadResourceResult::new(vec![ResourceContents::text(text, uri)]).into())
+    let contents = ResourceContents::text(text, uri)
+        .with_mime_type(PAGE_MIME)
+        .with_meta(budget_meta(&page, max_chars));
+    Ok(ReadResourceResult::new(vec![contents]).into())
+}
+
+/// `?max_chars=N`, clamped to the bounds `get_man_section` publishes.
+///
+/// The same two numbers as the tool, taken from the same constants, because
+/// the two doors reach the same text: a resource read that stopped at 20,000
+/// where the tool stops at 8,000 was the loosest bound in the server and
+/// §18.5 counted that against it. The default is now the tool's default and
+/// a caller who wants the old generosity asks for it, which is the half of
+/// the complaint that was about having no say rather than about the number.
+fn budget(query: Option<&str>, uri: &str) -> Result<usize, ErrorData> {
+    let Some(query) = query else {
+        return Ok(SECTION_CHARS_DEFAULT);
+    };
+    let mut asked = None;
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (key, value) = pair.split_once('=').ok_or_else(|| bad_query(uri, pair))?;
+        if key != "max_chars" {
+            return Err(bad_query(uri, key));
+        }
+        let parsed: usize = value.parse().map_err(|_| bad_query(uri, pair))?;
+        asked = Some(parsed.clamp(SECTION_CHARS_MIN, SECTION_CHARS_MAX));
+    }
+    Ok(asked.unwrap_or(SECTION_CHARS_DEFAULT))
+}
+
+/// A parameter this server will not take, named so the caller can see which.
+///
+/// `invalid_params` and not `resource_not_found`, because the two say
+/// different things and §11.2 is about keeping them apart: the path named a
+/// resource that exists, and the argument carried with it is the part that
+/// is wrong. A not-found here would invite a caller to go looking for the
+/// page instead of fixing the query.
+fn bad_query(uri: &str, offender: &str) -> ErrorData {
+    ErrorData::invalid_params(
+        format!("{uri}: unknown or malformed parameter `{offender}`; only `max_chars=N` is taken"),
+        None,
+    )
+}
+
+fn budget_meta(page: &SectionResponse, max_chars: usize) -> MetaObject {
+    let omitted: usize = page
+        .sections
+        .iter()
+        .map(|section| section.omitted_chars)
+        .sum();
+    // Per section and not page-wide: `SectionResponse` carries no
+    // truncation flag of its own, because the budget is spent on bodies
+    // and a body is what gets cut.
+    let truncated = page.sections.iter().any(|section| section.truncated);
+    let mut meta = MetaObject::new();
+    meta.0
+        .insert(META_MAX_CHARS.to_string(), (max_chars as u64).into());
+    meta.0.insert(META_TRUNCATED.to_string(), truncated.into());
+    meta.0
+        .insert(META_OMITTED.to_string(), (omitted as u64).into());
+    meta
 }
 
 async fn read_stats(index: &Index, uri: &str) -> Result<ReadResourceResponse, ErrorData> {
@@ -127,7 +243,8 @@ async fn read_stats(index: &Index, uri: &str) -> Result<ReadResourceResponse, Er
             serde_json::to_string_pretty(&value)
         })
         .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
-    Ok(ReadResourceResult::new(vec![ResourceContents::text(json, uri)]).into())
+    let contents = ResourceContents::text(json, uri).with_mime_type(STATS_MIME);
+    Ok(ReadResourceResult::new(vec![contents]).into())
 }
 
 fn not_found(uri: &str) -> ErrorData {
@@ -135,7 +252,7 @@ fn not_found(uri: &str) -> ErrorData {
 }
 
 /// A page without a heading: what it is, and what you could ask for next.
-fn render_page(page: &man_index::query::SectionResponse) -> String {
+fn render_page(page: &SectionResponse) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     let _ = writeln!(out, "# {}({})", page.page_name, page.section);
@@ -190,7 +307,7 @@ fn render_page(page: &man_index::query::SectionResponse) -> String {
     out
 }
 
-fn render_sections(page: &man_index::query::SectionResponse) -> String {
+fn render_sections(page: &SectionResponse) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     for section in &page.sections {
