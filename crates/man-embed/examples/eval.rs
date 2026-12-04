@@ -2,6 +2,12 @@
 //!
 //!     cargo run --release -p man-embed --example eval -- <index-dir> [--verbose]
 //!     cargo run --release -p man-embed --example eval -- <index-dir> --sweep
+//!     cargo run --release -p man-embed --example eval -- <index-dir> --filters
+//!
+//! `--filters` scores the chosen set twice, once as written and once with
+//! its section filters stripped, which is the only way to say what §13's
+//! confinement is worth; it also reports whether any hit came back outside
+//! the filter it was asked under.
 //!
 //! `--sweep` scores the fusion rules against each other instead. The pair
 //! worth reading first is `ties->lexical` against `ties->semantic`: they
@@ -15,19 +21,40 @@
 
 use std::time::Instant;
 
-/// Which labelled set to score against.
+/// Which labelled set to score against, and whether to ask it as written.
 ///
 /// A flag rather than two binaries because the point of §15 is that these
 /// are the same measurement over different vocabulary, and a change has to
 /// be shown against both. `--paraphrases` applies to the scoring run and to
 /// every sweep.
+///
+/// A set is asked **as written**, filters included, because a case's filters
+/// are part of its question (DESIGN.md §16). That means the paraphrase set's
+/// headline numbers moved when it gained filters, which is why the label
+/// says so: every table this program prints names the question set that
+/// produced it, so no number of §15's can be mistaken for a number of
+/// §16's. `--blind` strips the filters, which is how §15's figures stay
+/// reproducible with one flag.
 #[cfg(have_onnx_model)]
-fn chosen_cases(args: &[String]) -> (&'static str, Vec<man_index::eval::Case>) {
-    if args.iter().any(|arg| arg == "--paraphrases") {
+fn chosen_cases(args: &[String]) -> (String, Vec<man_index::eval::Case>) {
+    let (name, cases) = if args.iter().any(|arg| arg == "--paraphrases") {
         ("paraphrase", man_index::eval::paraphrases())
     } else {
         ("labelled", man_index::eval::cases())
+    };
+    if args.iter().any(|arg| arg == "--blind") {
+        return (
+            format!("{name}, blind"),
+            man_index::eval::unfiltered(&cases),
+        );
     }
+    let carrying = cases.iter().filter(|case| case.is_filtered()).count();
+    let name = if carrying == 0 {
+        name.to_string()
+    } else {
+        format!("{name}, {carrying} filtered")
+    };
+    (name, cases)
 }
 
 fn main() -> anyhow::Result<()> {
@@ -38,37 +65,49 @@ fn main() -> anyhow::Result<()> {
         .map_or("target/man-rag", String::as_str);
     let verbose = args.iter().any(|arg| arg == "--verbose");
     if args.iter().any(|arg| arg == "--sweep") {
-        return sweep(dir, Scan::Rules, chosen_cases(&args).1);
+        let (label, cases) = chosen_cases(&args);
+        return sweep(dir, Scan::Rules, &label, cases);
     }
     if args.iter().any(|arg| arg == "--weights") {
-        return sweep(dir, Scan::Weights, chosen_cases(&args).1);
+        let (label, cases) = chosen_cases(&args);
+        return sweep(dir, Scan::Weights, &label, cases);
     }
     if args.iter().any(|arg| arg == "--priors") {
-        return sweep(dir, Scan::Priors, chosen_cases(&args).1);
+        let (label, cases) = chosen_cases(&args);
+        return sweep(dir, Scan::Priors, &label, cases);
     }
     if args.iter().any(|arg| arg == "--grid") {
-        return sweep(dir, Scan::Grid, chosen_cases(&args).1);
+        let (label, cases) = chosen_cases(&args);
+        return sweep(dir, Scan::Grid, &label, cases);
     }
     if args.iter().any(|arg| arg == "--sharpness") {
-        return sweep(dir, Scan::Sharpness, chosen_cases(&args).1);
+        let (label, cases) = chosen_cases(&args);
+        return sweep(dir, Scan::Sharpness, &label, cases);
     }
     if args.iter().any(|arg| arg == "--bonus") {
-        return sweep(dir, Scan::Bonus, chosen_cases(&args).1);
+        let (label, cases) = chosen_cases(&args);
+        return sweep(dir, Scan::Bonus, &label, cases);
     }
     if args.iter().any(|arg| arg == "--window") {
-        return sweep(dir, Scan::Window, chosen_cases(&args).1);
+        let (label, cases) = chosen_cases(&args);
+        return sweep(dir, Scan::Window, &label, cases);
     }
     if args.iter().any(|arg| arg == "--scores") {
-        return sweep(dir, Scan::Scores, chosen_cases(&args).1);
+        let (label, cases) = chosen_cases(&args);
+        return sweep(dir, Scan::Scores, &label, cases);
     }
     if args.iter().any(|arg| arg == "--audit") {
         return audit(dir);
+    }
+    if args.iter().any(|arg| arg == "--filters") {
+        let (label, cases) = chosen_cases(&args);
+        return filters(dir, verbose, &label, cases);
     }
     if args.iter().any(|arg| arg == "--depth") {
         return depth(dir);
     }
     let (label, cases) = chosen_cases(&args);
-    run(dir, verbose, label, cases)
+    run(dir, verbose, &label, cases)
 }
 
 /// `--oversample N` multiplies arroy's `search_k`.
@@ -383,7 +422,12 @@ fn depth(dir: &str) -> anyhow::Result<()> {
 }
 
 #[cfg(not(have_onnx_model))]
-fn sweep(_dir: &str, _scan: Scan, _cases: Vec<man_index::eval::Case>) -> anyhow::Result<()> {
+fn sweep(
+    _dir: &str,
+    _scan: Scan,
+    _label: &str,
+    _cases: Vec<man_index::eval::Case>,
+) -> anyhow::Result<()> {
     eprintln!("no model: see crates/man-embed/models/README.md");
     Ok(())
 }
@@ -676,7 +720,12 @@ fn grid() -> Vec<(String, Setting)> {
 }
 
 #[cfg(have_onnx_model)]
-fn sweep(dir: &str, scan: Scan, cases: Vec<man_index::eval::Case>) -> anyhow::Result<()> {
+fn sweep(
+    dir: &str,
+    scan: Scan,
+    label: &str,
+    cases: Vec<man_index::eval::Case>,
+) -> anyhow::Result<()> {
     use man_embed::BgeSmall;
     use man_index::ManIndex;
     use man_index::eval;
@@ -689,7 +738,7 @@ fn sweep(dir: &str, scan: Scan, cases: Vec<man_index::eval::Case>) -> anyhow::Re
     let mut index = ManIndex::open(dir.join("index"))?.with_semantic(Box::new(store));
     let stats = index.stats()?;
     println!(
-        "{} cases at {DEFAULT_SEARCH_LIMIT}, {} pages, {} chunks\n",
+        "{} {label} cases at {DEFAULT_SEARCH_LIMIT}, {} pages, {} chunks\n",
         cases.len(),
         stats.pages,
         stats.chunks
@@ -792,6 +841,7 @@ fn run(
     _label: &str,
     _cases: Vec<man_index::eval::Case>,
 ) -> anyhow::Result<()> {
+    let _ = _label;
     eprintln!("no model: see crates/man-embed/models/README.md");
     Ok(())
 }
@@ -908,6 +958,152 @@ fn run(
         println!("\n=== skipped");
         for outcome in hyb.outcomes.iter().filter(|outcome| outcome.skipped) {
             println!("  ~  {}", outcome.intent);
+        }
+    }
+    Ok(())
+}
+
+/// Score the chosen set with its filters against the same set asked blind.
+///
+/// DESIGN.md §13 made a section filter confine both retrievers instead of
+/// one, and until the case format carried filters there was nothing but five
+/// hand-typed queries to say what that was worth. This is the same cases
+/// twice — once as written, once with [`man_index::eval::unfiltered`]
+/// stripping the clause — so the difference is the filter's effect on
+/// ranking and nothing else.
+///
+/// It also reports the contract: a hit outside its case's filter. That
+/// number is not a ranking preference and it must be zero.
+#[cfg(not(have_onnx_model))]
+fn filters(
+    _dir: &str,
+    _verbose: bool,
+    _label: &str,
+    _cases: Vec<man_index::eval::Case>,
+) -> anyhow::Result<()> {
+    eprintln!("no model: see crates/man-embed/models/README.md");
+    Ok(())
+}
+
+#[cfg(have_onnx_model)]
+fn filters(
+    dir: &str,
+    verbose: bool,
+    label: &str,
+    cases: Vec<man_index::eval::Case>,
+) -> anyhow::Result<()> {
+    use man_embed::BgeSmall;
+    use man_index::ManIndex;
+    use man_index::eval;
+    use man_index::query::DEFAULT_SEARCH_LIMIT;
+
+    let dir = std::path::Path::new(dir);
+    let blind = eval::unfiltered(&cases);
+    let carrying = cases.iter().filter(|case| case.is_filtered()).count();
+    println!(
+        "{} {label} cases, {carrying} carrying a filter, recall and MRR at \
+         {DEFAULT_SEARCH_LIMIT}",
+        cases.len()
+    );
+    if carrying == 0 {
+        println!(
+            "\nnothing to compare: this set asks no filtered questions, so \
+             both runs are the same run"
+        );
+        return Ok(());
+    }
+
+    let lexical = ManIndex::open(dir.join("index"))?;
+    let lex_blind = eval::score(&lexical, &blind, DEFAULT_SEARCH_LIMIT)?;
+    let lex_filtered = eval::score(&lexical, &cases, DEFAULT_SEARCH_LIMIT)?;
+    drop(lexical);
+
+    let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("models/bge-small-en-v1.5/tokenizer.json");
+    let embedder = BgeSmall::new(&tokenizer)?;
+    let store = open_store(dir, embedder)?;
+    let hybrid = ManIndex::open(dir.join("index"))?.with_semantic(Box::new(store));
+    let hyb_blind = eval::score(&hybrid, &blind, DEFAULT_SEARCH_LIMIT)?;
+    let hyb_filtered = eval::score(&hybrid, &cases, DEFAULT_SEARCH_LIMIT)?;
+
+    println!(
+        "\n{:<22} {:>8} {:>8} {:>8} {:>10} {:>9}",
+        "", "scored", "found", "recall", "MRR", "outside"
+    );
+    let rows = [
+        ("lexical, blind", &lex_blind),
+        ("lexical, filtered", &lex_filtered),
+        ("hybrid, blind", &hyb_blind),
+        ("hybrid, filtered", &hyb_filtered),
+    ];
+    for (name, report) in rows {
+        println!(
+            "{name:<22} {:>8} {:>8} {:>7.1}% {:>10.3} {:>9}",
+            report.scored,
+            report.found,
+            report.recall() * 100.0,
+            report.mrr,
+            report.outside
+        );
+    }
+    for (name, blind, filtered) in [
+        ("lexical delta", &lex_blind, &lex_filtered),
+        ("hybrid delta", &hyb_blind, &hyb_filtered),
+    ] {
+        println!(
+            "{name:<22} {:>8} {:>+8} {:>+7.1}% {:>+10.3}",
+            "",
+            filtered.found as i64 - blind.found as i64,
+            (filtered.recall() - blind.recall()) * 100.0,
+            filtered.mrr - blind.mrr
+        );
+    }
+
+    // The contract, stated separately from the ranking numbers because it is
+    // a different kind of claim: recall is a preference and this is a bug.
+    let outside = lex_filtered.outside + hyb_filtered.outside;
+    if outside == 0 {
+        println!(
+            "\ncontract: no hit outside its filter, over {} filtered \
+             questions in each configuration",
+            hyb_filtered.filtered
+        );
+    } else {
+        println!(
+            "\ncontract VIOLATED: {outside} hits outside their filter \
+             ({} lexical, {} hybrid)",
+            lex_filtered.outside, hyb_filtered.outside
+        );
+    }
+
+    let mut gained = Vec::new();
+    let mut lost = Vec::new();
+    let mut moved = Vec::new();
+    for (before, after) in hyb_blind.outcomes.iter().zip(&hyb_filtered.outcomes) {
+        debug_assert_eq!(before.intent, after.intent);
+        if before.skipped {
+            continue;
+        }
+        match (before.rank, after.rank) {
+            (None, Some(rank)) => gained.push((after.intent.as_str(), rank)),
+            (Some(rank), None) => lost.push((after.intent.as_str(), rank)),
+            (Some(was), Some(now)) if was != now => moved.push((after.intent.as_str(), was, now)),
+            _ => {}
+        }
+    }
+    println!("\n=== {} found only once the filter was sent", gained.len());
+    for (intent, rank) in &gained {
+        println!("  +  rank {rank}  {intent}");
+    }
+    println!("\n=== {} lost by sending the filter", lost.len());
+    for (intent, rank) in &lost {
+        println!("  -  was rank {rank}  {intent}");
+    }
+    if verbose {
+        println!("\n=== {} re-ranked", moved.len());
+        for (intent, was, now) in &moved {
+            let arrow = if now < was { "up" } else { "down" };
+            println!("  {arrow:>4}  {was} -> {now}  {intent}");
         }
     }
     Ok(())

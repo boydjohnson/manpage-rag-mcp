@@ -4119,9 +4119,181 @@ is visible.
 
 No case carries a section or heading filter, because the format has none.
 That means this set cannot see §13's fix any more than the labelled one can,
-and adding filters to the format is the obvious next extension.
+and adding filters to the format is the obvious next extension. §16 does
+that, and the gap closes: §13 turns out to be the largest single retrieval
+gain this project has measured on paraphrase queries.
 
 And the targets are still my judgment of what answers a question. §12.6's
 open question stands and this set does not settle it: `open(2)` on
 `O_EXLOCK` outranking `flock(2)`, or `lockf(1)` at semantic rank 18, may
 well be better answers than the label allows.
+
+## 16. Filters in cases, and §13 measured
+
+§15 ended by naming its own gap: no case could express a section filter, so
+neither labelled set could see §13's confinement, and §13 was argued from
+five queries typed at a terminal. That is the exact situation §10's opening
+paragraph says a labelled set exists to end — and it had quietly recurred,
+because the set could not ask the question the feature answers.
+
+### 16.1 The format, extended by one clause
+
+A case may now carry the filters a caller would send:
+
+```
+intent = page(section) page(section) ... | sections 2,3 headings OPTIONS
+```
+
+A trailing `|` on the same line, rather than a second line or a nested
+table, for the reason §10.2 gives for the format at all: the file exists to
+be read and argued with in a diff, and a case plus the filters it asks under
+is one thing to argue with. `|` cannot occur in a `name(section)` target or
+in an intent anybody would write, and it is looked for only *after* the `=`,
+so `send stdout | to another program = pipe(2)` still parses as an intent
+that contains a pipe.
+
+Inside the clause a keyword takes everything up to the next keyword, and the
+commas within it separate the values. That is more parser than splitting on
+whitespace, and it buys one thing: `headings EXIT STATUS,OPTIONS` is two
+headings, where whitespace-splitting would have made `EXIT` and `STATUS`
+into two wrong ones. A repeated keyword is an error rather than an append,
+because `sections 2 sections 3` is somebody reaching for `sections 2,3` and
+succeeding either way would hide the slip.
+
+`Case` grew `sections` and `headings`; `Case::request` builds the request a
+case asks, `Case::unfiltered` strips the clause, and `eval::score` asks each
+case its own question. The filters live on the case rather than on the run
+because they are part of the *question*: "which syscall locks a file", asked
+by an agent that knows it wants a syscall, is a different query from the
+same words asked blind, and a set that could only ask the blind version
+cannot measure a feature built for the other one.
+
+### 16.2 What the filters are allowed to be
+
+The paraphrase set now carries a filter on every case; `cases.txt` carries
+none, so its numbers stay comparable with every earlier section here.
+
+A case's filter is **the set of section groups its accepted pages occupy**,
+and that rule is mechanical on purpose. It stands for the one thing a caller
+really knows before searching — whether they want a shell command, a system
+call or a library function — and nothing more. It never names a page, and it
+is not tuned case by case, so it cannot be quietly adjusted until a
+retriever looks good.
+
+Two consequences follow, both deliberate:
+
+- **A filter never excludes an accepted page**, and a test asserts it. The
+  filtered and blind runs are therefore scored against exactly the same
+  answer key, so any difference between them is the filter's effect on
+  *ranking* alone. A filter that narrowed the key would credit itself with
+  cases it had removed.
+- **Where the answers span several groups the filter is weak.** "ask a
+  program to stop politely before forcing it" accepts `kill(1)`, `kill(2)`
+  and `signal(3)`, so its filter admits three groups and narrows almost
+  nothing. That is reported rather than hidden: it is what a caller who does
+  not know the shape of the answer actually gets.
+
+Of the 38 cases, 16 ask a single group, 18 ask two, and 4 ask three — so
+the median case is narrowed to two sections of the 25 this host carries,
+and the weakest to three.
+
+This measures a filter that is always *right*. A caller who asks for section
+1 when the answer is in section 2 is a real case, a different experiment,
+and not in this file — see §16.6.
+
+No case carries a heading filter. The heading axis of §13 is real and
+tested, but none of these questions is about a heading: nobody asking "why
+did my command fail" thinks in terms of `EXIT STATUS` until they have seen a
+man page, and inventing heading filters to exercise an axis would be writing
+the question from the implementation, which is the one thing §15 exists not
+to do. The heading confinement stays covered by the integration tests.
+
+### 16.3 The contract, as a number
+
+`Report` gained `outside`: returned hits that fell outside their case's
+filter, summed over the set. It is not a ranking measure and it must be
+zero — a non-zero value means the index answered a narrower question with a
+wider answer, which is precisely the bug §12.4 found by hand.
+
+`eval --filters` reports it alongside the recall pair. On the shipped
+configuration it is 0, over 38 filtered questions in each of the lexical and
+hybrid configurations.
+
+### 16.4 §13, measured
+
+`eval --filters --paraphrases` scores the same 38 cases twice, once as
+written and once with `eval::unfiltered` stripping the clause. Then, to say
+what §13 itself bought rather than what filtering buys, the semantic
+confinement was temporarily removed from `ManIndex::search` and the run
+repeated — twice, once with §13's downstream guard still in place and once
+without it, which is the state §12.4 found.
+
+| configuration | found | recall@6 | MRR@6 | outside |
+|---|---|---|---|---|
+| hybrid, no filter sent | 10 | 26.3% | 0.170 | — |
+| §12.4: semantic unconfined, no guard | 11 | 28.9% | 0.174 | **66** |
+| guard only: filter honoured after the fact | 15 | 39.5% | 0.246 | 0 |
+| §13: confinement reaches both halves | **18** | **47.4%** | **0.298** | 0 |
+
+Read the second row first, because it is §12.4 restated as a measurement
+instead of an anecdote. Sending a filter bought **one case out of 38** and
+four thousandths of MRR, and 66 returned hits, of the 228 that 38 questions
+at six hits can hold, were outside the filter the caller sent. §12.4 observed this as "six for six in
+section 1" on one query; over 38 cases it is the same fault at the same
+scale. Narrowing a prose query did essentially nothing except return the
+wrong thing confidently.
+
+The third row is the fix that was *not* taken: honour the filter by
+discarding hits after fusion. It restores the contract, and it is worth four
+cases. The fourth row is §13 as shipped, and it is worth three more on top,
+with the same contract. So confinement is not a tidier spelling of
+filtering — it finds answers that filtering cannot reach, which is the
+argument the `SemanticIndex::search` doc comment makes from arithmetic
+(`flock(2)` at semantic rank 76 is not in any window a caller is served) now
+carried by a number.
+
++8 cases against a blind run, on a set where one case is 2.6 points, with
+nothing lost: no case that was found blind was lost by sending the filter.
+That makes §13 the largest single retrieval gain measured in this project —
+larger than the whole semantic half's +4 on this set, and larger than any
+fusion change in §9 or §14.
+
+The lexical half gains +3 from the same filters (15.8% → 23.7%), which it
+always could: it was never the half that went unconfined.
+
+### 16.5 The default moved, and the sweeps with it
+
+A set is asked as written, so `eval --paraphrases` now reports 47.4%/0.298
+where §15 reported 26.3%/0.170. Both numbers are right and they are
+different questions. Three things keep that from becoming a silent
+rewriting of the record:
+
+- every table this program prints names its question set in the header —
+  `38 paraphrase, 38 filtered cases` against `38 paraphrase, blind cases`;
+- `--blind` strips the filters, and reproduces §15's figures exactly;
+- the weight sweep was re-run on the filtered set rather than left to be
+  compared across question sets.
+
+That sweep is worth recording, because it revises §15.4. Blind, the shipped
+`lexical_weight` of 0.80 sat one case below a plateau at 0.85–0.90. Filtered,
+0.80 is the top row (19 of 38) with 0.85 and 0.90 one below it. Both gaps are
+one case and this set's floor is 2.6 points, so the claim is not that 0.80
+is now proven optimal; it is that confinement removes the (already weak)
+pressure to reweight, which is what §12.3 and §15.4 were both circling. The
+sweep's absolute counts sit one to two cases above the scoring run's, as
+they did in §15.4 — the two are internally comparable and not comparable
+with each other.
+
+### 16.6 What this still cannot see
+
+The filters here are always correct, because they are derived from the answer
+key. The interesting failure is the other one: a caller who confines to
+section 1 when the answer is a syscall now gets a *confined* wrong answer,
+and confinement makes that failure worse than filtering did — the semantic
+half's whole window is spent inside the wrong section. §13 bought +8 on
+right filters; nothing here says what it costs on wrong ones, and a set of
+deliberately mistaken filters is the measurement that would.
+
+Related, and not addressed: nothing warns a caller that their filter is
+probably wrong, though the index is in a position to notice — the same query
+run unconfined would put its best answers in a section the caller excluded.

@@ -39,7 +39,7 @@
 
 use crate::ManIndex;
 use crate::Result;
-use crate::query::SearchRequest;
+use crate::query::{SearchRequest, SectionFilter};
 use man_parser::Section;
 
 /// The labelled set, bundled so it ships with the crate and can be checked
@@ -61,9 +61,71 @@ pub struct Case {
     pub intent: String,
     /// Any one of these counts as the right answer.
     pub accept: Vec<(String, Section)>,
+    /// The section filter a caller asking this would plausibly send, if any.
+    ///
+    /// A case carries its filters because DESIGN.md §13 changed what a filter
+    /// *does* — it now confines both retrievers instead of one — and neither
+    /// bundled set could see that change, for the simple reason that no case
+    /// could express a filter. §13 was therefore argued from five queries
+    /// typed by hand, which is the exact situation §0 of this module says a
+    /// labelled set exists to end.
+    ///
+    /// Filters are part of the case, not a switch on the run, because they
+    /// are part of the *question*: "which syscall locks a file" asked by an
+    /// agent that knows it wants a syscall is a different query from the same
+    /// words asked blind, and a set that could only ask the blind version
+    /// cannot measure a feature meant for the other one.
+    pub sections: Vec<SectionFilter>,
+    /// Headings as a caller would write them, tolerant of spelling: they are
+    /// canonicalized by [`ManIndex::search`] the same way a real request's
+    /// are, so a case may say `exit codes` and mean `EXIT STATUS`.
+    pub headings: Vec<String>,
 }
 
 impl Case {
+    /// The request this case asks, filters included.
+    pub fn request(&self, limit: usize) -> SearchRequest {
+        SearchRequest::new(&self.intent)
+            .in_sections(self.sections.clone())
+            .in_headings(self.headings.clone())
+            .with_limit(limit)
+    }
+
+    /// The same intent and answers, asked blind.
+    ///
+    /// This is the comparison that makes a filtered case mean something.
+    /// Scoring a filtered set against the old unfiltered numbers would
+    /// compare two different question sets and credit the difference to the
+    /// filter; scoring the same cases both ways isolates it.
+    pub fn unfiltered(&self) -> Self {
+        Self {
+            sections: Vec::new(),
+            headings: Vec::new(),
+            ..self.clone()
+        }
+    }
+
+    pub fn is_filtered(&self) -> bool {
+        !self.sections.is_empty() || !self.headings.is_empty()
+    }
+
+    /// Whether a returned hit falls outside what this case asked for.
+    ///
+    /// §13's contract, in the one place that can check it over a whole set
+    /// rather than over the two queries it was argued from. A breach here is
+    /// a bug and not a ranking preference: the caller said section 2 and the
+    /// index answered with something else.
+    fn outside(&self, section: &Section, heading: &str) -> bool {
+        let wrong_section =
+            !self.sections.is_empty() && !self.sections.iter().any(|want| want.matches(section));
+        let wrong_heading = !self.headings.is_empty()
+            && !self
+                .headings
+                .iter()
+                .any(|want| man_parser::headings::matches(heading, want));
+        wrong_section || wrong_heading
+    }
+
     /// Whether a hit is one of the accepted answers.
     ///
     /// `accept` holds whatever name the label was written with, which need
@@ -215,7 +277,7 @@ pub fn audit(index: &ManIndex, cases: &[Case], limit: usize) -> Result<Vec<Overl
                 worst = Some((shared, (name, section)));
             }
         }
-        let lexical = index.lexical_search(&SearchRequest::new(&case.intent).with_limit(limit))?;
+        let lexical = index.lexical_search(&case.request(limit))?;
         let ids: Vec<String> = lexical
             .iter()
             .take(limit)
@@ -254,12 +316,21 @@ pub fn audit(index: &ManIndex, cases: &[Case], limit: usize) -> Result<Vec<Overl
     Ok(out)
 }
 
-/// Parse the case format: `intent = page(section) page(section) ...`.
+/// Parse the case format:
+/// `intent = page(section) ... [| sections 2,3 headings OPTIONS]`.
 ///
 /// Blank lines and `#` comments are ignored. Deliberately not TOML or JSON:
 /// the file's whole purpose is to be read and argued with in a diff, and one
 /// case per line with its reasoning in a comment above it does that better
 /// than nested tables, at the cost of twenty lines of parser.
+///
+/// The filter clause keeps that property, which is why it is a trailing `|`
+/// on the same line rather than a second line or a nested table: a case and
+/// the filters it asks with are one thing to read and one thing to argue
+/// with. `|` is the delimiter because it cannot occur in an intent that a
+/// person would write or in a `name(section)` target, and it is looked for
+/// only *after* the `=`, so an intent containing one is still parsed as an
+/// intent.
 pub fn parse(text: &str) -> std::result::Result<Vec<Case>, String> {
     let mut cases: Vec<Case> = Vec::new();
     for (number, line) in text.lines().enumerate() {
@@ -268,11 +339,19 @@ pub fn parse(text: &str) -> std::result::Result<Vec<Case>, String> {
             continue;
         }
         let at = |message: &str| format!("line {}: {message}: {line}", number + 1);
-        let (intent, targets) = line.split_once('=').ok_or_else(|| at("no `=`"))?;
+        let (intent, rest) = line.split_once('=').ok_or_else(|| at("no `=`"))?;
         let intent = intent.trim();
         if intent.is_empty() {
             return Err(at("empty intent"));
         }
+        let (targets, clause) = match rest.split_once('|') {
+            Some((targets, clause)) => (targets, Some(clause)),
+            None => (rest, None),
+        };
+        let (sections, headings) = match clause {
+            Some(clause) => parse_filters(clause).map_err(|message| at(&message))?,
+            None => (Vec::new(), Vec::new()),
+        };
         let mut accept = Vec::new();
         for target in targets.split_whitespace() {
             let parsed = target
@@ -294,9 +373,72 @@ pub fn parse(text: &str) -> std::result::Result<Vec<Case>, String> {
         cases.push(Case {
             intent: intent.to_string(),
             accept,
+            sections,
+            headings,
         });
     }
     Ok(cases)
+}
+
+/// Parse the clause after `|`: `sections 2,3 headings EXIT STATUS,OPTIONS`.
+///
+/// Values are comma-separated and a value may contain spaces, which is why
+/// the keyword does the splitting rather than whitespace: `EXIT STATUS` is a
+/// real heading and `headings EXIT,STATUS` would be two wrong ones. So each
+/// keyword takes everything up to the next keyword, and the commas inside it
+/// separate the values.
+///
+/// A repeated keyword is an error rather than an append, because
+/// `sections 2 sections 3` is almost certainly someone reaching for
+/// `sections 2,3` and getting the same answer either way would hide it.
+fn parse_filters(clause: &str) -> std::result::Result<(Vec<SectionFilter>, Vec<String>), String> {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for word in clause.split_whitespace() {
+        match word {
+            "sections" | "headings" => {
+                if groups.iter().any(|(key, _)| *key == word) {
+                    return Err(format!("`{word}` given twice"));
+                }
+                groups.push((word, Vec::new()));
+            }
+            _ => match groups.last_mut() {
+                Some((_, words)) => words.push(word),
+                None => {
+                    return Err(format!(
+                        "{word:?} before `sections` or `headings` in the filter clause"
+                    ));
+                }
+            },
+        }
+    }
+    if groups.is_empty() {
+        return Err("empty filter clause after `|`".to_string());
+    }
+    let mut sections = Vec::new();
+    let mut headings = Vec::new();
+    for (key, words) in groups {
+        let values: Vec<String> = words
+            .join(" ")
+            .split(',')
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .collect();
+        if values.is_empty() {
+            return Err(format!("`{key}` with no values"));
+        }
+        match key {
+            "sections" => {
+                for value in values {
+                    let filter = value
+                        .parse::<SectionFilter>()
+                        .map_err(|error| format!("section {value:?}: {error}"))?;
+                    sections.push(filter);
+                }
+            }
+            _ => headings = values,
+        }
+    }
+    Ok((sections, headings))
 }
 
 /// What one case did.
@@ -331,6 +473,20 @@ pub struct Report {
     /// Returned hits that shared a score with another returned hit, summed
     /// over the scored cases.
     pub tied_hits: usize,
+    /// Scored cases that carried a section or heading filter.
+    ///
+    /// The denominator for [`Self::outside`], and a reminder of what a run
+    /// measured: a report with `filtered: 0` says nothing about filtering,
+    /// which is the whole reason DESIGN.md §13 had to be argued from
+    /// hand-typed queries.
+    pub filtered: usize,
+    /// Returned hits that fell outside their case's filter, summed over the
+    /// scored cases.
+    ///
+    /// §13's contract as a number. This is not a recall measure and it must
+    /// be zero: a non-zero value means the index answered a narrower
+    /// question with a wider answer, which is the bug §12.4 found by hand.
+    pub outside: usize,
     pub outcomes: Vec<Outcome>,
 }
 
@@ -359,6 +515,10 @@ impl Report {
 /// `limit` is a parameter rather than the default because recall at the
 /// number of hits a caller actually gets is the only recall that matters,
 /// and that number is [`crate::query::DEFAULT_SEARCH_LIMIT`] today.
+///
+/// Each case is asked with its own filters, and the hits are checked against
+/// them — see [`Report::outside`]. To measure what the filters are worth,
+/// score the same cases twice; [`unfiltered`] strips them.
 pub fn score(index: &ManIndex, cases: &[Case], limit: usize) -> Result<Report> {
     let mut report = Report {
         limit,
@@ -367,7 +527,7 @@ pub fn score(index: &ManIndex, cases: &[Case], limit: usize) -> Result<Report> {
     let mut reciprocal = 0.0f32;
 
     for case in cases {
-        let hits = index.search(&SearchRequest::new(&case.intent).with_limit(limit))?;
+        let hits = index.search(&case.request(limit))?;
 
         // A case is unscoreable when this host carries none of its pages,
         // which is a fact about the host and not about the ranking.
@@ -384,6 +544,13 @@ pub fn score(index: &ManIndex, cases: &[Case], limit: usize) -> Result<Report> {
         }
 
         report.scored += 1;
+        if case.is_filtered() {
+            report.filtered += 1;
+            report.outside += hits
+                .iter()
+                .filter(|hit| case.outside(&hit.section, &hit.heading))
+                .count();
+        }
         let shared = tied_hits(&hits);
         if shared > 0 {
             report.tied += 1;
@@ -413,6 +580,11 @@ pub fn score(index: &ManIndex, cases: &[Case], limit: usize) -> Result<Report> {
         reciprocal / report.scored as f32
     };
     Ok(report)
+}
+
+/// The same cases, asked blind.
+pub fn unfiltered(cases: &[Case]) -> Vec<Case> {
+    cases.iter().map(Case::unfiltered).collect()
 }
 
 /// How many of these hits share their score with another hit.
@@ -477,6 +649,35 @@ mod tests {
         }
     }
 
+    /// The paraphrase set now asks with filters, and a filter that excluded
+    /// one of its own accepted pages would be scoring a different question
+    /// from the unfiltered run it is compared against — crediting the filter
+    /// with answers it had removed from the key rather than with ranking
+    /// them better.
+    #[test]
+    fn a_bundled_filter_never_excludes_an_accepted_page() {
+        let paraphrases = paraphrases();
+        assert!(
+            paraphrases.iter().all(Case::is_filtered),
+            "the paraphrase set exists partly to measure §13; an unfiltered \
+             case there measures nothing about it"
+        );
+        for case in &paraphrases {
+            for (name, section) in &case.accept {
+                assert!(
+                    case.sections.iter().any(|want| want.matches(section)),
+                    "{:?} filters out its own answer {name}({section})",
+                    case.intent
+                );
+            }
+        }
+        assert!(
+            cases().iter().all(|case| !case.is_filtered()),
+            "cases.txt is the unfiltered baseline, so its numbers stay \
+             comparable with every earlier section of DESIGN.md"
+        );
+    }
+
     #[test]
     fn a_case_accepts_any_of_its_pages() {
         let cases = parse("limit the rate = curl(1) rsync(1)").unwrap();
@@ -509,6 +710,91 @@ mod tests {
             let error = parse(text).expect_err(&format!("{text:?} should not parse"));
             assert!(error.contains(expect), "{error:?} should name {expect}");
         }
+    }
+
+    #[test]
+    fn a_case_can_carry_the_filters_a_caller_would_send() {
+        let cases = parse("lock a file = flock(2) | sections 2,3pm headings OPTIONS").unwrap();
+        let case = &cases[0];
+        assert_eq!(case.intent, "lock a file");
+        assert_eq!(case.accept, vec![("flock".to_string(), Section::new("2"))]);
+        assert_eq!(
+            case.sections,
+            vec![
+                SectionFilter::Group(2),
+                SectionFilter::Exact(Section::new("3pm")),
+            ],
+            "a bare number is a group and a qualified one is exact, the same \
+             way a caller's filter is"
+        );
+        assert_eq!(case.headings, vec!["OPTIONS".to_string()]);
+        assert!(case.is_filtered());
+    }
+
+    /// `EXIT STATUS` is one heading, not two.
+    #[test]
+    fn a_heading_value_may_contain_spaces() {
+        let cases = parse("why did it fail = sh(1) | headings EXIT STATUS,OPTIONS").unwrap();
+        assert_eq!(
+            cases[0].headings,
+            vec!["EXIT STATUS".to_string(), "OPTIONS".to_string()]
+        );
+        assert!(cases[0].sections.is_empty(), "every section");
+    }
+
+    /// The clause is looked for after the `=`, so an intent keeps its own
+    /// punctuation.
+    #[test]
+    fn a_pipe_in_the_intent_is_part_of_the_intent() {
+        let cases = parse("send stdout | to another program = pipe(2)").unwrap();
+        assert_eq!(cases[0].intent, "send stdout | to another program");
+        assert!(!cases[0].is_filtered());
+    }
+
+    #[test]
+    fn malformed_filter_clauses_name_their_line_number() {
+        for (text, expect) in [
+            ("ok = a(1)\nbad = a(1) | sections", "line 2"),
+            ("ok = a(1)\nbad = a(1) |", "line 2"),
+            ("ok = a(1)\nbad = a(1) | 2,3", "line 2"),
+            ("ok = a(1)\nbad = a(1) | sections 2 sections 3", "line 2"),
+            ("ok = a(1)\nbad = a(1) | sections 999", "line 2"),
+        ] {
+            let error = parse(text).expect_err(&format!("{text:?} should not parse"));
+            assert!(error.contains(expect), "{error:?} should name {expect}");
+        }
+    }
+
+    /// A section group of 999 does not fit a `u8`, and the parse error says
+    /// which value it came from rather than only that a number was bad.
+    #[test]
+    fn a_section_that_is_not_a_group_names_itself() {
+        let error = parse("bad = a(1) | sections 999").expect_err("999 is not a group");
+        assert!(error.contains("999"), "{error:?}");
+    }
+
+    #[test]
+    fn stripping_a_cases_filters_keeps_its_question() {
+        let cases = parse("lock a file = flock(2) fcntl(2) | sections 2").unwrap();
+        let blind = unfiltered(&cases);
+        assert_eq!(blind[0].intent, cases[0].intent);
+        assert_eq!(blind[0].accept, cases[0].accept);
+        assert!(!blind[0].is_filtered());
+        assert!(blind[0].request(6).sections.is_empty());
+    }
+
+    #[test]
+    fn a_hit_outside_the_filter_is_recognised() {
+        let cases = parse("lock a file = flock(2) | sections 2 headings DESCRIPTION").unwrap();
+        let case = &cases[0];
+        assert!(!case.outside(&Section::new("2"), "DESCRIPTION"));
+        assert!(
+            case.outside(&Section::new("1"), "DESCRIPTION"),
+            "the right heading in the wrong section is still outside"
+        );
+        assert!(case.outside(&Section::new("2"), "NOTES"));
+        // An unfiltered case cannot be breached: it asked for everything.
+        assert!(!case.unfiltered().outside(&Section::new("8"), "BUGS"));
     }
 
     #[test]

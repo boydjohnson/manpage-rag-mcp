@@ -1,7 +1,7 @@
 # Paraphrase cases: the same format as `cases.txt`, and the opposite
 # vocabulary.
 #
-#   intent = page(section) page(section) ...
+#   intent = page(section) page(section) ... | sections 2,3
 #
 # `cases.txt` was written alongside this system, so every one of its 74
 # intents shares words with the page that answers it, and §10.4 says so.
@@ -34,6 +34,47 @@
 # reading the page. Where two pages both answer, both are listed, as in
 # `cases.txt`.
 #
+# ## The section filters, and what they are allowed to be
+#
+# Every case here carries the section filter a caller would send, because
+# §13 made a filter confine both retrievers instead of one and neither
+# bundled set could express a filter at all — so that change was argued from
+# five queries typed by hand, which is the situation a labelled set exists to
+# end. `cases.txt` is deliberately left unfiltered, so its numbers stay
+# comparable with every earlier section of DESIGN.md.
+#
+# The filter on a case is the set of section groups its accepted pages
+# occupy, and that rule is mechanical on purpose. It stands for the one thing
+# a caller really does know before searching — whether they want a shell
+# command, a system call or a library function — and nothing more: it never
+# names a page, and it is not tuned per case, so it cannot be quietly
+# adjusted until a retriever looks good.
+#
+# Two consequences, both deliberate:
+#
+#   * A filter never excludes an accepted page. The filtered and unfiltered
+#     runs are therefore scored against exactly the same answer key, and any
+#     difference between them is the filter's effect on *ranking* alone. A
+#     test asserts this, because a filter that quietly narrowed the key would
+#     credit itself with cases it had removed.
+#   * Where the answers span several groups the filter is weak —
+#     `ask a program to stop politely` accepts kill(1), kill(2) and
+#     signal(3), so its filter admits three groups and narrows almost
+#     nothing. That is reported rather than hidden; it is what a caller who
+#     does not know the shape of the answer actually gets.
+#
+# This measures a filter that is always *right*. A caller who asks for
+# section 1 when the answer is in section 2 is a real case and a different
+# experiment, and this file does not contain it.
+#
+# No case carries a heading filter. The heading axis of §13 is real and
+# tested, but none of these questions is about a heading — nobody asking
+# "why did my command fail" thinks in terms of `EXIT STATUS` until they have
+# seen a man page — and inventing heading filters to exercise an axis would
+# be writing the question from the implementation, which is the one thing
+# this file exists not to do. §13's heading confinement is covered by the
+# integration tests instead.
+#
 # Five intents were reworded after the first audit, because it caught them
 # sharing a word with their target that is in under 0.2% of this corpus —
 # `screenful` with less(1), `occurrence` then `swap` with sed(1),
@@ -49,102 +90,102 @@
 
 # [caller] The three that made §11.6 report that prose search never reached
 # flock(2). Verbatim, including the awkward phrasing.
-stop two programs from writing to the same file at the same time, one at a time only = flock(2) fcntl(2) lockf(3)
-ensure only one process at a time may modify a file while others wait their turn = flock(2) fcntl(2) lockf(3)
-claim a file for yourself so no other process can touch it until you release it = flock(2) fcntl(2) lockf(3)
+stop two programs from writing to the same file at the same time, one at a time only = flock(2) fcntl(2) lockf(3) | sections 2,3
+ensure only one process at a time may modify a file while others wait their turn = flock(2) fcntl(2) lockf(3) | sections 2,3
+claim a file for yourself so no other process can touch it until you release it = flock(2) fcntl(2) lockf(3) | sections 2,3
 
 # [probe] Mine from the same investigation.
-stop two programs writing the same file at once = flock(2) fcntl(2) lockf(3)
-make sure only one process touches a file at a time = flock(2) fcntl(2) lockf(3)
-prevent simultaneous writes from clobbering each other = flock(2) fcntl(2) lockf(3)
+stop two programs writing the same file at once = flock(2) fcntl(2) lockf(3) | sections 2,3
+make sure only one process touches a file at a time = flock(2) fcntl(2) lockf(3) | sections 2,3
+prevent simultaneous writes from clobbering each other = flock(2) fcntl(2) lockf(3) | sections 2,3
 
 ## Memory and address space
 
 # [probe] §12 found this one goes to mmap(2), which is right.
-read a huge file without copying it into memory = mmap(2)
+read a huge file without copying it into memory = mmap(2) | sections 2
 # [new] The question somebody asks after a program is killed for growing.
-stop a program from growing past a certain size = setrlimit(2) ulimit(1)
+stop a program from growing past a certain size = setrlimit(2) ulimit(1) | sections 1,2
 # [new] Asked when free() is not giving memory back to the system.
-hand memory back to the operating system = munmap(2) free(3)
+hand memory back to the operating system = munmap(2) free(3) | sections 2,3
 
 ## Processes
 
 # [new] The words of the problem: nothing about signals or termination.
-ask a program to stop politely before forcing it = kill(1) kill(2) signal(3)
+ask a program to stop politely before forcing it = kill(1) kill(2) signal(3) | sections 1,2,3
 # [new] Somebody who does not know the word "zombie" or "reap".
-wait for a child to finish and find out how it went = wait(2) waitpid(2)
+wait for a child to finish and find out how it went = wait(2) waitpid(2) | sections 2
 # [new] Does not say exec, replace, image or overlay.
-start a different program in place of this one without a new process = execve(2) exec(3)
+start a different program in place of this one without a new process = execve(2) exec(3) | sections 2,3
 # [new] Does not say daemon, fork or detach.
-keep something running after the terminal that started it closes = nohup(1) daemon(3) disown(1)
+keep something running after the terminal that started it closes = nohup(1) daemon(3) disown(1) | sections 1,3
 # [new] Does not say priority, nice or scheduling.
-make a job take the machine less seriously so other work gets through = nice(1) renice(8)
+make a job take the machine less seriously so other work gets through = nice(1) renice(8) | sections 1,8
 
 ## Files and directories
 
 # [new] Does not say link, symbolic or hard.
-make a second name for a file that points at the original instead of copying it = ln(1) link(2) symlink(2)
+make a second name for a file that points at the original instead of copying it = ln(1) link(2) symlink(2) | sections 1,2
 # [new] Does not say disk usage, size or du.
-find out how much room everything under a folder is really taking up = du(1)
+find out how much room everything under a folder is really taking up = du(1) | sections 1
 # [new] Does not say permissions, mode or chmod.
-let everybody read something but only me change it = chmod(1) chmod(2)
+let everybody read something but only me change it = chmod(1) chmod(2) | sections 1,2
 # [new] Does not say owner, chown or group.
-hand a file over to somebody else on the machine = chown(8) chown(2) chgrp(1)
+hand a file over to somebody else on the machine = chown(8) chown(2) chgrp(1) | sections 1,2,8
 # [new] Does not say temporary, mktemp or unique.
-get a scratch filename nothing else will pick at the same moment = mktemp(1) mkstemp(3)
+get a scratch filename nothing else will pick at the same moment = mktemp(1) mkstemp(3) | sections 1,3
 # [new] Does not say truncate, sparse or seek.
-make a big empty file without writing all the bytes = truncate(1) truncate(2) mkfile(8)
+make a big empty file without writing all the bytes = truncate(1) truncate(2) mkfile(8) | sections 1,2,8
 
 ## Finding things
 
 # [new] Does not say grep, search, pattern or regex.
-go through every file under here looking for a word = grep(1)
+go through every file under here looking for a word = grep(1) | sections 1
 # [new] Does not say which, whereis or PATH.
-work out where the thing I just typed actually lives = which(1) type(1) whereis(1)
+work out where the thing I just typed actually lives = which(1) type(1) whereis(1) | sections 1
 # [new] Does not say lsof, fuser or open.
-find out what is keeping me from unmounting a disk = fuser(1) lsof(8)
+find out what is keeping me from unmounting a disk = fuser(1) lsof(8) | sections 1,8
 # [new] Does not say sort, uniq or duplicate.
-collapse repeated lines down to one each = uniq(1) sort(1)
+collapse repeated lines down to one each = uniq(1) sort(1) | sections 1
 
 ## Network
 
 # [new] Does not say resolve, DNS, lookup or hostname.
-turn a machine's name into the number the network uses = getaddrinfo(3) host(1) dig(1)
+turn a machine's name into the number the network uses = getaddrinfo(3) host(1) dig(1) | sections 1,3
 # [new] Does not say listen, bind, port or socket.
-see which programs here can be reached from another machine = netstat(1) lsof(8) sockstat(1)
+see which programs here can be reached from another machine = netstat(1) lsof(8) sockstat(1) | sections 1,8
 # [new] Does not say route, traceroute or hop.
-work out which machine in between is losing what I send = traceroute(8) ping(8)
+work out which machine in between is losing what I send = traceroute(8) ping(8) | sections 8
 # [new] Does not say bandwidth, throttle, rate or limit.
-keep a copy from eating the whole connection = rsync(1) curl(1) openrsync(1)
+keep a copy from eating the whole connection = rsync(1) curl(1) openrsync(1) | sections 1
 
 ## Text handling
 
 # [new] Does not say substitute, replace, sed or in-place.
-put one word in place of another everywhere in a file = sed(1) ed(1)
+put one word in place of another everywhere in a file = sed(1) ed(1) | sections 1
 # [new] Does not say column, field, awk or cut.
-pull the third thing out of every line = awk(1) cut(1)
+pull the third thing out of every line = awk(1) cut(1) | sections 1
 # [new] Does not say hex, dump, xxd or od.
-look at what is actually in a file byte by byte = xxd(1) od(1) hexdump(1)
+look at what is actually in a file byte by byte = xxd(1) od(1) hexdump(1) | sections 1
 # [new] Does not say diff, compare or patch.
-work out what somebody changed between two versions of a file = diff(1) cmp(1)
+work out what somebody changed between two versions of a file = diff(1) cmp(1) | sections 1
 
 ## Archives and transfer
 
 # [new] Does not say archive, tar, compress or bundle.
-turn a whole folder into one thing I can send = tar(1) zip(1) cpio(1)
+turn a whole folder into one thing I can send = tar(1) zip(1) cpio(1) | sections 1
 # [new] Does not say resume, continue or partial.
-keep going with a big file after the network dropped = curl(1) wget(1)
+keep going with a big file after the network dropped = curl(1) wget(1) | sections 1
 
 ## Time and scheduling
 
 # [new] Does not say cron, schedule or periodic.
-have the machine do something every morning without me = crontab(1) crontab(5) launchd(8)
+have the machine do something every morning without me = crontab(1) crontab(5) launchd(8) | sections 1,5,8
 # [new] Does not say timeout, kill or deadline.
-give up on a command if it has not finished soon enough = timeout(1)
+give up on a command if it has not finished soon enough = timeout(1) | sections 1
 
 ## Terminals
 
 # [new] Does not say pager, less or more.
-move through a long file a bit at a time = less(1) more(1)
+move through a long file a bit at a time = less(1) more(1) | sections 1
 # [new] Does not say echo, stty or terminal settings.
-stop what I type from showing up on screen while I type it = stty(1) termios(4)
+stop what I type from showing up on screen while I type it = stty(1) termios(4) | sections 1,4
