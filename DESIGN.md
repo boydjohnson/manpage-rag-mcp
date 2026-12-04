@@ -3560,3 +3560,169 @@ hybrid, to the case identical to §10.5 and §10.6. `lookup_flag` is not on
 the retrieval path at all — it is an exact match against `entry_flags` and
 then this fallback — so a change to it cannot move recall, and the run is
 there to show that it did not.
+
+## 12. Why a paraphrase misses, decomposed
+
+§11.6's caller reported that prose search never reached `flock(2)`. §10.4
+already says the labelled set cannot answer this: every one of its 74 cases
+was written alongside the system, so each shares vocabulary with its target.
+A query that shares none is a different question, and the set contains no
+such query.
+
+`crates/man-embed/examples/why.rs` asks it. `probe` decomposes the set's own
+misses; `why` takes a page and a list of queries on the command line and
+reports the target's best rank in each place it could be lost: `exact` (an
+exhaustive cosine scan of all 88,661 vectors), `ann` (what arroy returns for
+the same window), `lex` (the same query through a lexical-only index),
+`fused`, and `final`. It also reports the target's rank and cosine over the
+whole corpus — not just the window — and which of its chunks answered,
+because "absent" cannot tell a near miss from a model that never had the
+passage anywhere near the question.
+
+Ten queries against `flock(2)`, two of which work:
+
+| query | exact | ann | lex | final | cosine | ceiling |
+| --- | --- | --- | --- | --- | --- | --- |
+| apply or remove an exclusive advisory lock on an open file | 1 | 1 | 2 | 2 | 0.835 | 0.835 |
+| take an exclusive lock on a file | 3 | 3 | 9 | 1 | 0.786 | 0.815 |
+| claim a file for yourself | 5620 | – | – | – | 0.571 | 0.683 |
+| claim a file for yourself so no other process can touch it… | 477 | – | – | – | 0.611 | 0.675 |
+| stop two programs writing the same file at once | 76 | 76 | – | – | 0.673 | 0.739 |
+| make sure only one process touches a file at a time | 78 | 78 | – | – | 0.687 | 0.751 |
+| ensure only one process at a time may modify a file… | 65 | 64 | – | – | 0.675 | 0.729 |
+| prevent simultaneous writes from clobbering each other | 69 | 69 | – | – | 0.668 | 0.739 |
+
+### 12.1 It is not the trees, and it is not the embedding
+
+`exact` and `ann` agree to within one rank on every query measured: 76/76,
+78/78, 65/64, 69/69. The forest is not losing the answer, which is what the
+reindex-time recall check (0.939 mean, 0.64 worst) already said and this
+confirms per query.
+
+Nor is the embedding blind to the relationship. The control scores 0.835
+against `flock(2)`'s `NAME` line. The failing paraphrases score `flock(2)`
+between 0.668 and 0.687 against a corpus ceiling between 0.729 and 0.751 —
+a gap of **0.06**. The model does put the paraphrase near the answer. It
+puts 65 to 78 other chunks very slightly nearer, and at 0.0008 of cosine per
+rank that is a dense band rather than a judgment.
+
+On three of the four concurrency paraphrases the chunk that answered was
+`NOTES`, not `NAME` or `DESCRIPTION` — "Processes blocked awaiting a lock may
+be awakened by signals" is the sentence closest to "while others wait their
+turn". The page's actual thesis, `flock applies or removes an advisory lock`,
+is the one the paraphrase cannot reach, because `advisory` is the word the
+caller did not know to use. That is the vocabulary gap, in one line.
+
+One correction worth recording, because it cost half an hour: `VectorStore`
+reports scores the way arroy does, `-(1 - cos) / 2`, so that the exact and
+approximate lists can be compared without knowing which produced which. Read
+raw, a healthy 0.835 looks like a broken -0.083, and the whole corpus looks
+like it spans 0.13 of a negative band. `why` prints `1 + 2·score` and names
+it a cosine for exactly this reason.
+
+### 12.2 It is a ranking margin, and no fusion knob reaches it
+
+At the shipped rule — `k = 60`, lexical 0.8, semantic 1.0, `best_bonus` 0.8 —
+a semantic-only hit at rank 76 scores `1.8 × 1/136 = 0.0132`. A lexical-only
+hit at rank 1 scores `1.8 × 0.8/61 = 0.0236`. `flock(2)` loses by 1.8×.
+
+For a semantic rank-76 hit to beat a lexical rank-1 hit the lexical weight
+would have to fall below **0.449**; the weights sweep's lowest row is 0.5.
+§3.7.4 already names the consequence — the lexical list's "rank 1 lands
+between the semantic list's ranks 16 and 17" — and calls it less alarming
+than it sounds. It is: 16 is generous. It is also about sixty ranks short of
+where this answer sits, and no setting of `k`, the weights or the bonus
+closes a gap that large without destroying the queries the lexical half
+exists to answer.
+
+### 12.3 The half that knows nothing outranks the half that knows something
+
+`lex` is absent for every failing paraphrase: BM25 never had `flock(2)` at
+any depth it was asked for. What it had instead was `file(1)` — on the word
+"file" — then `zshexpn(1)` and `snfs_config(5)`. Those enter fusion as rank
+1 and win, and there is no no-match signal anywhere to stop them. A lexical
+list whose every hit is noise is indistinguishable, to a rank-only rule,
+from one that nailed the answer.
+
+The information that would separate them is computed and discarded. `search`
+builds `lexical_scores` and `semantic_scores` and attaches both with
+`RankedList::with_scores`, but `confidence()` is only consulted under
+`TieBreak::Confidence`, and `Fusion::default()` is `TieBreak::Id`. So on
+every shipped search the scores are gathered, passed into fusion, and never
+read. `flock(2)` at 0.687 against a 0.751 ceiling is a 9% deficit; fusion
+sees a 78-rank one.
+
+### 12.4 The discriminator is the section, and the filter does not work
+
+Every one of the top 20 semantic hits for "make sure only one process touches
+a file at a time" is in section 1 — `gpaste(1)`, `dash(1)`, `zshmisc(1)`,
+`perlipc(1)`, and at rank 18 `lockf(1)`, which is arguably a correct answer.
+`flock(2)` is in section 2. The section is the whole discriminator, and the
+page prior exists to apply it — but §3.7.6 is explicit that the prior
+reorders the fused window and nothing outside it.
+
+So the caller's own lever is the `sections` filter, and **it does not
+confine the search**. `request.sections` and `request.headings` are read in
+exactly one place each, `lexical.rs:338` and `:341`, inside the lexical
+retriever. The semantic retriever is called with the environment and nothing
+else, and nothing filters the fused output. Measured:
+
+| call | result |
+| --- | --- |
+| `sections: ["2","3"]`, "make sure only one process touches a file…" | **6 of 6** returned hits outside those sections; top hit `zshmisc(1)` |
+| `sections: ["2","3"]`, "ensure only one process at a time may modify a file…" | 5 of 6 outside |
+| `headings: ["OPTIONS"]`, "how do I limit the transfer rate" | 2 of 6 outside, one of them a `DESCRIPTION` |
+
+§2 and `SearchParams` both call these confinement — "Sections to confine the
+search to". They confine one retriever of two, and it is the retriever that
+decides a prose answer which goes unconfined. Narrowing the sections on a
+prose query therefore makes it *worse*: it shrinks the only list the filter
+reaches, while the list that produces the answer is untouched. §11.6's
+caller asked for `["2","3"]` and got section 1 back, which is why it
+concluded the search had never heard of `flock(2)`.
+
+This is a bug, not a tuning question, and it is the one finding here with an
+obvious fix: pass the filter into `SemanticIndex::search` the way
+`environment` is already passed, confined inside arroy rather than applied
+afterwards, for the reason §10.5 gives — an approximate retriever returns its
+own top-N, so a chunk the caller cannot see consumes a slot before anything
+downstream exists to remove it.
+
+### 12.5 `SKIP` matches headings exactly, and manuals do not
+
+`passage::SKIP` skips 25,373 chunks of the 114,814. It misses about 2,700
+more, because it compares whole headings and the corpus does not agree on
+them: `COPYRIGHT AND LICENSE` (791), `AVAILABILITY` (552), `LICENSE` (264),
+`ACKNOWLEDGEMENTS` (190), `MAINTAINERS` (185), `COPYRIGHT AND LICENCE` (104),
+`CONTRIBUTORS` (83), `AUTHOR(S)` (67), `DISCLAIMER OF WARRANTIES` (63),
+`TO DO` (54), `LICENSE AND COPYRIGHT` (44), `TODO` (39),
+`COPYRIGHT AND DISCLAIMERS` (36), and a long tail of spellings.
+
+They surface: seven of the top twelve for "claim a file for yourself" were
+copyright or TODO chunks, five of them consecutive near-identical
+`IO::Pager` notices. Thousands of nearly identical vectors are an attractor
+for any query with no strong signal.
+
+It is still not the cause of §12.2. Removing every one of them would not
+promote a chunk from rank 5,620, and the failing concurrency queries have no
+boilerplate in their top 20 at all. Worth fixing for the embedding cost and
+the noise floor; not worth hoping it fixes recall.
+
+### 12.6 What this leaves
+
+Ranked by evidence rather than by appeal:
+
+1. `sections` and `headings` confine the lexical half only (§12.4). A bug,
+   measured, with a known fix.
+2. Fusion discards the scores it is handed (§12.3). The margin that would
+   distinguish a 0.687-against-0.751 near miss from a 78-rank miss exists at
+   fusion time and is unused.
+3. `SKIP` leaks ~2,700 boilerplate chunks (§12.5).
+4. Pure-synonym paraphrase is a model limit at the margin, not a wiring
+   fault (§12.1). Closing a 0.06 cosine gap across 70 ranks is a reranker's
+   job, or query expansion's, and neither is a knob this design already has.
+
+And one thing the set cannot tell us, which §10.4 should have: whether the
+77% hybrid recall understates the truth. `open(2)` on `O_EXLOCK` outranking
+`flock(2)`, and `lockf(1)` at semantic rank 18, are both arguably right. A
+labelled set with one correct page per case cannot say so.

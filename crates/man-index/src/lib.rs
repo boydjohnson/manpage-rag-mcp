@@ -1128,6 +1128,21 @@ impl ManIndex {
     }
 
     /// `get_man_section`: bounded text for named headings of one page.
+    /// Every chunk id of the page `name` resolves to, for diagnostics.
+    ///
+    /// Retrieval works in chunk ids and a question about retrieval is asked
+    /// about a page, so answering "where did this page rank" needs the
+    /// translation. `man-embed`'s `why` example is the caller: it reads a
+    /// target page's rank out of a raw retriever's output, which carries
+    /// chunk ids and nothing else.
+    pub fn chunk_ids_of_page(&self, name: &str) -> Result<Vec<String>> {
+        let env_id = self.env(None)?;
+        let Some(page) = self.meta.find_page(env_id, name, None)? else {
+            return Ok(Vec::new());
+        };
+        self.meta.chunk_ids_for_page(page.page_id)
+    }
+
     pub fn get_section(&self, request: &SectionRequest) -> Result<Option<SectionResponse>> {
         let env_id = self.env(request.environment.as_deref())?;
         let Some(page) = self
