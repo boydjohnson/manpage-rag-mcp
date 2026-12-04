@@ -4651,3 +4651,127 @@ that looked like a disagreement about retrieval, when the difference was
 single-target against any-accepted-page in one case and page vocabulary in the
 other. §15's audit exists for the second of those. Nothing yet catches the
 first.
+
+## 19. The filter that was never sent
+
+The caller-side session followed §18 with a sharper claim: that `sections`
+and `headings` are silently ignored on the MCP tool-call path, so §13's
+confinement is "correct in the library and simply unreachable from a tool
+call", and the §17.4 warning work was guarding a parameter callers cannot
+use. It recommended fixing the marshalling before spending anything more on
+the warning.
+
+That would have been the right priority if it were true. It is not, and the
+matrix that settles it also found a real defect of a different shape.
+
+### 19.1 The tool path honours filters
+
+Every row below is one `tools/call` to the installed binary, with the
+section of each returned hit printed rather than inferred:
+
+| arguments | result |
+|---|---|
+| `sections: ["2","3"]` | sections `3,2,2,3,2,2` — honoured |
+| `headings: ["EXAMPLES"]` | all six hits `EXAMPLES` — honoured |
+| `sections: [2,3]` | refused: `invalid type: integer 2` |
+| `sections: "2,3"` | refused: `invalid type: string "2,3"` |
+| `section: ["2","3"]` | **accepted, byte-identical to no filter** |
+| `Sections: ["2","3"]` | **accepted, byte-identical to no filter** |
+| no filter | `zshexpn(1)/PROCESS SUBSTITUTION`, 0.03664 |
+
+So the claim is wrong about the parameter and wrong about the type, and
+right about one thing nobody had stated: a *misspelled parameter name* was
+accepted and discarded.
+
+### 19.2 Why a name was silently dropped, and the fix
+
+`SearchParams::sections` and `::headings` carry `#[serde(default)]`, because
+a caller that sends no filter must get an unconfined search rather than an
+error. Without `deny_unknown_fields`, serde then treats `section: ["2"]` as
+two separate facts — an unknown field, ignored, and a missing `sections`,
+defaulted to empty — and the request becomes a corpus-wide search that
+succeeds.
+
+That is §12.4's failure arriving through the front door. §12.4 was a filter
+that confined one retriever of two; this is a filter that confined neither,
+and in both cases the answer silently widens past what the caller asked for
+and nothing in the response says so. The whole argument of §13 is that a
+filter which cannot be trusted is worse than no filter, because a caller
+builds on it.
+
+Every tool parameter struct now carries `#[serde(deny_unknown_fields)]`.
+The cost is that a call carrying a field this server does not know is
+refused rather than partly honoured, which is the right trade for
+parameters that confine a search: a refusal is a bug report the caller can
+act on in one round trip — serde names the field and lists the spellings it
+accepts — and an acceptance is a wrong answer it cannot detect.
+
+A wrong *type* was always refused, so the two failure modes are now
+distinguishable and a test asserts both.
+
+### 19.3 What the caller actually observed
+
+Their reported output matches neither the filtered nor the unfiltered result
+from here: they report `getiopolicy_np(3)/NOTES` at rank 1 with 0.03477,
+where filtering gives it rank 1 at 0.04322 and not filtering gives
+`zshexpn(1)` at 0.03664 with `getiopolicy_np` at rank 4 on 0.03477 — their
+exact score, at the wrong rank. So their request was neither, and what
+differs is on the far side of a boundary this session cannot see. The
+misspelling fixed in §19.2 is a plausible cause and is not established as
+*the* cause.
+
+Recording that distinction matters more than resolving it. §18.1 cost both
+sessions a round because two measurements were compared without their
+criteria; this is the same error in a new place — comparing two outputs
+without establishing that the same request produced them. The fix is to
+quote the literal arguments, not the tool name.
+
+### 19.4 The audit of an outside set
+
+`eval --audit --cases PATH` now runs §15's vocabulary audit over any case
+file, which is what a set written elsewhere needs: the point of §18 is that
+such a set is the only evidence here not produced by an instrument written
+by the retriever's author, and judging it must not require a code change.
+
+Run over the caller's 15 queries, mean word overlap is **47%** — cleaner
+than this project's own paraphrase set at 53%, and far cleaner than
+`cases.txt` at 77%. Their wording discipline held better than mine. Three
+cases are flagged for sharing a word in under 0.2% of pages:
+
+| case | rarest shared word | share | in BM25's top 6 | found |
+|---|---|---|---|---|
+| control, `flock(2)` | `advisory` | 0.03% | yes | yes |
+| `chmod(1)` | `everyone` | 0.04% | yes | yes |
+| `kill(1)` | `quit` | 0.20% | no | no |
+
+And the two cases that succeeded without being flagged:
+
+| case | rarest shared word | share | found by |
+|---|---|---|---|
+| `grep(1)` | `word` | 0.83% | the embedding, semantic rank 2 |
+| `sleep(1)` | `seconds` | 0.82% | the embedding, semantic rank 12 |
+
+This is the cleanest statement of the system's behaviour that either session
+has produced, and it comes from their set rather than mine: **the two
+lexical successes are exactly the two vocabulary-borrowers, and the two
+semantic successes borrow nothing.** Their hypothesis in §18.2 — that
+retrieval succeeds where the caller's everyday words already appear in the
+page — is true of the lexical half and false of the system, and the audit
+separates the two cases without needing the decomposition.
+
+Two consequences for their baseline, which is theirs to edit:
+
+- The **control is a lexical test**, not a regression guard on retrieval.
+  It shares all seven content words with `flock(2)` — `advisory` alone is in
+  0.03% of pages — and BM25's own top six already holds the answer. It will
+  keep passing through any change to the semantic half, including a change
+  that breaks it.
+- The `kill(1)` query is flagged for the opposite reason to the others, and
+  it explains the musixtex result mechanically. `quit` is in 0.20% of pages
+  — about 33 of 16,292 — so BM25 weights it heavily, and the handful of
+  pages carrying it are `--version ... and quit` boilerplate on music
+  typesetting tools. Corpus rarity made an ordinary English word look
+  distinctive, which is §15's own recorded mistake arriving on somebody
+  else's set. `kill(1)` contains `quit` too and BM25 still ranked it
+  nowhere, which is an unexplained residue and the one place the caller's
+  length-normalization lead may yet be right.

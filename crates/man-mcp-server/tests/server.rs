@@ -142,6 +142,29 @@ impl Served {
             .unwrap_or_else(|| panic!("{tool} returned no structured content")))
     }
 
+    /// Call a tool whose arguments cannot be deserialized, and give back
+    /// what it said.
+    ///
+    /// Distinct from [`Self::refused`] because the two arrive by different
+    /// routes: a tool's own `Err(ErrorData)` becomes a JSON-RPC error, while
+    /// `rmcp` reports a parameter it could not deserialize as a normal
+    /// result with `is_error` set. Both are refusals to a caller; keeping
+    /// separate helpers means a test says which layer did the refusing.
+    async fn rejected(&self, tool: &'static str, arguments: Value) -> anyhow::Result<String> {
+        let result = self.call(tool, arguments).await?;
+        assert_eq!(
+            result.is_error,
+            Some(true),
+            "{tool} was expected to reject its arguments"
+        );
+        Ok(result
+            .content
+            .iter()
+            .filter_map(|part| part.as_text().map(|text| text.text.clone()))
+            .collect::<Vec<_>>()
+            .join(" "))
+    }
+
     /// Call a tool that is meant to be refused, and give back what it said.
     ///
     /// `rmcp` turns a tool's `Err(ErrorData)` into a JSON-RPC error rather
@@ -340,6 +363,55 @@ async fn a_search_limit_is_clamped_rather_than_refused() -> anyhow::Result<()> {
     // A full page of hits is reported as possibly-not-the-end, so a caller
     // knows asking for more is worth a call.
     assert_eq!(one["may_have_more"], json!(true));
+    Ok(())
+}
+
+/// A misspelled filter name is refused rather than dropped.
+///
+/// DESIGN.md §19. `sections` and `headings` default to empty, so before
+/// `deny_unknown_fields` a caller that wrote `section` for `sections` got a
+/// successful response over the whole corpus — byte-identical to sending no
+/// filter — and nothing anywhere said the filter had been discarded. That is
+/// the §12.4 failure arriving through the front door: the answer silently
+/// widens past what the caller asked for.
+///
+/// A rejected call is a bug the caller can see and fix. An accepted one is a
+/// wrong answer it cannot.
+#[tokio::test]
+async fn a_misspelled_filter_is_refused_rather_than_ignored() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+
+    // The correct spellings still work, so this test fails if the denial is
+    // overzealous rather than only if it is absent.
+    served
+        .ok(
+            "search_man",
+            json!({ "query": "archive", "sections": ["1"], "headings": ["OPTIONS"] }),
+        )
+        .await?;
+
+    for wrong in [
+        json!({ "query": "archive", "section": ["1"] }),
+        json!({ "query": "archive", "Sections": ["1"] }),
+        json!({ "query": "archive", "heading": ["OPTIONS"] }),
+        json!({ "query": "archive", "headers": ["OPTIONS"] }),
+    ] {
+        let said = served.rejected("search_man", wrong.clone()).await?;
+        assert!(
+            said.contains("unknown field"),
+            "{wrong} should name the field it did not know, and said {said:?}"
+        );
+        // And it names the spellings it does know, so one round trip is
+        // enough for a caller to correct itself.
+        assert!(said.contains("sections"), "{said:?}");
+    }
+
+    // A wrong *type* was always rejected; asserted here so the two failure
+    // modes stay distinguishable in one place.
+    let typed = served
+        .rejected("search_man", json!({ "query": "archive", "sections": [1] }))
+        .await?;
+    assert!(typed.contains("invalid type"), "{typed:?}");
     Ok(())
 }
 

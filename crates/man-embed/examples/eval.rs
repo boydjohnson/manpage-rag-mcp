@@ -43,6 +43,25 @@ use std::time::Instant;
 /// reproducible with one flag.
 #[cfg(have_onnx_model)]
 fn chosen_cases(args: &[String]) -> (String, Vec<man_index::eval::Case>) {
+    // `--cases PATH` scores a set that is not bundled. The point is not
+    // convenience: a set written by somebody else, frozen in a file, is the
+    // only kind of evidence here that was not produced by an instrument
+    // written by the author of the retriever (DESIGN.md §18), and running
+    // these instruments over it has to need no code change.
+    let external = args
+        .windows(2)
+        .find(|pair| pair[0] == "--cases")
+        .map(|pair| pair[1].clone());
+    if let Some(path) = external {
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("cannot read {path}: {error}"));
+        let cases = man_index::eval::parse(&text)
+            .unwrap_or_else(|error| panic!("{path} is malformed: {error}"));
+        let name = std::path::Path::new(&path)
+            .file_stem()
+            .map_or_else(|| path.clone(), |stem| stem.to_string_lossy().into_owned());
+        return (name, cases);
+    }
     let (name, cases) = if args.iter().any(|arg| arg == "--paraphrases") {
         ("paraphrase", man_index::eval::paraphrases())
     } else {
@@ -103,7 +122,8 @@ fn main() -> anyhow::Result<()> {
         return sweep(dir, Scan::Scores, &label, cases);
     }
     if args.iter().any(|arg| arg == "--audit") {
-        return audit(dir);
+        let (label, cases) = chosen_cases(&args);
+        return audit(dir, &label, cases);
     }
     if args.iter().any(|arg| arg == "--filters") {
         let (label, cases) = chosen_cases(&args);
@@ -1346,22 +1366,31 @@ fn misdirect(
 /// claim about vocabulary overlap measured any other way is a claim about a
 /// different index.
 #[cfg(not(have_onnx_model))]
-fn audit(_dir: &str) -> anyhow::Result<()> {
+fn audit(_dir: &str, _label: &str, _chosen: Vec<man_index::eval::Case>) -> anyhow::Result<()> {
     eprintln!("no model: see crates/man-embed/models/README.md");
     Ok(())
 }
 
 #[cfg(have_onnx_model)]
-fn audit(dir: &str) -> anyhow::Result<()> {
+fn audit(dir: &str, label: &str, chosen: Vec<man_index::eval::Case>) -> anyhow::Result<()> {
     use man_index::ManIndex;
     use man_index::eval;
     use man_index::query::DEFAULT_SEARCH_LIMIT;
 
+    // With `--cases PATH` only that set is audited, because the two bundled
+    // ones are there to be compared with each other and an outside set is
+    // there to be judged on its own terms.
+    let external = label != "paraphrase" && label != "labelled";
+    let sets = if external {
+        vec![(label.to_string(), chosen)]
+    } else {
+        vec![
+            ("paraphrases".to_string(), eval::paraphrases()),
+            ("cases".to_string(), eval::cases()),
+        ]
+    };
     let index = ManIndex::open(std::path::Path::new(dir).join("index"))?;
-    for (label, cases) in [
-        ("paraphrases", eval::paraphrases()),
-        ("cases", eval::cases()),
-    ] {
+    for (label, cases) in sets {
         let rows = eval::audit(&index, &cases, DEFAULT_SEARCH_LIMIT)?;
         let scoreable: Vec<&eval::Overlap> =
             rows.iter().filter(|row| row.against.is_some()).collect();

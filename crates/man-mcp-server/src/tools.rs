@@ -68,7 +68,22 @@ fn parse_section(given: Option<&String>) -> Result<Option<SectionFilter>, ErrorD
     }
 }
 
+/// Every parameter struct below denies unknown fields, and the reason is
+/// DESIGN.md §19. `sections` and `headings` default to empty, so serde's
+/// ordinary behaviour turned a misspelled parameter name into *no filter* —
+/// `section: ["2"]` and `Sections: ["2"]` both produced byte-identical
+/// output to sending no filter at all, with no error anywhere. A caller
+/// cannot distinguish a filter that was honoured from one that was
+/// discarded, which is §12.4's failure returning through the front door:
+/// the answer silently widens and nothing says so.
+///
+/// A wrong *type* was always rejected — `[2, 3]` and `"2,3"` both error —
+/// so this closes the one gap, at the cost of refusing a call that carries
+/// a field this server does not know. That is the right trade for a tool
+/// whose parameters confine a search: a rejected call is a bug report, and
+/// an ignored one is a wrong answer.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SearchParams {
     /// What to look for. Prose, a flag, a function name, or a mixture: the
     /// lexical half answers what you spelled and the semantic half answers
@@ -117,6 +132,7 @@ pub struct SearchOut {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SectionParams {
     /// Page name, e.g. `tar`.
     pub name: String,
@@ -180,6 +196,7 @@ pub struct ManRefOutJson {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct FlagParams {
     /// Page name, e.g. `tar`.
     pub name: String,
@@ -213,6 +230,7 @@ pub struct FlagOut {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SeeAlsoParams {
     pub name: String,
     pub section: Option<String>,
@@ -226,6 +244,7 @@ pub struct SeeAlsoOut {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ReindexParams {
     /// Manual roots to walk. Empty means every root this host has, or every
     /// root of `environment` when one is named.
@@ -285,6 +304,7 @@ pub struct EnvironmentsOut {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RegisterParams {
     /// Name to register the tree under. Must not be a name already taken.
     pub name: String,
@@ -294,6 +314,7 @@ pub struct RegisterParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ForgetParams {
     pub name: String,
 }
