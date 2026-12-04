@@ -13,8 +13,19 @@
 //! built, and for asking it at a configuration the shipped one does not use
 //! (`--oversample 1` is arroy's own budget).
 
+//!
+//! Opening the store needs the encoder, so without the weights there is
+//! nothing to report; the whole example is gated rather than its helpers.
+
+#[cfg(have_onnx_model)]
 use man_index::semantic::SemanticIndex;
 
+#[cfg(not(have_onnx_model))]
+fn main() {
+    eprintln!("no model: see crates/man-embed/models/README.md");
+}
+
+#[cfg(have_onnx_model)]
 fn main() -> anyhow::Result<()> {
     let dir = std::env::args()
         .nth(1)

@@ -14,6 +14,7 @@
 
 use std::time::Instant;
 
+#[cfg(have_onnx_model)]
 use man_index::query::ReindexRequest;
 
 fn main() -> anyhow::Result<()> {
@@ -385,7 +386,7 @@ fn dump_lists(index: &man_index::ManIndex, queries: &[&str], limit: usize) -> an
 }
 
 #[cfg(not(have_onnx_model))]
-fn build(_dir: &str) -> anyhow::Result<()> {
+fn build(_dir: &str, _scope: Option<&str>) -> anyhow::Result<()> {
     eprintln!("no model: see crates/man-embed/models/README.md");
     Ok(())
 }
@@ -479,6 +480,7 @@ fn run_queries(index: &man_index::ManIndex, queries: &[&str], limit: usize) -> a
     run_queries_in(index, queries, limit, None)
 }
 
+#[cfg(have_onnx_model)]
 fn run_queries_in(
     index: &man_index::ManIndex,
     queries: &[&str],

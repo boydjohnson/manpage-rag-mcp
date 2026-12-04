@@ -25,6 +25,8 @@
 //! the semantic half, and the comparison between the two halves is the whole
 //! reason the set exists.
 
+// Only the measuring half times anything.
+#[cfg(have_onnx_model)]
 use std::time::Instant;
 
 /// Which labelled set to score against, and whether to ask it as written.
@@ -82,6 +84,21 @@ fn chosen_cases(args: &[String]) -> (String, Vec<man_index::eval::Case>) {
     (name, cases)
 }
 
+/// Without the encoder there is nothing here to measure.
+///
+/// Every mode below needs the semantic half, so the gate is on `main` rather
+/// than threaded through each one. This used to be ungated while the helpers
+/// it calls were not, which compiled only on a machine that had already
+/// downloaded the weights — invisible exactly where the work was being done,
+/// and a `cargo test --workspace` failure for everyone else. A peer session
+/// building a clean checkout found it; the lesson recorded is that a `cfg`
+/// no developer on the project can be without is a `cfg` nobody tests.
+#[cfg(not(have_onnx_model))]
+fn main() {
+    eprintln!("no model: see crates/man-embed/models/README.md");
+}
+
+#[cfg(have_onnx_model)]
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dir = args
@@ -184,6 +201,7 @@ fn open_store(
 }
 
 /// Which family of configurations to score against each other.
+#[cfg(have_onnx_model)]
 #[derive(Clone, Copy, PartialEq)]
 enum Scan {
     /// Fusion rules: tie-breaks, `k`, the epsilon-weight pair.
@@ -370,12 +388,6 @@ fn sharpness_scan() -> Vec<(String, Setting)> {
     rows
 }
 
-#[cfg(not(have_onnx_model))]
-fn depth(_dir: &str) -> anyhow::Result<()> {
-    eprintln!("no model: see crates/man-embed/models/README.md");
-    Ok(())
-}
-
 /// For every case the shipped configuration misses, where the right answer
 /// actually is.
 ///
@@ -452,17 +464,6 @@ fn depth(dir: &str) -> anyhow::Result<()> {
         "\n{ranking} ranking (the answer is fetched and ordered too low), \
          {retrieval} retrieval (not in {DEEP} hits at all)"
     );
-    Ok(())
-}
-
-#[cfg(not(have_onnx_model))]
-fn sweep(
-    _dir: &str,
-    _scan: Scan,
-    _label: &str,
-    _cases: Vec<man_index::eval::Case>,
-) -> anyhow::Result<()> {
-    eprintln!("no model: see crates/man-embed/models/README.md");
     Ok(())
 }
 
@@ -868,18 +869,6 @@ fn sweep(
     Ok(())
 }
 
-#[cfg(not(have_onnx_model))]
-fn run(
-    _dir: &str,
-    _verbose: bool,
-    _label: &str,
-    _cases: Vec<man_index::eval::Case>,
-) -> anyhow::Result<()> {
-    let _ = _label;
-    eprintln!("no model: see crates/man-embed/models/README.md");
-    Ok(())
-}
-
 #[cfg(have_onnx_model)]
 fn run(
     dir: &str,
@@ -1008,17 +997,6 @@ fn run(
 ///
 /// It also reports the contract: a hit outside its case's filter. That
 /// number is not a ranking preference and it must be zero.
-#[cfg(not(have_onnx_model))]
-fn filters(
-    _dir: &str,
-    _verbose: bool,
-    _label: &str,
-    _cases: Vec<man_index::eval::Case>,
-) -> anyhow::Result<()> {
-    eprintln!("no model: see crates/man-embed/models/README.md");
-    Ok(())
-}
-
 #[cfg(have_onnx_model)]
 fn filters(
     dir: &str,
@@ -1173,17 +1151,6 @@ fn cosine(score: f32) -> f32 {
 /// summarises the two groups. A gate exists only if the worst cosine among
 /// the answered cases is above the best among the unanswered — and the
 /// program says so rather than leaving it to be eyeballed.
-#[cfg(not(have_onnx_model))]
-fn calibrate(
-    _dir: &str,
-    _verbose: bool,
-    _label: &str,
-    _cases: Vec<man_index::eval::Case>,
-) -> anyhow::Result<()> {
-    eprintln!("no model: see crates/man-embed/models/README.md");
-    Ok(())
-}
-
 #[cfg(have_onnx_model)]
 fn calibrate(
     dir: &str,
@@ -1316,17 +1283,6 @@ fn calibrate(
 /// but `outside`, and the probe beside it: how many of those cases the
 /// unconfined semantic half still reaches, which is what §12.4's leak was
 /// accidentally rescuing.
-#[cfg(not(have_onnx_model))]
-fn misdirect(
-    _dir: &str,
-    _verbose: bool,
-    _label: &str,
-    _cases: Vec<man_index::eval::Case>,
-) -> anyhow::Result<()> {
-    eprintln!("no model: see crates/man-embed/models/README.md");
-    Ok(())
-}
-
 #[cfg(have_onnx_model)]
 fn misdirect(
     dir: &str,
@@ -1528,12 +1484,6 @@ fn misdirect(
 /// list, the same definition of a word as `text_query` uses — because a
 /// claim about vocabulary overlap measured any other way is a claim about a
 /// different index.
-#[cfg(not(have_onnx_model))]
-fn audit(_dir: &str, _label: &str, _chosen: Vec<man_index::eval::Case>) -> anyhow::Result<()> {
-    eprintln!("no model: see crates/man-embed/models/README.md");
-    Ok(())
-}
-
 #[cfg(have_onnx_model)]
 fn audit(dir: &str, label: &str, chosen: Vec<man_index::eval::Case>) -> anyhow::Result<()> {
     use man_index::ManIndex;
