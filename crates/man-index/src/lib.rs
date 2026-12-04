@@ -78,6 +78,14 @@ pub enum Error {
     /// naming it here would drag the whole model stack into the lexical path.
     #[error("semantic index: {0}")]
     Semantic(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// Whatever the reranker failed at, boxed for the same reason
+    /// [`Self::Semantic`] is — and kept as its own variant rather than
+    /// folded into that one because the two failures have different
+    /// consequences. A semantic failure costs the query half its recall; a
+    /// rerank failure costs it only the reordering, and a caller reading
+    /// these in a log should not have to guess which happened.
+    #[error("reranker: {0}")]
+    Rerank(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
 /// The most the over-fetch is multiplied by for a narrow environment, on an

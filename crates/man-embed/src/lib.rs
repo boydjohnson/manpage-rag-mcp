@@ -66,12 +66,30 @@ mod bge;
 #[cfg(have_onnx_model)]
 pub use bge::BgeSmall;
 
+#[cfg(have_rerank_model)]
+mod minilm;
+#[cfg(have_rerank_model)]
+pub use minilm::{DEFAULT_WINDOW, MiniLmCrossEncoder};
+
 #[cfg(have_onnx_model)]
 mod generated {
     //! bge-small-en-v1.5 as `burn-onnx` generated it: twelve transformer
     //! blocks of ordinary Burn code, one submodule each.
     #![allow(clippy::all, dead_code, unused_imports)]
     include!(concat!(env!("OUT_DIR"), "/model/model.rs"));
+}
+
+#[cfg(have_rerank_model)]
+mod rerank_generated {
+    //! ms-marco-MiniLM-L-6-v2 as `burn-onnx` generated it: six transformer
+    //! blocks and a one-output classification head, in six submodules.
+    //!
+    //! A separate module from [`super::generated`] because both files define
+    //! a `Model`, and separate `out_dir`s because `burn-onnx` writes one
+    //! graph per directory. Nothing is shared between the two: they are
+    //! different architectures that happen to agree on a hidden size.
+    #![allow(clippy::all, dead_code, unused_imports)]
+    include!(concat!(env!("OUT_DIR"), "/rerank_model/model.rs"));
 }
 
 /// Open the semantic half for an index directory, if this build has a model.
@@ -85,6 +103,24 @@ mod generated {
 /// The tokenizer is read from the source tree, which is where this project
 /// is run from. A binary moved away from its checkout would need the path
 /// passed in; nothing does that yet, so nothing takes it.
+/// Open the reranker for this build, if it has one.
+///
+/// `Ok(None)` on a build without the weights, which is the same bargain
+/// [`open_semantic`] strikes: the fused order is then the final order, and
+/// `man://index/stats` says so by reporting no `rerank_model`.
+pub fn open_reranker() -> Result<Option<Box<dyn man_index::rerank::Reranker>>> {
+    #[cfg(not(have_rerank_model))]
+    {
+        Ok(None)
+    }
+    #[cfg(have_rerank_model)]
+    {
+        let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("models/ms-marco-MiniLM-L-6-v2/tokenizer.json");
+        Ok(Some(Box::new(MiniLmCrossEncoder::new(&tokenizer)?)))
+    }
+}
+
 pub fn open_semantic(
     dir: &std::path::Path,
 ) -> Result<Option<Box<dyn man_index::semantic::SemanticIndex>>> {
