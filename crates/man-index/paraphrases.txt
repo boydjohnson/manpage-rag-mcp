@@ -75,6 +75,22 @@
 # this file exists not to do. §13's heading confinement is covered by the
 # integration tests instead.
 #
+# Seven pages were added across six cases on 2026-12-04 — `cp(1)`,
+# `git-diff(1)`, `7z(1)`, `screen(1)`, `tmux(1)`, `gdu(1)`, `wget(1)` —
+# under the pooled-arm
+# procedure and the acceptance rule that `cases.txt`'s header states and
+# DESIGN.md §25 records. Two of them close an inconsistency between this
+# file and `cases.txt` rather than a gap in retrieval: the labelled set's
+# "keep a process running after i log out" already accepted `screen(1)` and
+# `tmux(1)`, while this file's "keep something running after the terminal
+# that started it closes" did not, so the same question had two different
+# answer keys depending on which file it was asked from. A key that
+# contradicts itself across two files is a defect whichever side is right.
+#
+# No case's `sections` filter changed, because every added page falls in a
+# group its case already admitted. That is checked rather than assumed: a
+# filter that quietly widened would credit itself with cases it had let in.
+#
 # Five intents were reworded after the first audit, because it caught them
 # sharing a word with their target that is in under 0.2% of this corpus —
 # `screenful` with less(1), `occurrence` then `swap` with sed(1),
@@ -117,16 +133,16 @@ wait for a child to finish and find out how it went = wait(2) waitpid(2) | secti
 # [new] Does not say exec, replace, image or overlay.
 start a different program in place of this one without a new process = execve(2) exec(3) | sections 2,3
 # [new] Does not say daemon, fork or detach.
-keep something running after the terminal that started it closes = nohup(1) daemon(3) disown(1) | sections 1,3
+keep something running after the terminal that started it closes = nohup(1) daemon(3) disown(1) screen(1) tmux(1) | sections 1,3
 # [new] Does not say priority, nice or scheduling.
 make a job take the machine less seriously so other work gets through = nice(1) renice(8) | sections 1,8
 
 ## Files and directories
 
 # [new] Does not say link, symbolic or hard.
-make a second name for a file that points at the original instead of copying it = ln(1) link(2) symlink(2) | sections 1,2
+make a second name for a file that points at the original instead of copying it = ln(1) link(2) symlink(2) cp(1) | sections 1,2
 # [new] Does not say disk usage, size or du.
-find out how much room everything under a folder is really taking up = du(1) | sections 1
+find out how much room everything under a folder is really taking up = du(1) gdu(1) | sections 1
 # [new] Does not say permissions, mode or chmod.
 let everybody read something but only me change it = chmod(1) chmod(2) | sections 1,2
 # [new] Does not say owner, chown or group.
@@ -156,7 +172,7 @@ see which programs here can be reached from another machine = netstat(1) lsof(8)
 # [new] Does not say route, traceroute or hop.
 work out which machine in between is losing what I send = traceroute(8) ping(8) | sections 8
 # [new] Does not say bandwidth, throttle, rate or limit.
-keep a copy from eating the whole connection = rsync(1) curl(1) openrsync(1) | sections 1
+keep a copy from eating the whole connection = rsync(1) curl(1) openrsync(1) wget(1) | sections 1
 
 ## Text handling
 
@@ -167,12 +183,12 @@ pull the third thing out of every line = awk(1) cut(1) | sections 1
 # [new] Does not say hex, dump, xxd or od.
 look at what is actually in a file byte by byte = xxd(1) od(1) hexdump(1) | sections 1
 # [new] Does not say diff, compare or patch.
-work out what somebody changed between two versions of a file = diff(1) cmp(1) | sections 1
+work out what somebody changed between two versions of a file = diff(1) cmp(1) git-diff(1) | sections 1
 
 ## Archives and transfer
 
 # [new] Does not say archive, tar, compress or bundle.
-turn a whole folder into one thing I can send = tar(1) zip(1) cpio(1) | sections 1
+turn a whole folder into one thing I can send = tar(1) zip(1) cpio(1) 7z(1) | sections 1
 # [new] Does not say resume, continue or partial.
 keep going with a big file after the network dropped = curl(1) wget(1) | sections 1
 

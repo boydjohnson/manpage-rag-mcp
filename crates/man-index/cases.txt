@@ -18,6 +18,45 @@
 # score stays comparable between a Mac and a GNU host. On this host the
 # skipped ones are mostly GNU tools; on a Linux host the BSD ones will skip.
 
+# ## The audit of 2026-12-04, and what it is allowed to add
+#
+# Eight cases in this file gained nine pages between them, and six cases in
+# `paraphrases.txt` gained seven, after an audit that DESIGN.md §25 records
+# in full. The procedure matters more than
+# the additions, because a key that can be widened whenever a retriever
+# wants it widened is not a key:
+#
+#   * Candidates were pooled from the **union** of both arms — the shipped
+#     configuration's top ten and the reranked top ten at windows 8 and 32 —
+#     and the arm that produced a candidate was not shown to the judge. A
+#     first version pooled one arm, which would have labelled that arm's
+#     correct-but-unlabelled hits and left the other's unlabelled, putting
+#     the credit straight into the comparison the audit exists to make fair.
+#     A peer session caught it.
+#   * A page is accepted only if, read on its own, it tells somebody with
+#     that question what to do. Documenting the mechanism counts; mentioning
+#     it, consuming it, or solving the adjacent problem does not.
+#   * Where the answer turns on a flag, the flag was looked up in the
+#     installed page and its text quoted in §25. `install(1) -p` and
+#     `cp(1) -s` are in because of that check; `rclone(1)` is out because
+#     `--bwlimit` is not in the installed page as this index sees it.
+#   * Language and library bindings are declined unless the question is
+#     about that language. Otherwise this corpus's Perl, MPI and OCaml
+#     pages would enter half the keys, and several scored extremely well.
+#
+# Nothing was added to make a configuration look better, and the pooled
+# audit's own result is the evidence: over both files it found **no**
+# additional page beyond what one arm had already surfaced.
+#
+# Three entries name pages this host does not have — `rg(1)` here,
+# `sockstat(1)` and `disown(1)` in `paraphrases.txt`. They are kept because
+# they are right on a GNU host, and `eval::accepted()` drops them silently,
+# so those three cases are narrower here than they read. Twenty-one further
+# entries resolve through an alias (`more(1)` is `less(1)` on this host,
+# `free(3)` is `malloc(3)`, `setrlimit(2)` is `getrlimit(2)`), which
+# `accepted()` canonicalizes correctly — a key that looks like three pages
+# is sometimes one.
+
 # --- Intent, where the page uses different words -----------------------------
 # The cases the semantic half exists for. None of these intents share their
 # key vocabulary with the page that answers them.
@@ -31,12 +70,12 @@ stop my laptop going to sleep = caffeinate(8) pmset(1)
 find out which program is using a port = lsof(8) netstat(1)
 see what is taking up all my disk space = du(1) df(1)
 undo the last few commits but keep the changes = git-reset(1) git-revert(1)
-rewrite commit history before pushing = git-rebase(1) git-filter-branch(1)
+rewrite commit history before pushing = git-rebase(1) git-filter-branch(1) git-history(1)
 run something every few seconds and watch it change = watch(1)
 give up if a command takes too long = timeout(1) gtimeout(1)
 read a file as it is being written = tail(1)
-remove every trace of a directory without being asked = rm(1)
-copy a file and keep its timestamps = cp(1) rsync(1)
+remove every trace of a directory without being asked = rm(1) grm(1)
+copy a file and keep its timestamps = cp(1) rsync(1) install(1)
 turn a folder into a single file i can email = tar(1) zip(1) bsdtar(1)
 look inside an archive without unpacking it = tar(1) unzip(1) bsdtar(1)
 pick up a download where it left off = curl(1) wget(1)
@@ -93,21 +132,21 @@ get the current working directory from c = getcwd(3) chdir(2)
 map a file into memory = mmap(2)
 wait for a child process to exit = wait(2) waitpid(2) wait4(2)
 duplicate a file descriptor = dup(2) dup2(2)
-resolve a hostname to an ip address = getaddrinfo(3) gethostbyname(3)
+resolve a hostname to an ip address = getaddrinfo(3) gethostbyname(3) host(1) dig(1)
 set an option on a socket = setsockopt(2) getsockopt(2)
-convert a string to an integer and detect failure = strtol(3) strtoll(3)
+convert a string to an integer and detect failure = strtol(3) strtoll(3) strtonum(3)
 compare two strings ignoring case = strcasecmp(3)
 allocate memory on a given alignment = posix_memalign(3) aligned_alloc(3)
 write formatted output without overflowing the buffer = snprintf(3) printf(3)
 create a temporary file safely = mkstemp(3) mktemp(3)
 get the time with nanosecond resolution = clock_gettime(3) gettimeofday(2)
 take an exclusive lock on a file = flock(2) fcntl(2)
-walk the entries of a directory = readdir(3) opendir(3)
-turn a relative path into an absolute one = realpath(3)
+walk the entries of a directory = readdir(3) opendir(3) getdirentries(2)
+turn a relative path into an absolute one = realpath(3) grealpath(1)
 what do the error numbers in errno mean = errno(2) intro(2)
 what exit status should my program return = sysexits(3)
 install a handler for a signal = sigaction(2) signal(3)
 start a thread = pthread_create(3)
 replace the current process with another program = execve(2) execv(3)
 create a pipe between two processes = pipe(2)
-difference between a hard link and a symlink = ln(1) link(2) symlink(2)
+difference between a hard link and a symlink = ln(1) link(2) symlink(2) symlink(7)
