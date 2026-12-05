@@ -6394,6 +6394,678 @@ so it is not shipping untested. It does mean the §25 numbers rest entirely on
 a measurement harness with nothing checking the harness, which is the shape
 of error the answer-key audit already caught once.
 
+## 28. Two numbers the project had been asserting and not measuring
+
+§26.13 listed the cost of `force` as suspected and not verified, because
+timing it meant a pass over the live index. §26.1 established that
+`forget_environment`'s note and description are both wrong for a *discovered*
+manual and declined to rewrite them, because the case the tool now accepts —
+a registered tree — had never been measured either. Both are measured here.
+
+Everything below is build `b3165162a284` (`b316516`, main's tip), release,
+`--no-default-features --features man-embed/metal`, on a checkout with no ONNX
+weights, so `cfg(have_onnx_model)` is off and nothing is embedded:
+`man://index/stats` reports `embedding_model: null` and `semantic_recall:
+null` throughout. **Every figure in §28.1 therefore excludes embedding.** A
+build with weights embeds every chunk it writes and is slower by whatever that
+costs; §3.7.8 and §3.7.12 both put a re-embed of this corpus at two hours, and
+that term would dominate every number below. The live index was neither
+written to nor reindexed; all three passes went into a scratch directory under
+`/tmp`.
+
+### 28.1 The methodological error first, because it nearly went in as the answer
+
+The first run built 8,679 pages in 27.4 seconds, and I had it half-written up
+as the host's cold build before the page count stopped me: the live index has
+16,292. `MANPATH` is exported in the shell that spawned the server — set to
+four Xcode roots and nothing else — and `man_parser::discover` prefers
+`$MANPATH` over the `manpath` command, `discover.rs:48` before `discover.rs:50`.
+So the server walked 3 roots and built half a corpus, and `list_environments`
+showed 2 environments where the real host has 16. Nothing about the response
+said so. `duration_ms` was honest about the pass it had actually run.
+
+What caught it was comparing a count against a count I already had, which is
+the only reason to carry the corpus totals around in the first place. What did
+*not* catch it was reading the code: I had read `discover.rs` earlier in the
+same session, for a different question, and the precedence was right there.
+
+Redone with `MANPATH` set verbatim to the output of `env -u MANPATH manpath`
+— 19 roots, written to the result file with the timings so the scope of the
+measurement is recorded next to it. §10.5 says "this host's twenty roots";
+it is nineteen today.
+
+That run reproduces the live corpus exactly: **16,292 pages, 114,814 chunks,
+79,996 flag entries, 101,341 claims, 31,720 see-also edges, 16 environments**,
+the same counts the live index carries. Same host, same roots, the same
+numbers out — so what follows is the live index's own cost with the embedding
+term removed, not an analogue of it.
+
+### 28.2 What a forced reindex actually costs: about a minute
+
+One server process, one index directory, four `reindex_man_pages` calls in
+order. `duration_ms` is the server's own measurement; the wall column is the
+client's, around the whole call.
+
+| pass | report | wall | `duration_ms` |
+| --- | --- | --- | --- |
+| cold, into an empty directory | `indexed: 16292` | 56.8 s | 56,757 |
+| incremental, same roots, nothing changed | `skipped: 16292` | 4.8 s | 4,821 |
+| forced | `updated: 16292` | 61.5 s | 61,482 |
+| forced again | `updated: 16292` | 121.5 s | 121,472 |
+| forced a third time (sampled, §28.3) | `updated: 16292` | 91.8 s | 91,755 |
+| incremental, after all of that | `skipped: 16292` | 7.3 s | 7,267 |
+
+`pages`, `chunks`, `flag_entries`, `claims` and `see_also_edges` are identical
+after every one of those passes. A forced pass is idempotent in what it
+produces and not in what it costs.
+
+**Neither documented number is right, and the project already held the right
+one.** `ReindexParams.force` says "on this host a forced pass is a quarter of
+an hour against seconds". The "seconds" half is right — 4.8 s on a fresh
+index, 7.3 s on a grown one. The quarter of an hour is 15× the first forced
+pass and still 7× the slowest of the three. §10.5's "an hour" is 63× the
+cold build. And §3.7.8, at `DESIGN.md:992`, records a **lexical-only rebuild
+at "65 seconds against two hours for the embeddings"** — which is the
+measurement, recorded long before either caller-facing sentence was written
+and never carried forward into it.
+
+The agreement with that 65 seconds is in order of magnitude rather than exact,
+and the reason is worth stating: §3.7.8's lexical corpus was 266,659
+documents, where this one is 114,814 chunks plus 79,996 entry documents —
+§3.7.13 removed a seventh of the corpus as a second copy of the rest after
+§3.7.8 was written. Two different corpora, one minute each.
+
+So the two wrong sentences were both written against the *embedding* figure
+rather than the lexical one, in opposite directions and with different
+arithmetic errors. The honest conclusion is that **one number cannot be right
+for both builds**, which is §20's lesson in a new place: the cost a caller is
+told depends on what the process it is talking to was built with, and the
+process knows. `man://index/stats` already reports `embedding_model`, so the
+server can tell which it is; the doc string cannot.
+
+What the doc string should say, in the register of the one it replaces:
+
+```text
+/// Re-read and re-embed everything, rather than skipping files whose
+/// fingerprint and claims are unchanged. Slow by design, and how slow
+/// depends on this build: without the embedding model a forced pass over
+/// this host's 16,292 pages is about a minute against five seconds
+/// (DESIGN.md §28.2), and with it the re-embed dominates — §3.7.12 puts
+/// that at two hours. `man://index/stats` says which build this is.
+```
+
+And the comment inside `forget_environment` that cites the hour — "only a
+forced pass rebuilds them, which §10.5 puts at an hour on this host" — should
+cite §28.2's minute instead. For a *registered* tree that sentence is wrong
+twice over, for the reason §28.4 gives: no forced pass rebuilds anything
+there.
+
+Two further things the table says and the prose did not:
+
+- **A repeated forced pass is not free and not constant.** 61.5 s, then
+  121.5 s, then 91.8 s. Three points, non-monotone, so there is no trend here
+  to claim — but the first forced pass on a fresh index was the cheapest of
+  the three by a factor of two, and nothing in the corpus changed between
+  them. I did not find the cause and am not going to guess at one.
+- **The index grows on a forced pass.** Measured only across the third one:
+  390,676 KB before, 502,660 KB after, 505,112 KB after the incremental that
+  followed. 112 MB — 29% — added by a pass that changed no page, no chunk and
+  no claim. Whether the earlier two passes grew it the same way I did not
+  measure, so the single observation is all this is.
+
+### 28.3 Where the minute goes: the lexical index, then sqlite, then parsing
+
+`/usr/bin/sample`, 45 seconds at 10 ms, over the third forced pass (91.8 s),
+attributing each sample's self time to the nearest owning subsystem on its
+stack. 5,693 busy samples — about 56.9 thread-seconds inside a 45-second wall
+window, so the pass runs at roughly 1.3 cores.
+
+| | share of busy samples |
+| --- | --- |
+| tantivy, the lexical index | 45.0% |
+| sqlite, the prose store | 32.0% |
+| parsing — `man_parser` / `libmandoc` | 22.3% |
+| blake3, the content hash | 0.4% |
+| `man_index`'s own glue | 0.3% |
+
+The shape matters as much as the split. The pass is one orchestrating thread —
+the blocking task holding `ManIndex::reindex` — which was non-idle in 3,324 of
+its 3,327 samples, and *on that thread* the division is sqlite 55% against
+parsing 44%, with tantivy at 0.3%. tantivy's work is elsewhere: eight
+`thrd-tantivy-indexing` threads and a `merge_thread_0` running concurrently,
+2,563 samples between them.
+
+So **the answer to "parsing or the lexical index" is neither, taken alone.**
+The lexical index is the largest single share of CPU but it is off the
+critical path, done by threads the call does not wait on one at a time.
+sqlite is the smaller share and it *is* the critical path: it is the majority
+of the one thread that has to finish before the call returns. Parsing is the
+smallest of the three at 22%, which refutes the assumption I started with —
+that a pass over 16,292 roff files would be parse-bound.
+
+Two limits on that, stated rather than smoothed: a 45-second window over a
+92-second pass sees the middle and not the commit-heavy tail, so sqlite's
+share is if anything understated; and `sample`'s attribution is by nearest
+owning frame, which charges a blocking `pwrite` inside sqlite to sqlite rather
+than to the disk. It is a profile and not an accounting.
+
+### 28.4 Forgetting a registered tree: the two halves of the sentence are swapped
+
+A scratch index of my own, built by the released binary over stdio.
+`MANPATH` points at a one-page host tree (`gzip.1`); a second one-page tree
+holding only `widgetctl.1` is registered as `container`. The guest page's
+words — "frobnicate", "widgets", "appliance" — appear nowhere in the host
+tree, so a hit on them cannot be the host's manual answering by accident. The
+build reports `indexed: 2`; stats reports 2 pages, 7 chunks, 3 environments.
+
+Five questions, asked identically at every stage, and the responses as
+recorded:
+
+| | before forget | after forget | after incremental | after forced |
+| --- | --- | --- | --- | --- |
+| `search_man{frobnicate widgets appliance}` | ok, **0 hits** | ok, 0 hits | ok, 0 hits | ok, 0 hits |
+| same, `environment: "container"` | ok, **2 hits**, both `widgetctl` | **`-32602 no environment named container`** | `-32602` | `-32602` |
+| `get_man_section{widgetctl}` | `page_found: false` | `page_found: false` | `page_found: false` | `page_found: false` |
+| same, `environment: "container"` | `page_found: true` | `-32602` | `-32602` | `-32602` |
+| `lookup_flag{widgetctl, --frobnicate}` | `page_found: false` | `page_found: false` | `page_found: false` | `page_found: false` |
+| `man://index/stats` | 2 pages, 7 chunks, 3 envs | **2 pages, 7 chunks**, 2 envs | **1 page, 3 chunks**, 2 envs | 1 page, 3 chunks, 2 envs |
+
+The reindex reports along that row: incremental `{skipped: 1, removed: 1,
+dropped: 1, indexed: 0, updated: 0}`, then forced `{updated: 1, dropped: 0,
+removed: 0}`.
+
+Read the first column first, because it is the thing neither sentence accounts
+for. **Before the forget, a registered tree's pages were reachable only by
+naming the environment.** A default search does not see them, `get_man_section`
+with no `environment` does not resolve them, and `lookup_flag` does not either.
+That is the design working — a registered tree `extends` nothing (§10.5), so
+`host` never claims its pages — but it means the environment name is the whole
+of their reachability, and the tool is about to delete the name.
+
+So:
+
+- **"Its pages stay indexed until the next reindex" is true.** `man://index/stats`
+  reports 2 pages and 7 chunks immediately after the forget, unchanged.
+- **"…which is when they stop being reachable" is false.** They stop being
+  reachable at the moment of the call. Every route to them named the
+  environment, and the environment is gone: `-32602 no environment named
+  container`, on the same requests that returned two hits a moment earlier.
+- **And the reindex does the other thing.** The next incremental pass is when
+  they stop being *indexed*: `dropped: 1`, stats down to 1 page and 3 chunks.
+  The sentence has reachability and indexedness the wrong way round.
+
+The mechanism, for the record. `MetaStore::forget_environment` deletes the
+`environments` row and nothing else (`meta.rs:652`); claims, pages and chunks
+survive it, which is why stats does not move. A reindex then walks the
+discovered manpath plus every **registered** environment's roots
+(`lib.rs:507`), so the forgotten tree's roots are not in scope; its `files`
+rows are taken as gone, the page is left held by no file, and
+`sweep_unheld_pages` deletes it (`meta.rs:847`). That also explains the one
+field in the report that is mislabelled: `ReindexOut.removed` is documented as
+"Files that are no longer on disk", and this file is on disk — it was merely
+out of scope. One pass, one page, so the mislabel is visible here in a way it
+would not be on the host.
+
+**`force` has no restorative role here**, which is the sharpest difference
+from §26.1. In the discovered case a forced pass was the only way back, and
+that is what made the missing guard cost an hour. In the registered case the
+forced pass found nothing left to do — `dropped: 0, removed: 0` — because the
+incremental pass had already dropped the page. What *does* bring it back:
+re-register the same roots and run an ordinary incremental pass. Measured as a
+control, `register_environment` then `reindex_man_pages{}` → `{indexed: 1,
+skipped: 1}`, stats back to 2 pages and 7 chunks, and both the search and the
+section resolve again under `environment: "container"`. 973 ms on this
+two-page index; on the real host that is §28.2's 4.8-second incremental, not a
+minute and certainly not an hour.
+
+One more probe, in a separate run, because it bears on §26.2 from the other
+side: the page resource and both `chunk_uri`s the hits carried
+(`man://1/widgetctl/NAME`, `man://1/widgetctl/OPTIONS`) returned `-32002 no
+such manual resource` **before** the forget as well as after. The resource
+path is host-only, so a registered tree's pages were never reachable by URI at
+all. The forget changes nothing there, and §26.2's finding — that a
+`chunk_uri` from a registered environment reads the host's page — has this as
+its other half: when the host has no such page, it reads nothing.
+
+That probe is not reproducible on today's main, and the reason is the fix.
+§27 landed while this was being written: `chunk_uri` is now `Option<String>`
+and null whenever `environment` was sent, so a confined search hands back no
+URI for the probe to read. The observation above was made on build
+`b3165162a284`, which predates it. What it adds to §27 is a second argument
+for the same decision from a case §27 does not use: §26.2's complaint was that
+such a URI reads the *wrong* page, and this is the other outcome — the host
+has no page of that name, so the URI reads nothing and says `-32002`. Two
+different wrong answers from one missing field, which is what withdrawing the
+URI disposes of.
+
+### 28.5 The two sentences, to be pasted
+
+The note the tool returns on success. Current:
+`"forgotten; its pages stay indexed until the next reindex"`. It should be:
+
+```text
+forgotten; nothing resolves that name any more, so its pages are already
+unreachable, and the next reindex is when they leave the index
+```
+
+The tool's description. Current: "Forget a registered manual tree. Its pages
+stay indexed until the next reindex, which is when they stop being
+reachable." It should be:
+
+```text
+Forget a registered manual tree. The name stops resolving at once, and
+naming the environment was the only way to reach its pages, so they are
+unreachable from this call onwards; the next reindex is when they leave the
+index. Re-registering the same roots and reindexing brings them back.
+```
+
+The doc comment on `ForgetOut.note` carries the same error a third time —
+"Pages the forgotten environment claimed stay indexed until the next reindex,
+which is what this says" — and should say what the note now says: unreachable
+at once, out of the index at the next reindex (§28.4).
+
+No source file is touched on this branch; those three edits, the `force` doc
+string in §28.2 and the hour citation in `forget_environment`'s comment are
+left to be made where the source is being changed.
+
+### 28.6 Left standing, deliberately
+
+Three places in DESIGN.md now read wrong and are not rewritten here, because
+this document records corrections forward rather than editing its own history:
+
+- **`DESIGN.md:1480`**, §3.7.14: "costs seconds rather than the hour a
+  rebuild does". The seconds are right; the hour is a minute (§28.2).
+- **`DESIGN.md:2734`**, §10.5: "an hour spent proving that nothing on this
+  host's twenty roots moved". A minute, and nineteen roots. The *argument* —
+  that `reindex_man_pages` needs an `environment` because a registration
+  should not cost a full walk — survives the correction intact; a minute is
+  still a minute a caller did not ask for.
+- **§26.1**, `DESIGN.md:5761`: "On this host that is the expensive pass —
+  §10.5 says an hour — so the real cost of one call … is the manual, for an
+  hour." The finding stands and the price does not: a minute, and only for a
+  discovered manual, since §28.4 shows `force` restores nothing registered.
+
+### 28.7 What this did not settle
+
+- **The cost with weights on disk.** Every number in §28.2 and §28.3 excludes
+  embedding, and the one measurement the project has for that term is §3.7.8's
+  and §3.7.12's two hours, made on a different corpus before §3.7.13 removed a
+  seventh of it. Nobody has timed a forced pass on a build that embeds, and
+  that is the pass a shipped server actually runs. Until someone does, the
+  honest caller-facing sentence has to name both cases, which is what §28.2
+  proposes.
+- **Why the second forced pass took twice the first.** Three samples,
+  non-monotone, cause unknown.
+- **Whether the 112 MB a forced pass added is recovered.** I measured the
+  index directory across one forced pass and one incremental, and never
+  checked whether it settles, compacts, or grows without bound under repeated
+  forcing.
+- **The registered-tree measurement is a two-page index.** The reachability
+  findings in §28.4 are structural and do not depend on size, but
+  `removed: 1`, `dropped: 1` and the 973 ms are a two-page index's numbers and
+  nothing else. A registered tree with thousands of pages shares a content
+  fold with the host (§3.4), and I did not test a page the host *also* has,
+  where `forget_environment`'s own table entry in §10.5 — "pages shared with
+  another environment stay" — is the claim that would be under test.
+
+## 29. The URI that was readable and not injective
+
+§7 says a resource URI is "the thing an agent writes down and comes back
+to", and the server's own instructions say a search hit's `chunk_uri` reads
+back "that exact section" and "stays valid". §26.9 found that the server was
+emitting URIs it then refused to read, which is the narrowest possible
+failure of that promise: not a URI that resolves to the wrong thing, a URI
+that resolves to nothing, built by the same process that would not take it.
+
+### 29.1 Re-measured, and §26.9's number is right by accident
+
+§26.9 counted 961 chunks with a literal `_` in the heading and 189 with a
+`?`, "so about 1,150 of 114,814 chunks — 1.0%". The totals hold — 114,814
+chunks, and 961 and 189 exactly — but the arithmetic that produced 1,150 is
+an addition, and three chunks carry both characters, so the union of those
+two sets is 1,147. The figure 1,150 is nevertheless the right one, because
+two more characters collide and §26.9 did not count them. `#` is the URI
+fragment delimiter, and three chunks carry one: `pcre2pattern(3)`'s `UTS#18
+EXTENDED CHARACTER CLASSES`, and `PKCS#5 V1.5 AND PKCS#12 ALGORITHMS` and
+`COMPATIBILITY WITH PKCS#7 FORMAT` in the `1ssl` pages. `%` is the escape
+character any fix has to spend, and one chunk carries one —
+`NetAddr::IP::InetBase(3pm)`'s `%EXPORT_TAGS`, which is also in the `_` set.
+1,147 plus the three `#` headings is 1,150, or 1,016 of 6,693 distinct
+headings. An overcount of three cancelled against an undercount of three.
+Worth saying out loud, because the number was right and the reasoning behind
+it was not, and the two are not the same thing to trust next time.
+
+And a fifth character, which I counted as harmless and was wrong about. `/`
+is in 309 chunks' headings — `EXAMPLES/USAGE`, and `zshmodules(1)`'s
+`THE ZSH/STAT MODULE` and its 36 siblings — and it does round-trip untouched,
+because the parser reads the path with `splitn(3, '/')` and everything after
+the page name is the heading however many slashes it holds. I left it raw on
+exactly that argument, wrote the argument down, and §29.4 records what took
+it apart, which was this change's own instrument about a minute after it
+first ran on a real tree.
+With `/` escaped the colliding set is **1,446 chunks of 114,814 — 1.26%** —
+and 1,142 of 6,693 distinct headings.
+
+Nothing else needs care. `headings::squash` collapses whitespace runs, trims
+the ends and strips trailing `:.,;`, so no stored heading has a double space,
+an edge space or a trailing punctuation mark for the encoding to be careful
+with.
+
+One refinement of what the defect could do. §26.9 says a heading with a
+literal underscore "encodes to a URI that decodes to a different heading",
+and it does — but the different heading is never a *real* one. For a URI to
+come back as the wrong existing section, one page would have to carry two
+headings differing only in `_` against a space, `EXPORT_OK` beside
+`EXPORT OK`, and **no page in the index does**: of 16,292 pages, zero carry
+a pair the old scheme conflates. So the failure was always a refusal and
+never a plausible-looking answer, which is much the better of the two and is
+not something §26.9 could have known without checking. §29.4's run against
+the unfixed server says the same from the other side: 1,670 refusals and
+zero wrong sections.
+
+And one collision in a segment nobody was looking at. Of 15,746 distinct page
+names, **11 carry a space** — `Keychain Circle Notification(8)`, `Script
+Menu(8)`, and nine Metal Performance Shaders protocol pages called things
+like `MPSCNNConvolutionDataSource -p(3)`. The server emitted
+`man://8/Keychain Circle Notification/DESCRIPTION`, which this server reads
+back perfectly, because its parser splits on `/` and never looks at the rest,
+and which is not a URI. That is why the round trip §26.14 asked for would not
+have found it on its own, and it is the reason the instrument below asserts
+two separate things about every URI the server emits: that it reads back, and
+that it is a URI.
+
+### 29.2 The fix is one codec, and the readable scheme can be injective
+
+§26.9 proposed encoding only the characters that collide — `_` and `?` —
+rather than percent-encoding the whole heading, to keep the readability the
+comment in `resources.rs` was protecting, and said it "costs one line". The
+proposal is right and the costing is not, in a way that matters: escaping
+`_` and `?` alone is still not injective. If `_` becomes `%5F` and `%` is
+left to stand for itself, then the heading `A_B` and the heading `A%5FB` both
+encode to the segment `A%5FB`, and nothing can tell the decoder which it is
+holding. The escape character has to be escaped too, which is the third rule
+and not the second, and a heading carrying a `%` is what makes it concrete
+rather than theoretical: `NetAddr::IP::InetBase(3pm)`'s `%EXPORT_TAGS`.
+
+So the scheme is the one §26.9 wanted, with the missing third rule and two
+more for the characters that delimit something — space to `_`, and `_`, `%`,
+`?`, `#`, `/` percent-escaped. `EXIT_STATUS` still reads as it always did,
+`EXPORT_OK` is `EXPORT%5FOK`, `FURTHER QUESTIONS?` is
+`FURTHER_QUESTIONS%3F`, and `EXAMPLES/USAGE` is `EXAMPLES%2FUSAGE`. The
+readability §26.9 was defending is worth defending: 30,816 chunks have a
+space in the heading and every one of them stays legible, where percent-
+encoding the whole segment would have spent `%20` on all of them to solve a
+problem 1,446 of them have.
+
+The name segment is encoded by a different rule, and the reason is a
+measurement rather than a taste. 6,497 distinct page names carry a literal
+`_` and 11 carry a space. Reading `_` as a space in a name would therefore
+escape 6,497 names to buy readability in 11, which is the trade backwards.
+So in a name a space is `%20`, a `_` stands for itself, and the eleven names
+that need escaping are the ones that get it.
+
+The more important half of the fix is not the scheme at all. The encoding had
+**three** independent spellings, not the two §26.9 named: `man-index` built
+`chunk_uri`, `man-mcp-server` printed the `## Headings` list and parsed the
+URI back, and `man_parser::ManSectionChunk::uri` — the method whose doc
+comment calls itself "canonical" — spelled a third copy that only an example
+ever called. A scheme with three authors has no authority. Every site that
+writes a URI segment or reads one now calls `man_parser::uri` and spells
+nothing itself; it is in `man-parser` because that is the crate the other two
+depend on, and because the method already calling itself canonical lives
+there. This is the same fix §11.2 made for a bound a layer advertised
+and did not enforce, and the same one `resources.rs`'s own mime constants
+made for a type declared in one place and delivered from another: the thing
+that has to agree gets named once.
+
+### 29.3 The error keeps its code and loses its silence
+
+§26.9's other complaint was the error: `resource_not_found` for a URI the
+server had itself emitted, which invites the caller to go looking for a page
+that is not the problem, and §11.2 argued against exactly that elsewhere.
+
+The code is kept. §26.9's objection is about where the URI came from, and the
+answer to that is to stop emitting URIs that do not resolve, which the codec
+does; once no such URI exists, the code is simply correct — the resource
+named does not exist. A distinct code for "a URI I could not have meant"
+would be a way of apologising for the defect instead of fixing it, and it
+would have to be reported to callers that never saw one.
+
+What was actually missing is the only thing §11.2 ever asked an error for,
+which is that it say which half is wrong. One message served both "this host
+has no such page" and "this page has no such section", so a caller could not
+tell a manual it had not installed from a heading it had misspelled. They are
+two messages now, and the second lists the sections the page does have, in
+their encoded form, because the caller is holding a URI and the encoded form
+is the thing it can paste:
+
+```
+resources/read man://1/awkward/EXPORT_OK
+  -> ERR -32002: man://1/awkward/EXPORT_OK: awkward(1) has no such section;
+     it has NAME, DESCRIPTION, EXPORT%5FOK, FURTHER_QUESTIONS%3F,
+     UTS%2318_EXTENDED_CHARACTER_CLASSES, %25EXPORT%5FTAGS, EXAMPLES/USAGE,
+     100%25_COMPLETE
+```
+
+The list is capped at sixteen and says how many it left out, because a page
+can have a hundred headings and this is an error message, not a catalogue.
+
+That is also the whole migration path, and it is needed, because this change
+breaks URIs. A URI written down under the old scheme for any of the 1,016
+distinct headings carrying a `_`, `?`, `#` or `%` now decodes to a heading
+that does not exist, and nothing in this protocol versions a URI. The 139
+that carry a `/` are the exception and keep working, because the decoder
+leaves a raw `/` alone and `splitn(3, '/')` hands it the whole tail; the
+server simply stops *emitting* that spelling.
+
+The alternative was a decoder that falls
+back to the raw segment when the decoded heading misses, which would have
+kept `.../EXPORT_OK` working. It is rejected on §27.3's own ground: the
+meaning of a written-down URI would then depend on what the index happened to
+hold when it was read, and that is the single property §7 refused to give up
+and that §27.3 refused a better fix in order to keep. A URI that is right by
+coincidence is not a promise, and one whose meaning is decided by the corpus
+is worse than one that fails and says what to write.
+
+### 29.4 §26.14's instrument, and the half of it that cannot be a test
+
+§26.14 proposed the cheap generalisation: a round trip the server advertises
+should be tested as a round trip, over material the project already has —
+every labelled-set hit's `chunk_uri` read back, and every URI a page resource
+prints read back. "That is a property, not three instances."
+
+It is now in two places: two loops at the end of `tests/server.rs`, which run
+hermetically on every `cargo test`, and `examples/roundtrip.rs`, which runs
+the same two loops over a real manual tree when somebody asks it to. The test
+first.
+
+The fixture is a page carrying one section per collision class — each heading
+taken from the live index rather than invented, each body marked with a string
+that occurs nowhere else — plus a second page whose *name* carries a space.
+One loop searches for each marker and reads the hit's own `chunk_uri`; the
+other reads the page resource and reads every URI it printed. Both assert two
+things about each URI: that it comes back as the section it names, and that it
+contains no character the grammar spends elsewhere. The second assertion is
+what the spaced page name needed, and it is the general form of the lesson — a
+URI that reads back through the server that wrote it has only proved that the
+two halves agree, not that either is right.
+
+The test does **not** use the codec to work out what it expects. §26.9 exists
+because the only thing that had ever checked the two ends against each other
+was that the same hand wrote both, and a test that encoded the fixture's
+headings with the server's own encoder would reproduce that exactly: it would
+agree with the server however wrong both were. The headings and their markers
+are written out literally, from the fixture.
+
+The labelled-set half of §26.14's proposal cannot be a test, and is an
+example instead. `tests/server.rs` says in its first paragraph why its index
+is a two-page fixture: a test that needed a real corpus would pass on this
+machine and fail on a clean one, which is the same argument that keeps the
+embedding model out. The labelled set is answered by whatever manual the host
+carries, so it belongs where `eval` belongs. `man-mcp-server`'s new
+`examples/roundtrip.rs` takes manual roots, builds a scratch index, serves it
+over the real protocol and reads back every URI the server emits. Its probe
+queries come from an independent `man-parser` pass over the same files rather
+than from the index, and the page URIs it reads are hit URIs with the last
+segment removed, so the example spells no part of the encoding anywhere — a
+round trip checked against the encoder that wrote it proves only that two
+halves agree, which is how §26.9 survived four audits.
+
+Run over `/usr/share/man` it parses 2,796 pages, finds 893 headings carrying
+a character the grammar spends elsewhere, indexes 2,529 pages, then asks 112
+labelled and paraphrase intents as written and one
+`search_man{query: H, headings: [H]}` per colliding heading — which is the
+exact shape §26.9 used to reproduce the defect. 1,005 searches, 1,567 hit
+URIs read, and the page resource of each of the 328 pages touched plus all
+4,999 URIs those pages print:
+
+| | unfixed | this change |
+| --- | --- | --- |
+| not a URI | 13 | 0 |
+| more segments than the template has | 235 | 0 |
+| the server will not read what it wrote | 1,670 | 0 |
+| reads, and returns another section | 0 | 0 |
+| **total** | **1,918** | **0** |
+
+The ratio of refusals to URIs read is a property of the probe and not of
+ordinary traffic — the probes are aimed at exactly the colliding headings;
+§29.1's 1.26% is the figure for a caller that is not hunting. What the probe
+buys is reproduction at a scale a fixture cannot reach: most of the refusals
+are `postconf(5)`'s, whose headings are parameter names with their defaults
+in them (`MULTI_INSTANCE_DIRECTORIES_(DEFAULT:_EMPTY)`), and nobody would
+have invented that shape.
+
+**And the middle row is why the instrument was worth building.** It is not
+§26.9. §29.1 records that I measured `/`, judged it harmless because
+`splitn(3, '/')` reads it correctly, wrote the reasoning into the codec, and
+moved on. The first real-tree run came back with ten failures that looked
+like the server refusing its own page URIs — `man://1/zshall/THE_ZSH`,
+`man://5/vpnd//SERVERS/<SERVER%5FID>/L2TP` — and they were not the server.
+They were *the example*, which derived a page URI by dropping the last
+segment of a hit URI and so mis-split every heading containing a `/`. The
+bug was mine and the lesson was not: any consumer that reads one of these
+URIs by segment gets a page name and a heading that are not the ones in it,
+and a URI with four path segments does not match the three-segment template
+this server publishes. The server splitting it correctly proved only, once
+again, that the two halves agreed.
+
+So `/` is escaped, the example counts segments as well as characters, and
+`tests/server.rs` asserts the same arithmetic — a `man://` URI has at most
+four slashes. Escaping it costs nothing on the way in, which is the detail
+that settles it: a URI written down with a raw `/` still reads, because
+`splitn(3, '/')` hands the decoder the whole tail and the decoder leaves a
+raw `/` alone. 235 of the URIs this server emitted were the wrong shape, 296
+chunks' worth of them carry no other colliding character, and no part of the
+argument for leaving them survived contact with a corpus.
+
+The codec was also run once over the whole live index, below the server: all
+6,693 distinct headings and all 15,746 distinct page names encode to a valid
+URI segment, decode back to themselves, and collide with nothing — and 950 of
+those headings are ones the pair this replaces lost.
+
+Neither of those two runs is a guard: one is an example somebody has to
+invoke, the other was a one-off. What stands guard on every `cargo test` is
+an exhaustive property one layer down, in `man_parser::uri`. Every string of
+one, two and three characters over
+`{' ', '_', '%', '?', '#', '/', 'A', '2', 'F'}` — 819 of them — round-trips,
+and no two encode alike. The pair this replaces loses 235 of those 819. That
+is the assertion §26.9's defect would have failed, available without a corpus
+and without a server, and it is the one worth keeping, because the next
+character somebody puts in a heading is not in the live index yet.
+
+### 29.5 What this leaves
+
+* **The completions still disagree, and the file is not this branch's.**
+  `complete` in `man-mcp-server/src/lib.rs` serves the resource template's
+  `{heading}` argument and `get_man_section`'s `headings` argument from the
+  same list, so completing `man://{section}/{name}/{heading}` offers
+  `EXIT STATUS`, with a space in it, which cannot be pasted into the URI the
+  completion is for. `{name}` has it too, and offers `Script Menu`. It is a
+  fourth site that disagrees about the encoding — by applying none of it —
+  and it is §26.9 in the one path a client walks *before* it holds a URI to
+  read. It is not fixed here because another branch owns that file; the fix
+  is small now that there is a codec to call.
+* **Old URIs break** for 1,016 of the 1,142 colliding headings, as §29.3
+  says, and the only thing softening it is an error message. Nothing measures
+  how many URIs are written down anywhere, so there is no way to say what
+  that costs.
+* **The round trip is still only checked one way round.** The test and the
+  example both read back strings the server wrote. Neither builds a URI from
+  the *published template* the way a client with a URI-template library
+  would, which is the consumer the segment-count assertion stands in for.
+  The stand-in is three lines of arithmetic and it caught something real; it
+  is not the same as the thing.
+* **Non-ASCII is handled and not needed.** The codec escapes per UTF-8 byte
+  and a unit test checks that a multi-byte character reassembles. No live
+  heading or page name requires it, so that line of code is exercised only
+  by the test that was written for it — which is the §25.9 shape, at a size
+  where it is a note rather than a risk.
+* **The codec is below the cfg line**, which the three configurations
+  confirm: 274 tests pass with neither model, 287 with the encoder alone and
+  288 with both, against main's 264, 277 and 278. All ten added tests are
+  present in all three; clippy is 0 in all three.
+
+### 29.6 A number in §27.4, and two ways to get a configuration wrong
+
+§27.4 reports "277 tests with both models present and **277 with the reranker
+absent** — the two numbers are equal, so no test in the workspace exercises
+the cross-encoder". The two numbers cannot be equal. `mod minilm` is behind
+`#[cfg(have_rerank_model)]` and carries one test,
+`the_squash_is_bounded_monotonic_and_centred`, which landed in #5, three
+commits before §27 was written. `man-embed` is untouched by this change — a
+zero-line diff against `3af5534` — so its lib-test count is the same on both:
+20 with the encoder alone and 21 with both. Subtracting this change's ten
+from §29.5's measurements, main is 277 with the encoder alone and **278** with
+both.
+
+I first attributed that to the cargo trap below, which I had just hit myself,
+and the attribution was wrong. §27's author says what happened and it is
+simpler. Two of the three figures were summed by `awk` over the `^test
+result` lines; the third was summed by eye, and the line dropped was the last
+one, `1 passed`. That line is the one test behind `have_rerank_model`. The
+number left out of the sum was therefore the only piece of evidence against
+the inference the sum was being used to draw.
+
+The method failure is not arithmetic, and it is worth more than the number.
+A per-configuration total is a derived figure, and two of these were derived
+by a tool and one by a person, and then all three were published in a row
+looking alike. A table flattens the difference between a measured value and a
+remembered one, and invites equal trust in both. That is the same shape as
+§29.4's `/`: measured correctly, reasoned about correctly, and still wrong
+until something ran it. Two sessions, two days apart, in one document.
+
+And §27.4's conclusion survives in a sharper and less comfortable form than
+either of us first wrote. `the_squash_is_bounded_monotonic_and_centred`
+asserts that `sigmoid` is bounded, monotonic and centred, over 401 steps. It
+loads no weights, builds no model, and calls nothing in the forward pass;
+`MiniLmCrossEncoder` itself is constructed only by `eval` and `keyaudit`,
+both examples. So **no test exercises the cross-encoder's inference**, which
+is what §25's twelve rows rest on. "No test exercises the cross-encoder" was
+false as a statement about the test count and true as a statement about
+coverage, which is the least comfortable way to be wrong: the conclusion was
+right, the evidence offered for it was not, and correcting the evidence does
+not relieve anybody of the conclusion.
+
+§27 is left as written. §27.4 will be corrected in place on main once #10,
+#11 and #12 have landed, so the paragraph costs one commit rather than three
+rebases; it cites this subsection and this subsection cites it.
+
+Separately, and *not* the cause of the above, the three-configuration check
+turned up a trap of its own. **Symlinking a model directory into the
+weightless worktree does not make `build.rs` rerun.**
+`cargo::rerun-if-changed=models/…/model.onnx` names a path that does not
+exist yet, so there is no fingerprint to compare against; cargo keeps the
+build script fresh, replays its cached "is absent" warning, and the cfg stays
+off. Nothing fails. The run looks exactly like the one you meant to do,
+warning included, and that replayed warning is the only thing that says
+otherwise — which is how I caught it, having run the both-models
+configuration and got the encoder-only number. `cargo clean -p man-embed`
+between configurations is the fix; the thing to check afterwards is whether
+`Compiling man-embed` appears at all and which "is absent" warnings survive.
+It belongs here for §25.9's reason: six defects have shipped from code behind
+a cfg that everybody compiled and nobody tested, and this is a way to check
+all three configurations while testing two of them twice.
+
 ## 30. One sentence's worth of promise, and eleven structs
 
 §26 read the tool surface back from a client and produced fourteen findings.

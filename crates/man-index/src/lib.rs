@@ -1347,11 +1347,18 @@ impl ManIndex {
             }
             *seen += 1;
             hits.push(SearchHit {
+                // Built by `man_parser::uri` and nowhere else. This site
+                // and `man-mcp-server`'s parser each used to spell the
+                // encoding themselves, and §26.9 is the bill for that:
+                // `heading.replace(' ', "_")` against
+                // `raw.replace('_', " ")` is a round trip only for headings
+                // with no literal underscore, and 950 of the live index's
+                // 6,693 distinct headings have one.
                 chunk_uri: format!(
                     "man://{}/{}/{}",
                     row.section,
-                    row.page_name,
-                    row.heading.replace(' ', "_")
+                    man_parser::uri::encode_name(&row.page_name),
+                    man_parser::uri::encode_heading(&row.heading)
                 ),
                 chunk_id,
                 page_name: row.page_name.clone(),
