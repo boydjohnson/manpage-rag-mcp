@@ -5686,3 +5686,586 @@ every machine was configured the same way.
   the dead `flags` array, snippets not centred on the semantic hit,
   `may_have_more` always true, and `page_found: true` on a page that is not
   the one answered from.
+
+## 26. The surface, read back from a client again
+
+§24 found three defects by reading the published surface back from a client
+instead of reading its source, and called it the cheapest audit in this
+document. This section is that method applied to the whole tool surface
+rather than the resource path, by a session with the server's source in front
+of it but under instruction to believe nothing it had not driven. Every claim
+below is a response recorded from a real process over stdio.
+
+The build is `5f2b721afa92`, the live index (16,292 pages, 114,814 chunks,
+88,661 vectors), and **`semantic: false`** — this worktree has no ONNX
+weights, so the lexical half answered everything. Nothing here is a claim
+about ranking, which is the only thing the missing model changes. Two of the
+findings are *about* that flag.
+
+A note on the known list first, because one item on it is slightly wrong.
+`may_have_more` is not always `true`: it is `hits.len() == limit`, so it is
+`false` on any short or empty result. It is uninformative when the list is
+full, which is the case that matters and the case the complaint was about,
+but "always true" overstates it.
+
+### 26.1 `forget_environment` will forget one of the host's own manuals
+
+`register_environment` refuses to overwrite a discovered environment, with a
+bespoke error and a code comment calling the alternative "silent damage",
+because `trusted` decides whether a `.so` include may leave its tree (§3.3).
+`forget_environment` takes the same name with no guard at all. Its
+description says "Forget a **registered** manual tree."
+
+On a two-page scratch index whose discovered environment is `host`:
+
+```
+register_environment{name: "host", roots: [...]}
+  -> ERR -32602: host is one of this host's own manuals, discovered from
+     the manpath, and cannot be replaced by a registered tree.
+forget_environment{name: "host"}
+  -> {"forgotten": true,
+      "note": "forgotten; its pages stay indexed until the next reindex"}
+```
+
+What that one call costs, measured immediately afterwards — note that none of
+these requests names an environment:
+
+```
+search_man{query: "tar"}                  -> ERR -32602: no environment named host
+get_man_section{name: "tar"}              -> ERR -32602: no environment named host
+lookup_flag{name: "tar", flag: "-z"}      -> ERR -32602: no environment named host
+get_see_also{name: "tar"}                 -> ERR -32602: no environment named host
+resources/read man://1/tar                -> ERR         no environment named host
+resources/read man://index/stats          -> ok
+```
+
+Four tools, the page resource path, and the default resolution order. The
+error is `invalid_params`, which `index.rs` reserves for "things the caller
+can fix by sending something else" — and there is nothing to send: the
+parameter being complained about was never supplied. `man://index/stats` goes
+on reporting the page count while every query fails, which is the same
+"advertises a corpus it cannot serve" shape as §26.8 below.
+
+The note it returns is wrong in both halves. The pages do not "stay indexed
+until the next reindex": they are unreachable at once. And the next reindex
+does not restore them, because an incremental pass skips the files on their
+fingerprint and never re-asserts the environment's claims:
+
+```
+reindex_man_pages{paths: [root]}          -> {"skipped": 1, "indexed": 0, ...}
+search_man{query: "tar"}                  -> ok, 0 hits
+reindex_man_pages{paths: [root], force: true} -> {"updated": 2}
+search_man{query: "tar"}                  -> ok, 2 hits
+```
+
+Only `force` brings it back. On this host that is the expensive pass — §10.5
+says an hour — so the real cost of one call to a tool whose description
+promises it operates on registered trees is the manual, for an hour.
+
+The fix is the guard that already exists, moved: refuse a `Discovered`
+origin in `forget_environment` the way `register_environment` does, and say
+so in the same words. The description should also stop saying "registered"
+while the parameter accepts anything in `list_environments` — whose own
+description is "Every other tool takes one of these names."
+
+This is the worst thing on the surface and it is in the part of it the fewest
+callers touch, which is not a coincidence. The environment tools have four
+tests between them and three of those are about `register_environment`.
+
+### 26.2 A `chunk_uri` from a registered environment reads the host's page
+
+The instructions make two promises one paragraph apart:
+
+> Every search hit carries a `chunk_uri`. Reading it as a resource returns
+> that exact section, and the URI is worth keeping in your notes because it
+> stays valid.
+
+> ...a manual tree copied from another machine can be registered as one, so
+> `node(1)` from a container is never confused with `node(1)` here.
+
+They contradict each other, and the resource path breaks the second. A URI
+carries no environment — `resources.rs` passes `environment: None`
+unconditionally, and its module comment argues at length that this is right,
+because a URI whose meaning depends on an argument beside it is not worth
+writing down. The argument is sound. What is missing is the consequence:
+`search_man` with `environment` set still hands back a URI with no
+environment in it, and the schema still calls it "Resource URI for the chunk
+this hit came from, readable directly."
+
+Two scratch trees, each with a `tar.1`, one registered as `container`:
+
+```
+get_man_section{name: "tar", environment: "host"}
+  -> summary: "manipulate tape archives"
+get_man_section{name: "tar", environment: "container"}
+  -> summary: "FOREIGN tar from a container"
+
+search_man{query: "CONTAINER-ONLY", environment: "container"}
+  -> hits: [ {page_name: "tar", heading: "OPTIONS",
+              chunk_uri: "man://1/tar/OPTIONS"} ]
+```
+
+`CONTAINER-ONLY` appears in exactly one page in the index, so the hit is
+unambiguously the container's. Reading the URI it handed back:
+
+```
+resources/read man://1/tar/NAME        -> "tar - manipulate tape archives"
+resources/read man://1/tar/DESCRIPTION -> "The host's own tar."
+```
+
+No error. A plausible body. The wrong machine's manual. This is the only
+finding here that produces a confidently wrong answer rather than a missing
+or expensive one, and it defeats the single feature the environments
+mechanism exists to provide.
+
+The small fix is to stop promising the round trip: carry `environment` on the
+hit and leave `chunk_uri` null when the search was confined to a non-default
+environment. The better one is §24.2's own argument applied a second time —
+an environment in the *path* (`man://container/1/tar/OPTIONS`) still reads
+back the same string tomorrow, which is the property §7 refused to give up,
+and §24.2 already established that being *in* the URI is what distinguishes a
+legitimate parameter from one that belongs beside it. §7 refused `environment`
+as an argument; it did not consider it as a path segment.
+
+### 26.3 `lookup_flag` is the only unbounded tool, and the instructions call it the cheap one
+
+`tools.rs` opens with "Every response is bounded, and every bound says when
+it bit." The instructions say "When you know the page and the flag,
+`lookup_flag` is exact and cheaper than either."
+
+`FlagOut` has no budget parameter, no truncation field, and no cap on
+`exact`. `near` is capped at 8. The server bounds the speculative half of the
+answer and not the authoritative one. Measured against the live index:
+
+| call | `exact` | response |
+|---|---|---|
+| `tar --strip-components` | 1 | 382 chars |
+| `git -C` | 1 | 795 |
+| `find -exec` | 4 | 1,593 |
+| `diskutil APFS` | 1 | 29,032 |
+| `perlfunc LIST` | 42 | 53,218 |
+| `tmux -t` | 72 | 53,967 |
+| `java -XX` | **186** | **72,408** |
+
+72,408 characters is about 18,000 tokens, from the tool a caller was told to
+prefer because it is cheap, with nothing in the response saying it was large
+and no parameter available to have asked for less. `tmux -t` at 13,500 tokens
+is the one to worry about: it is an ordinary question an agent would ask.
+
+For scale, the two tools this one is advertised as cheaper than cannot do
+this. `get_man_section` stops at 40,000 characters of body and defaults to
+8,000; `search_man` stops at 20 snippets. The cheapest fix is the one the
+other page tool already has: take `max_chars`, clamp it to the same
+constants, and report it.
+
+### 26.4 The budget governs a minority of the bytes, and the truncation fields describe only that minority
+
+§24.3 argued that a response which applied a bound should say which bound it
+applied. The resource path now does. What neither path says is that the bound
+covers section bodies only — `available_headings`, `other_sections` and
+`see_also` are unbudgeted — so the fields are accurate about a small part of
+what arrives and silent about the rest. Reads at the smallest budget the
+server will accept:
+
+```
+man://1/perltoc?max_chars=200   ->    566 chars  meta{max_chars:200, truncated:false, omitted:0}
+man://1/tar?max_chars=200       ->  2,422 chars  meta{max_chars:200, truncated:false, omitted:0}
+man://1/zshall?max_chars=200    ->  9,797 chars  meta{max_chars:200, truncated:false, omitted:0}
+man://1/git?max_chars=200       -> 17,619 chars  meta{max_chars:200, truncated:true,  omitted:221}
+```
+
+`man://1/git` is the one to read twice. A caller asked for 200 characters,
+was told the bound applied and that 221 characters were omitted, and received
+17,619 — eighty-eight times its budget, with a truncation note accounting for
+1.3% of the overage. The same through the tool:
+
+```
+get_man_section{name: "zshall", max_chars: 200}
+  -> 10,525 chars of response; 34 chars of body; 170 available_headings;
+     60 see_also; truncated: false
+```
+
+`SectionParams.headings` says that returning the summary and the heading list
+"is what makes this tool safe to call on a page you have not seen." On
+`zshall(1)` that call costs 10,525 characters whatever `max_chars` is set to,
+and the knob that looks like it would bound it does not reach 99.7% of them.
+Either the budget should cover the whole response or the heading and see-also
+lists need their own bound; a caller cannot currently tell a bound from an
+absence here because the bound is real and governs almost nothing.
+
+### 26.5 The tool path does not say which budget it applied
+
+Separately from the above: `SectionOut` has no field naming the `max_chars`
+that was used, while the resource path puts `man-rag/max_chars` in `_meta`
+precisely because §24.3 argued it should. `search_man` echoes `limit` "after
+the default and the ceiling". `get_man_section` echoes nothing, and both ends
+of its clamp are silent:
+
+```
+max_chars: 0           -> body 194,    truncated: true,  omitted: 25,592
+max_chars: 200         -> body 194,    truncated: true,  omitted: 25,592
+max_chars: 40,000      -> body 25,786, truncated: false
+max_chars: 1,000,000,000 -> body 25,786, truncated: false
+```
+
+So §24 fixed the secondary door and left the primary one looser than it found
+the secondary — which is the inversion of §24.2's own complaint, that one
+body reachable through two doors had two budgets and the only way to learn
+the difference was to diff two responses. It still does, in the other
+direction. A caller that asks for 400,000 characters and gets `truncated:
+true` cannot tell whether its own budget or the server's ceiling did the
+cutting.
+
+The published schema makes this worse rather than better. `max_chars` is
+declared `{"minimum": 0}` with no maximum, and `limit` likewise; the real
+range is 200..=40,000 and 1..=20, and both ends are silently rewritten. The
+numbers are in the prose descriptions and absent from the machine-readable
+part, so a caller that validates against the schema sends legal values the
+server does not honour. §11.2's lesson is a bound advertised and not applied;
+this is a bound applied and not advertised, in the one place a program would
+look.
+
+### 26.6 §19 closed the parameter name and left the parameter value
+
+§19 added `deny_unknown_fields` so a misspelled parameter *name* could not be
+silently dropped, on the argument that "a rejected call is a bug report, and
+an ignored one is a wrong answer." It works, and the error is a good one:
+
+```
+search_man{query: "x", section: ["1"]}
+  -> isError: failed to deserialize parameters: unknown field `section`,
+     expected one of `query`, `sections`, `headings`, `limit`, `environment`
+```
+
+A misspelled parameter *value* is still ignored, in all three places one can
+be sent:
+
+```
+search_man{query: "...", sections: ["banana"]}   -> hits: [], no error
+search_man{query: "...", headings: ["NOSUCHHEADING"]} -> hits: [], no error
+search_man{query: "zzzzqqqxnothing"}             -> hits: [], no error
+get_man_section{name: "tar", headings: ["NOSUCHHEADING"]}
+  -> {page_found: true, sections: [], available_headings: [13 real ones]}
+get_man_section{name: "tar", headings: ["EXIT STATUS", "NOSUCHHEADING"]}
+  -> sections: [EXIT STATUS]        (no mention that the second went nowhere)
+get_man_section{name: "tar", section: "banana"}  -> page_found: false
+```
+
+Three distinct causes — a filter that excludes the answer, a filter that
+matches nothing anywhere, and a query with no match — produce byte-identical
+responses. `"banana"` parses as a `SectionFilter`, so the careful error
+message in `parse_sections` ("is not a section or section group") is close to
+unreachable; and a mistyped section turns into `page_found: false`, which
+`SectionOut` documents as meaning "the page is not installed here". A caller
+is told `tar` is not installed because it misspelled a section.
+
+§17 measured what a wrong filter costs and §17.4 concluded the index could
+notice but could not say so well enough to be worth it — but that was about
+*semantic* misdirection, needing the calibrated score §25 has now also
+failed to find. This needs no score. Whether `NOSUCHHEADING` occurs in the
+index at all is a lookup against 6,693 distinct headings, and whether
+`banana` is a section is a lookup against the 25 in `per_section`, which
+`man://index/stats` already publishes. "Your filter matched nothing in this
+index" and "your words matched nothing" are cheaply separable and currently
+are not separated. For the heading case the fix is smaller still: return the
+headings that were asked for and not found, which the response already has
+the data to compute.
+
+### 26.7 A mistyped path in a reindex empties the index, successfully
+
+`register_environment` validates its roots and refuses a path that is not a
+directory, with a good message (`/etc/hosts is not a directory`).
+`reindex_man_pages` validates `paths` not at all, and a path that is not
+there is read as "everything previously claimed here is gone". On a fresh
+index:
+
+```
+reindex_man_pages{paths: [root]}         -> {"indexed": 1}
+  stats.pages = 1   search_man{query:"tar"} = 2 hits
+
+reindex_man_pages{paths: ["/no/such/dir"]}
+  -> {"dropped": 1, "removed": 1, "indexed": 0, "failed": 0}
+  stats.pages = 0   search_man{query:"tar"} = 0 hits
+```
+
+No error, `isError` unset, `failed: 0`. The description says "Re-walk the
+manual and update the index. Incremental by default: unchanged files are
+skipped on their fingerprint"; nothing in it suggests that naming a path
+which does not exist deletes what was indexed under it. This one is
+recoverable by re-running with the right path — on the real host, at the cost
+of the walk — which is why it ranks below §26.1. The fix is the validation
+`register_environment` already performs on the same kind of argument.
+
+### 26.8 Three things that do not say which manual, or which process, answered
+
+Taken together these are one shape: the response does not name the thing that
+produced it. §20 made this argument for `build` and §24.5 records it as still
+open on the three page tools. The same argument reaches two more facts, and
+for `environment` it is stronger than it was for `build`, because two
+environments genuinely hold different text for the same `(name, section)`.
+
+**No response names the environment.** Top-level keys, recorded:
+
+```
+search_man       build, hits, limit, may_have_more, semantic
+get_man_section  page_found, page_name, section, summary, sections,
+                 available_headings, other_sections, see_also, truncated
+lookup_flag      page_found, exact, near
+get_see_also     page_found, refs
+```
+
+A response from `environment: "container"` is indistinguishable in shape and
+in content-free fields from a host response: `page_name: "tar"`, `section:
+"1"`, and nothing else. A caller holding a recorded answer cannot say which
+manual it came from, which is §20's complaint about builds with the variable
+that actually changes the text.
+
+**A registered environment that has not been walked answers `page_found:
+false`.** The documented meaning of that field is "this manual has no such
+page... the page is not installed here, which a caller needs to be able to
+act on." Immediately after a successful registration, before any reindex:
+
+```
+register_environment{name: "container", roots: [tree containing tar.1]} -> ok
+search_man{query: "tar compress", environment: "container"}  -> hits: []
+get_man_section{name: "tar", environment: "container"}       -> page_found: false
+lookup_flag{name: "tar", flag: "-z", environment: "container"} -> page_found: false
+```
+
+The page is installed there. §10.5 is explicit that "registering an
+environment does not index it" and the tool description says "It claims
+nothing until the next reindex" — so the fact is documented and the response
+asserts its opposite. Nothing distinguishes it: `list_environments` returns
+`name`, `roots`, `extends`, `trusted`, `origin` and no page count, and
+`man://index/stats` has no per-environment breakdown, so an environment that
+was never walked and one that was walked and has no such page are the same
+answer through every door. A page count per environment in
+`list_environments` would settle it in one field.
+
+**`man://index/stats` reports an embedding model and a recall this process
+cannot reproduce.** The listed description promises "the embedding model,
+measured semantic recall". From the same process, in the same minute:
+
+```
+search_man{...}.semantic  -> false
+man://index/stats         -> "embedding_model": "bge-small-en-v1.5",
+                             "semantic_recall": {"mean": 0.9387, "worst": 0.64,
+                                                 "probes": 32, "window": 50},
+                             "server_build": "5f2b721afa92"
+```
+
+Both stored values are read verbatim from `index_meta`, written whenever the
+index was last built. They are true statements about the stored vectors and
+misleading statements about the server answering. `search_man.semantic` is
+the only place a caller learns this process cannot embed, and the stats
+resource — the one §24.3 and §20 nominate as where a caller freezes a
+baseline — reports a 0.939 recall beside a `server_build` that did not
+measure it and, in this process, could not. A caller reading stats to decide
+whether to trust prose search is told to. `rerank_model` is published for
+exactly this reason, "so that a measurement taken with one attached can be
+attributed"; `semantic_recall` is the measurement, and it carries no
+attribution at all.
+
+### 26.9 The server emits URIs it refuses to read
+
+The `_`-for-space encoding has no escape, and the decoder replaces every `_`
+with a space unconditionally, so any heading containing a literal underscore
+encodes to a URI that decodes to a different heading. `?` is worse: it is
+consumed as the start of the query string before the heading is read.
+
+Reading the page resource for `NetAddr::IP::Lite(3pm)` — which prints a
+`## Headings` list of URIs for a caller to follow — and then following them:
+
+```
+man://3pm/NetAddr::IP::Lite/SEE_ALSO  -> ok (real heading is "SEE ALSO")
+man://3pm/NetAddr::IP::Lite/EXPORT_OK -> ERR -32002: no such manual resource
+```
+
+And through `search_man`, which is the path the instructions advertise:
+
+```
+search_man{query: "further questions mailing list",
+           headings: ["FURTHER QUESTIONS?"]}
+  -> chunk_uri: "man://3pm/DBIx::Class::Manual::FAQ/FURTHER_QUESTIONS?"
+resources/read that uri
+  -> ERR -32002: no such manual resource: man://3pm/.../FURTHER_QUESTIONS?
+```
+
+The server constructed that URI and then refused it. Counted against the live
+index: 961 chunks have a heading containing a literal `_` and 189 contain
+`?`, so about 1,150 of 114,814 chunks — 1.0% — carry a `chunk_uri` that is
+unreadable or resolves to a heading that does not exist. The two paths also
+disagree about what a heading is called, which is the part a caller trips
+over: `get_man_section{headings: ["EXPORT_OK"]}` returns the section and
+`headings: ["EXPORT OK"]` returns nothing, while the URI requires the
+opposite.
+
+The error is `resource_not_found`, and §11.2's reasoning against that choice
+applies with force here: it invites the caller to go looking for the page,
+and there is nothing for it to find or fix, because the URI was the server's
+own. Percent-encoding the heading would fix both at the cost of the
+readability the comment in `resources.rs` is protecting; encoding only the
+characters that collide (`_` and `?`) keeps that and costs one line.
+
+### 26.10 Two dead fields, one of them the field that burned a caller
+
+**`score` has no description.** The published `outputSchema` for `search_man`
+documents `build` in 705 characters, `may_have_more` in 201 and `semantic` in
+193. `score` is `{"format": "float", "type": "number"}`. §18.3 established
+that `score_weight` is `0.0`, that the number is rank-derived throughout,
+that comparing it between queries is meaningless, and that a caller had
+already tried to use it as a confidence gate and been misled. That caller's
+mistake is still available to the next one, in the one field with nothing
+said about it, in a schema whose longest entry explains a past incident with
+build attribution. One sentence — "rank-derived; not a confidence, and not
+comparable between queries (§18.3)" — costs less than what `build` already
+spends.
+
+**Completions' `total` cannot do the job its comment assigns it.** `lib.rs`
+says the limit exists because "the protocol allows a `total` beside the
+values, so a caller can tell a truncated list from an exhaustive one", and
+then sets `total = offered.len()`. Measured:
+
+```
+complete name=""      -> values: 50, total: 50, hasMore: true
+complete name="git"   -> values: 50, total: 50, hasMore: true
+complete name="qqqzzz"-> values:  0, total:  0, hasMore: false
+```
+
+`total` is always the number returned, so a caller reading it concludes there
+are exactly 50 page names in a 16,292-page manual. `hasMore` carries the
+whole signal. The code already fetches `COMPLETION_LIMIT + 1` to know whether
+more exist, so it has the information to make `total` either honest or absent
+— and absent is better than a number that is always the length of the list
+beside it. This is the same shape as `may_have_more` on the known list, and
+the same shape as §24's family: stated in the comment, not done in the code.
+
+### 26.11 Every payload crosses the wire twice
+
+`rmcp`'s `Json<T>` serialises the result into both `content` (as a text block)
+and `structuredContent`. Recorded lengths, and the text block parsed and
+compared to the structured object:
+
+```
+search_man        text 873   structured 893   identical: true
+get_man_section   text 3,562 structured 3,562 identical: true
+lookup_flag       text 382   structured 382   identical: true
+get_see_also      text 3,126 structured 3,126 identical: true
+list_environments text 3,473 structured 3,473 identical: true
+```
+
+So `lookup_flag{name: "java", flag: "-XX"}` from §26.3 is about 145,000
+characters on the wire, not 72,000.
+
+I ranked this first when I found it and I was wrong, and the correction is
+worth recording because it is the kind of mistake this document asks for.
+Whether a caller pays *tokens* twice depends entirely on its client, and the
+one I had to hand does not: the same server registered as a connector in this
+session surfaces the text block alone. So this is a doubling of bytes on a
+local pipe, which costs nothing anybody will notice, and not a doubling of
+context. Ranked last for that reason.
+
+It does leave one observation standing. `EnvironmentsOut` exists — a wrapper
+struct around a `Vec` — because "`Json<Vec<T>>` publishes no output schema
+and reaches the caller as a text block instead of `structuredContent`. One
+field is the price of being machine-readable." The client I measured ignores
+`structuredContent` entirely and reads the text block, and never shows the
+`outputSchema` to the model at all: 8,730 of the 14,907 characters of
+`tools/list`, 59%, are output schemas that at least one real caller does not
+put in front of the thing making the decision. The field is still worth its
+price for a client that does read it. It is worth knowing that the careful
+machine-readable half of every response may be the half nobody reads.
+
+### 26.12 What was checked and found sound
+
+Stated because a critique that lists only defects misrepresents the surface,
+and because these were the places I most expected to find something.
+
+* **An unknown environment is a clean refusal, everywhere.** `search_man`,
+  `get_man_section`, `lookup_flag`, `get_see_also` and `reindex_man_pages`
+  all return `-32602 no environment named no-such-env`. §19's failure mode
+  does not recur here.
+* **`deny_unknown_fields` works and the error names the alternatives**, which
+  is better than most of this surface's prose.
+* **`register_environment`'s validation is good**: an empty `roots`, a
+  missing directory and a file where a directory was expected are three
+  distinct, specific refusals.
+* **The resource path keeps `invalid_params` and `resource_not_found`
+  apart**, exactly as §11.2 and the `bad_query` comment intend:
+  `?maxchars=99` and `?max_chars=abc` name the offending parameter and the
+  one that is taken, `man://index/stats?x=1` says it takes none, and
+  `http://example.invalid/tar` is a resource that does not exist rather than
+  a parameter spelled wrong.
+* **`search_man` echoes the `limit` it applied**, so the ceiling is
+  discoverable from one response. It is the only bound on the surface that
+  is.
+* **An empty or whitespace query is refused** with "the query has no
+  searchable terms".
+
+### 26.13 Suspected and not verified
+
+* **The cost of `force`.** `ReindexParams.force` tells a caller "on this host
+  a forced pass is a quarter of an hour against seconds". §10.5 puts the full
+  walk at an hour. Both numbers are this project's; they disagree by about
+  4×, and the caller-facing one is the smaller. I did not time either — a
+  forced pass over the live index is the thing I was told not to run — so
+  this is a documented inconsistency rather than a measurement, and which
+  number is right is open.
+* **`#` in a heading.** Three chunks have one (`COMPATIBILITY WITH PKCS#7
+  FORMAT`). The server does not split on `#`, so it should pass through, but
+  a client that normalises URIs would strip it as a fragment before the
+  server saw it. I could not produce a search hit on that heading to test the
+  round trip, and I did not test a URI-normalising client.
+* **`chunk_uri` is per heading, not per chunk.** 159 `(page, heading)` pairs
+  hold more than one chunk, 358 chunks in all — `zshall(1) DESCRIPTION` has
+  11, all sharing `man://1/zshall/DESCRIPTION`. The field name and its
+  description ("the chunk this hit came from") are wrong for 0.3% of chunks,
+  and §5.3.1 caps a page at two chunks per response so a collision within one
+  response is rarer still. I never observed one. Noted, not ranked.
+* **`lookup_flag{flag: ""}`** returns `page_found: true, exact: [], near: []`
+  rather than refusing. It should be `invalid_params`, but I could not
+  construct a case where a caller reaches it by accident rather than by
+  probing.
+* **A dangling `extends`.** On my scratch index, `list_environments` returned
+  an environment with `extends: "system"` while no environment named `system`
+  was in the list it had just returned. This came out of manpath discovery
+  reading my shell environment, so I cannot say whether it occurs on a real
+  host, and I did not check the live index's 16 environments for it.
+
+### 26.14 What this says about where the defects were
+
+§24.4 concluded that the three resource defects survived four rounds of audit
+because every instrument pointed at the answer and nothing was looking at the
+catalogue, the parameter grammar or the metadata. That holds here, with one
+addition: the defects cluster where the *tests* are, inversely.
+
+`tests/server.rs` has 24 tests and they are good ones — they caught §11.2's
+whole family and they assert on the published surface rather than on the
+server's own types. Four of the 24 touch the environment tools, and three of
+those four are about `register_environment`, the one environment tool with a
+real guard. `forget_environment` has two assertions, both on a registered
+tree: `forgotten: true`, then `false` when it is forgotten again. §26.1 is
+directly behind them, in the case nobody wrote down.
+
+The same inversion holds for the bounds, and one test shows the mechanism
+precisely. `a_section_body_is_bounded_and_says_so` checks the floor, checks
+that truncation is reported, checks the cut lands on a word, and then checks
+that five headings do not buy five budgets — by summing
+`section["body"].chars().count()` across the response. That is the right
+assertion for the claim it is making, and it is the reason §26.4 went unseen:
+the test measures the bytes the budget governs, which is the half the budget
+is honest about. `available_headings` and `see_also` sit in the same response
+object and no test has ever measured them. `lookup_flag`, which has no bound
+at all, has no bound test either.
+
+And §26.9 sits in the one place nothing could have caught it from inside: the
+server generates a URI and the server consumes a URI, and no test ever fed
+the output of the first to the second on a heading that was not `EXIT
+STATUS`.
+
+That last one is the cheap generalisation available here, and it is the same
+shape as §24's: a round trip the server advertises should be tested as a
+round trip. Take the `chunk_uri` of every hit a labelled-set query produces
+and read it; take every URI a page resource prints in its `## Headings` list
+and read it. That is a property, not three instances, and it is one loop over
+material the project already has.
