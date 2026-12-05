@@ -20,9 +20,13 @@ pub use index::Index;
 
 /// How many completions to offer for a page name or a heading.
 ///
-/// A completion request is a keystroke's worth of help, not a search. The
-/// protocol allows a `total` beside the values, so a caller can tell a
-/// truncated list from an exhaustive one.
+/// A completion request is a keystroke's worth of help, not a search. One
+/// more than this is asked of the index, so a full list is evidence of more
+/// rather than a coincidence, and that is what `hasMore` reports.
+///
+/// The protocol's `total` is the count of *every* option, not of the ones in
+/// this response, so this server can only state it when the list is
+/// exhaustive — see [`ManServer::complete`].
 const COMPLETION_LIMIT: usize = 50;
 
 #[derive(Clone)]
@@ -143,8 +147,22 @@ impl ServerHandler for ManServer {
         // evidence of more rather than a coincidence.
         let has_more = values.len() > COMPLETION_LIMIT;
         let offered: Vec<String> = values.into_iter().take(COMPLETION_LIMIT).collect();
-        let total = offered.len() as u32;
-        let completion = CompletionInfo::with_pagination(offered, Some(total), has_more)
+        // `total` is sent only when this list is the whole of what matched,
+        // which is the only case the server knows it.
+        //
+        // It used to be `offered.len()` unconditionally, so it was always
+        // the length of the list beside it: §26.10 measured `name: ""`
+        // returning `values: 50, total: 50, hasMore: true`, from which a
+        // caller concludes there are fifty page names in a 16,292-page
+        // manual. The retrievers are asked for `COMPLETION_LIMIT + 1` and
+        // never learn the size of what they did not return, so there is no
+        // honest number to put there — and absent is better than a wrong
+        // one, because the protocol defines an omitted `total` as unknown
+        // and a present one as the count of every option. `hasMore` carried
+        // the whole signal before this and still does; what is new is that
+        // a `total` that *is* present now means something.
+        let total = (!has_more).then(|| offered.len() as u32);
+        let completion = CompletionInfo::with_pagination(offered, total, has_more)
             .map_err(|error| ErrorData::internal_error(error, None))?;
         Ok(CompleteResult::new(completion))
     }

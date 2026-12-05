@@ -115,6 +115,17 @@ pub struct SearchHitOut {
     pub heading: String,
     /// Flags documented in this chunk, when it documents any.
     pub flags: Vec<String>,
+    /// Rank-derived, and **not a confidence**: not comparable between
+    /// queries, and not a threshold to gate on.
+    ///
+    /// DESIGN.md §18.3 is why this sentence is here. `score_weight` is
+    /// `0.0`, so the number is reciprocal-rank throughout — it says where
+    /// this hit came in the list beside it and nothing about whether the
+    /// list is any good. A caller had already read it as a confidence and
+    /// been misled, and it was the one field in this schema with no
+    /// description at all (§26.10), beside a `build` that spends 705
+    /// characters explaining a past incident. Use the order, and `semantic`
+    /// below for whether the prose half answered.
     pub score: f32,
     /// Resource URI for the chunk this hit came from, readable directly —
     /// and **null when the search named an environment**, because then there

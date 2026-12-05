@@ -1495,3 +1495,65 @@ async fn reindexing_through_the_tool_reports_what_it_did() -> anyhow::Result<()>
     );
     Ok(())
 }
+
+/// A fixture page under a given name, for the tests that need many of them.
+///
+/// `.Dd` and `.Os` are not decoration: without them the parser does not take
+/// the page, which the `CONTAINER_TAR` comment above records costing a
+/// failing run to learn.
+fn fixture_page(name: &str) -> String {
+    format!(
+        ".Dd January 1, 2024\n.Dt {upper} 1\n.Os\n.Sh NAME\n.Nm {name}\n\
+         .Nd a fixture page\n.Sh DESCRIPTION\nNothing to see here.\n",
+        upper = name.to_uppercase(),
+    )
+}
+
+#[tokio::test]
+async fn a_completion_list_that_was_cut_short_states_no_total() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    // Sixty page names sharing a prefix, so one keystroke's worth of help
+    // has more candidates than a completion response may carry. Fifty is
+    // the server's limit and it asks the index for fifty-one, so sixty is
+    // comfortably past the edge rather than on it.
+    for n in 0..60 {
+        let name = format!("widget{n:02}");
+        std::fs::write(
+            served.root.join(format!("man1/{name}.1")),
+            fixture_page(&name),
+        )?;
+    }
+    let root = served.root.to_string_lossy().into_owned();
+    served
+        .ok("reindex_man_pages", json!({ "paths": [root] }))
+        .await?;
+
+    let cut = served
+        .client
+        .complete_resource_argument("man://{section}/{name}", "name", "widget", None)
+        .await?;
+    assert_eq!(cut.values.len(), 50, "the limit was not applied: {cut:?}");
+    assert_eq!(cut.has_more, Some(true), "{cut:?}");
+    // The protocol's `total` is the count of every option, not of the ones
+    // in this response. The server does not know it here — it asked for
+    // fifty-one and got fifty-one — so it must not state one. It used to
+    // state `offered.len()`, which told a caller there were exactly fifty
+    // pages beginning with `widget` when there are sixty (DESIGN.md §26.10).
+    assert_eq!(
+        cut.total, None,
+        "a truncated list claimed a total of {:?}",
+        cut.total
+    );
+
+    // And where the list *is* exhaustive the count is known, so it is sent:
+    // an absent `total` has to mean "unknown" for a present one to mean
+    // anything.
+    let whole = served
+        .client
+        .complete_resource_argument("man://{section}/{name}", "name", "ta", None)
+        .await?;
+    assert_eq!(whole.values, vec!["tar".to_string()], "{whole:?}");
+    assert_eq!(whole.has_more, Some(false), "{whole:?}");
+    assert_eq!(whole.total, Some(1), "{whole:?}");
+    Ok(())
+}
