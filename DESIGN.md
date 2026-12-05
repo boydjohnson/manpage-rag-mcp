@@ -6269,3 +6269,127 @@ round trip. Take the `chunk_uri` of every hit a labelled-set query produces
 and read it; take every URI a page resource prints in its `## Headings` list
 and read it. That is a property, not three instances, and it is one loop over
 material the project already has.
+
+## 27. The round trip that could not be kept
+
+§26.2 found the server making two promises that cannot both hold. One
+paragraph of its own instructions says a search hit's `chunk_uri` "stays
+valid" and reads back "that exact section". Another says a registered tree
+means `node(1)` from a container "is never confused with `node(1)` here". A
+URI carries no environment, so a hit from a registered tree handed back a URI
+that read the host's page — no error, a plausible body, the wrong machine's
+manual.
+
+This is the fix, and the interesting part is the fix that was recommended and
+could not be made.
+
+### 27.1 The defect, reproduced in the suite
+
+The new test builds a second tree whose `DESCRIPTION` holds a string in no
+other fixture, registers it as `container`, and searches that environment for
+it. Run against the unfixed server, the response is:
+
+```
+search_man{query: "CONTAINERONLYMARKER", environment: "container"}
+  -> hits: [ { page_name: "tar", heading: "DESCRIPTION",
+               chunk_uri: "man://1/tar/DESCRIPTION",
+               snippet: "CONTAINERONLYMARKER lives only in this tree." } ]
+```
+
+The snippet is the container's; `CONTAINERONLYMARKER` exists nowhere else.
+The URI is the host's. There is nothing in the response that distinguishes
+the two, which is §26.2 exactly, now captured as a failing assertion rather
+than a paragraph.
+
+### 27.2 What was done
+
+`chunk_uri` is now `Option<String>` and is **null whenever `environment` was
+sent**, and `SearchOut` carries an `environment` field echoing what was
+asked. The round trip is no longer offered where it cannot be kept.
+
+The rule is deliberately blunter than it could be. A caller naming an
+environment that the default resolution order would have reached anyway gets
+no URI either, which loses a URI that would in fact have been correct. The
+alternative is to compare the named environment against whatever `None`
+resolves to and offer the URI when they agree — but then the field's presence
+depends on a coincidence between an argument and the host's configuration,
+and a contract that holds by coincidence is not one. §26.2's own phrasing is
+the test: a URI that is right by accident is not a promise.
+
+The echoed `environment` is §26.8's argument for the one tool this change
+touches. §26.8 is about `build`'s argument reaching a variable that actually
+changes the text: two environments hold different prose for the same
+`(name, section)`, so a recorded answer that does not say which manual
+produced it cannot be checked later. It is echoed rather than resolved — the
+caller's argument back, not a claim about which of the host's own trees
+answered when the argument was absent, which the retrievers do not report.
+The other three tools still say nothing, and that half of §26.8 is open.
+
+The server's own instructions said "Every search hit carries a
+`chunk_uri`", which is now false, and recommended keeping the URI without
+saying when it is safe to. §26.2's defect was found *in that paragraph*, by
+reading it against the one three paragraphs below about `node(1)` from a
+container, so leaving it unchanged while changing the code would have left
+the contradiction in the only place a client actually reads. It now says a
+hit carries a URI when the search named no environment, and that a confined
+search gets none rather than one that reads the host's page.
+
+### 27.3 The better fix is not available, and the grammar says why
+
+§26.2 recommended a second, better fix: put the environment in the *path*,
+`man://container/1/tar/OPTIONS`, on §24.2's argument that being *in* the URI
+is what separates a legitimate parameter from one that belongs beside it.
+§7 refused `environment` as an argument and never considered it as a segment.
+The reasoning is sound and the conclusion does not survive contact with the
+parser.
+
+The grammar is `man://{section}/{name}` and `man://{section}/{name}/{heading}`,
+read with `splitn(3, '/')`. An environment-first form would be
+`man://{env}/{section}/{name}` — also three segments. Deciding between them
+means asking whether the first segment is a section, and `SectionFilter`'s
+`FromStr` cannot be asked:
+
+```rust
+if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
+    return Ok(Self::Group(trimmed.parse()?));
+}
+Ok(Self::Exact(Section::new(trimmed)))
+```
+
+It never fails. Every string is a section — `3pm` and `n` are real ones, so it
+has to be permissive. `man://container/1/tar` therefore parses today as
+section `container`, page `1`, heading `tar`, and parses *successfully*. The
+two forms are not ambiguous in the sense of being hard to tell apart; they are
+indistinguishable.
+
+Any disambiguation would have to come from outside the string — try it as a
+section, and if the index holds no such section try it as an environment —
+which makes the meaning of a written-down URI depend on what is registered at
+the moment it is read. That is the one property §7 refused to give up, so the
+better fix is not a small change to the grammar; it is a different grammar,
+and it would change every URI already written down. Worth doing on purpose if
+it is ever done, and not as a side effect of this.
+
+### 27.4 What this leaves
+
+* §26.8's other half: `get_man_section`, `lookup_flag` and `get_see_also`
+  still do not say which manual or which build answered.
+* A caller that wants a durable reference *into* a registered tree still has
+  none. The tools take the name, so the pages are reachable; nothing is
+  writable-down. Whether that matters depends on whether anyone keeps notes
+  about a container's manual, which nothing here measures.
+* The test is a single pair of trees. It proves the promise is withdrawn and
+  that the default path still keeps it, including a real read of the URI it
+  returns, because a fix that quietly stopped offering URIs at all would pass
+  the first half alone. It does not prove anything about three or more
+  environments, which nothing in the suite exercises.
+
+Verifying this across the three build configurations turned up something
+unrelated and worth writing down. The suite runs 277 tests with both models
+present and **277 with the reranker absent** — the two numbers are equal, so
+no test in the workspace exercises the cross-encoder. Its only caller is
+`eval --rerank`, an example. That is defensible while `NoReranking` is the
+default (§25) and the code is behind `have_rerank_model`: it is not shipped,
+so it is not shipping untested. It does mean the §25 numbers rest entirely on
+a measurement harness with nothing checking the harness, which is the shape
+of error the answer-key audit already caught once.
