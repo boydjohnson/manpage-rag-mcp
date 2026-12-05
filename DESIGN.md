@@ -6768,6 +6768,14 @@ subject is the registered case. A clause naming §28.4's `dropped: 0` is the
 difference between a true sentence and one a reader can carry into the case
 where it is false.
 
+That last sentence is also what happened here, and the session that offered
+the correction said so first. The message carrying §28.4's registered
+measurement into the discovered guard had, one message earlier, warned this
+change against exactly that: against lifting §28.4's quoted replacements
+instead of reading the section, on the grounds that the sentence is wrong in
+a way a quote would not show. The warning and the error travelled together,
+and the error was the one the warning was about — see §30.11.
+
 The part §28 could not contribute is a test, and §26.14 is why it is worth
 having: it observed that `forget_environment` carried two assertions and
 that §26.1 sat directly behind them, in the case nobody wrote down. The new
@@ -6875,37 +6883,74 @@ the expected result and also a weak one: none of them touches the embedding
 path, so the three numbers moving together says only that nothing was
 broken under a `cfg`, not that anything was exercised.
 
-**And §27's reading of these numbers was wrong, which the table shows and
-nothing else would have.** §27 recorded "277 tests with both models present
-and **277** with the reranker absent — the two numbers are equal, so no test
-in the workspace exercises the cross-encoder". They are not equal. They
-differ by one, on main as on this branch, and the test is
-`minilm::tests::the_squash_is_bounded_monotonic_and_centred`.
+**§27.4's reading of these numbers was wrong, and the correction is worth
+less than what it leaves standing.** §27.4 recorded "277 tests with both
+models present and **277** with the reranker absent — the two numbers are
+equal, so no test in the workspace exercises the cross-encoder". They are
+not equal: 278 against 277, on main as on this branch.
 
-§27's conclusion survives the correction and its evidence does not. That
-test asserts that `sigmoid` is bounded, monotonic and centred, over 401
-points on a six-line function; it loads no weights and runs no inference,
-and it would pass identically on a machine that has never seen the model.
-It is behind `have_rerank_model` only because the whole `minilm` module is,
-so its unit tests go with it. So **one** test is gated on the reranker's
-presence and **nothing** exercises the cross-encoder, which is what §27
-meant — but it was read off two numbers that happened to be wrong, and a
-reader checking §27 against the suite today would find the arithmetic does
-not hold and have no way to know which half of the claim failed.
+The cause is hand arithmetic and nothing else, which is worth stating
+because the paragraph below is a different way to get one of these numbers
+wrong and sits next to this one. That session summed its fifteen `^test
+result` lines by eye and dropped the last, a `1 passed` — and that one line
+is `minilm::tests::the_squash_is_bounded_monotonic_and_centred`, the only
+test behind `have_rerank_model`. So **the line it failed to add was the only
+evidence against the inference it then drew from the sum.** Its other two
+configurations were summed with `awk` and are sound, which is why the triple
+read 264/277/277 with the error in exactly one cell. It has since re-run
+that configuration with `awk` and reports 278, so the correction is measured
+twice by two sessions that did not share a method.
 
-This is §28.1's lesson in a second place: what caught it was comparing a
-count against a count, and what did not catch it was that both sessions had
-read the code. §30.9's first entry is the same shape, unresolved.
+**§27.4 was false as a claim about the test count and true as a claim about
+coverage, and the second half is the one that matters.** The gated test
+asserts that `sigmoid` is bounded, monotonic and centred over 401 points of
+a six-line function; it loads no weights, builds no model and touches
+nothing in the forward pass, and it would pass identically on a machine that
+has never seen `ms-marco-MiniLM-L-6-v2`. It is behind `have_rerank_model`
+only because the whole `minilm` module is, so its unit tests go with it.
 
-One practical note for anyone measuring these three configurations again.
+Checked here rather than inherited, because §27.4's sentence is broader than
+what is true, and the two halves it runs together have different risks.
+**Reranking as a mechanism is tested**, and tested well:
+`man-index/tests/index.rs` drives `with_reranker` through a hand-written
+`Judge` stub whose `model_id` is `"test-judge"`, returning canned judgments,
+and it covers the reordering and the case worth having — a candidate the
+reranker declines to judge survives in the fused order rather than
+vanishing. **The cross-encoder's inference is tested by nothing**, and the
+construction sites say why it cannot be reached by accident either.
+`MiniLmCrossEncoder::new` is called in exactly four places: twice in
+`examples/eval.rs`, once in `examples/keyaudit.rs`, and once in
+`open_reranker` in `man-embed/src/lib.rs` — and `open_reranker` has no
+caller in the workspace at all. So the examples do not go through the
+factory, the server does not call the factory, and no test constructs an
+encoder by either route. §27 put it as "its only caller is `eval --rerank`,
+an example", which is right about the inference and understates how isolated
+it is: the one function written to hand the server a reranker is itself
+dead.
+
+That distinction is what §25 turns on. §25's twelve rows are the measurement
+that decided reranking makes retrieval worse and `NoReranking` the default,
+and they come from `eval --rerank` — so they rest on the half with no safety
+net, while the half that has one is not what they measure. §27 put this as
+the §25 numbers resting "entirely on a measurement harness with nothing
+checking the harness"; the harness and the model are two things, and it is
+the model's forward pass that nothing checks.
+
+Separately, and for anyone measuring these three configurations again:
 `cargo` replays a cached build-script result, and creating a symlink at a
 `rerun-if-changed` path that did not exist before does **not** invalidate
 it. The first both-models run here reported 271 — the weightless number —
 and two "model.onnx is absent" warnings, with both files plainly present on
-disk. `cargo clean -p man-embed` first, and check the log for those
-warnings before believing a count. A measurement that silently ran in the
-wrong configuration is §28.1's `MANPATH` error with a different cause and
-the same signature: nothing in the output says so.
+disk. `cargo clean -p man-embed` first, and check the log for those warnings
+before believing a count.
+
+Three errors in these six numbers, then, with three unrelated causes and one
+signature: a corpus silently halved by an exported `MANPATH` (§28.1), a
+suite silently run in the wrong build configuration by a cached build
+script, and a sum silently short by one line. None of the three made its
+output look wrong. §28.1's conclusion was that what caught it was comparing
+a count against a count; all three were caught that way, and none by reading
+the code. §30.9's first entry is the same shape, unresolved.
 
 Every test here was run against the unfixed code first and watched to fail,
 except `score`'s sentence, which has no test and should not. The two that
@@ -6920,3 +6965,31 @@ are worth saying why:
   an unconfined call, not merely that indexing it yields null — indexing a
   `Value` gives `Null` for a key that is not there, so the obvious assertion
   would have passed against a response with no such field.
+
+### 30.11 Naming a failure mode is not an instrument for it
+
+§30.7's declined correction is worth one more paragraph, not as an anecdote
+about who was right but because of what it is evidence for. The error there
+was a true sentence carried into the case where it is false, and it arrived
+in the same exchange as an accurate, unprompted warning against doing that.
+Having named the hazard one message earlier did not help; the thing that
+caught it was opening §28.4 and reading which case its numbers came from.
+
+That is the third time this project has met the same shape from a new
+direction. §25.9's version is a `cfg` every developer satisfied and nobody
+tested: knowing the weightless build exists does not test it, and only
+building it does — which is why §30.10 measures three configurations rather
+than asserting that nothing under a `cfg` moved. §30.1's version is a module
+header that was a list of claims with nothing checking any of them: writing
+"every response is bounded" bounds no response, and §26.3 found the one tool
+the sentence was false about eleven lines below it. This one is the same
+thing in prose about prose.
+
+So the honest reading of why §24, §26 and §30 keep finding this shape is not
+that the lesson has not been written down. It has, three times, each time
+correctly. A description of a failure mode is not an instrument that detects
+it, and only instruments have caught anything here: a count compared against
+a count (§28.1, §30.10), a test watched to fail before it is trusted
+(§26.14, and the seven added here), and a surface read back from a
+client rather than from its source (§26, §27). Where this document argues
+and does not measure, assume the argument is untested.
