@@ -132,11 +132,21 @@ fn a_query_is_not_encoded_as_a_passage() {
 }
 
 #[test]
-fn batching_does_not_change_a_vector() {
+fn batching_moves_a_vector_only_in_the_last_bits() {
     let embedder = embedder();
-    // Padding is masked, so a passage's vector must not depend on what else
-    // shared its batch. This is the bug that would make every number slightly
-    // wrong and nothing visibly broken.
+    // Padding is masked in the attention, not absent from the reductions, so
+    // a passage's vector depends slightly on how wide its batch was. This
+    // assertion is the bound on "slightly", and it is deliberately not
+    // equality.
+    //
+    // The name used to be `batching_does_not_change_a_vector`, which claimed
+    // what equality would have claimed while the assertion allowed 1e-4 —
+    // and DESIGN.md §31.3 then asserted, on the strength of that name, that
+    // grouping passages by length "cannot cost recall". §32 measured it: the
+    // grouping changes the vectors enough to move arroy's own recall probe
+    // from 95.7%/76.0% to 95.2%/70.0%, while leaving recall on both labelled
+    // sets identical and MRR within noise. The claim was nearly right and
+    // the name was the reason nobody checked.
     let alone = embedder
         .embed_passages(&[LS.to_string()])
         .expect("alone")

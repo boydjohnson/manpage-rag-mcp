@@ -1,7 +1,7 @@
 //! bge-small-en-v1.5, driven through the generated Burn encoder.
 
 use burn::prelude::*;
-use tokenizers::Tokenizer;
+use tokenizers::{Encoding, Tokenizer};
 
 use crate::generated::Model;
 use crate::{Embedder, Error, Result, pool};
@@ -44,21 +44,54 @@ impl BgeSmall {
         })
     }
 
-    /// Encode a batch, returning one unit-length vector per input.
+    /// Encode a buffer, returning one unit-length vector per input, in the
+    /// order the inputs were given.
+    ///
+    /// A batch costs its width times its member count, and the width is its
+    /// longest member, so which passages share a batch decides how much of
+    /// the work is padding. In corpus order it was mostly padding: DESIGN.md
+    /// §31.3 measured 43.4% of computed token positions useful, because the
+    /// median passage is 77 tokens and the median batch was padded to 288 —
+    /// a batch of 32 taken in corpus order nearly always catches one long
+    /// passage and the other 31 ride up to it.
+    ///
+    /// So the buffer is tokenized once and grouped by token length. §32
+    /// measures the result at 97.1%, against 100% for sorting the whole
+    /// corpus, which would mean buffering all of it.
+    ///
+    /// The key has to be the token length. Byte length is the key that needs
+    /// no tokenizer and it does not work: §32 measures it at 67.7%, because
+    /// flag-dense prose tokenizes far denser than text, so the byte order is
+    /// not the token order. Tokenizing the whole buffer here is the same work
+    /// the per-batch calls did, and it is what makes the exact key free.
     fn encode(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        let mut out = Vec::with_capacity(texts.len());
-        for group in texts.chunks(BATCH) {
-            out.extend(self.encode_one_batch(group)?);
+        if texts.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(out)
-    }
-
-    fn encode_one_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         let encodings = self
             .tokenizer
             .encode_batch(texts.to_vec(), true)
             .map_err(|error| Error::Tokenize(error.to_string()))?;
 
+        let mut order: Vec<usize> = (0..texts.len()).collect();
+        order.sort_unstable_by_key(|&i| encodings[i].get_ids().len().min(MAX_TOKENS));
+
+        let mut out: Vec<Vec<f32>> = vec![Vec::new(); texts.len()];
+        for group in order.chunks(BATCH) {
+            let batch: Vec<&Encoding> = group.iter().map(|&i| &encodings[i]).collect();
+            for (&index, vector) in group.iter().zip(self.encode_one_batch(&batch)?) {
+                out[index] = vector;
+            }
+        }
+        // The permutation is undone here rather than pushed onto the caller,
+        // so `store.rs` still zips vectors against its own buffer and still
+        // assigns arroy ids in its own order. The index this builds is the
+        // one the unsorted pipeline built, ids included; only the GPU's work
+        // changes.
+        Ok(out)
+    }
+
+    fn encode_one_batch(&self, encodings: &[&Encoding]) -> Result<Vec<Vec<f32>>> {
         // Pad to the longest member of *this* batch rather than to MAX_TOKENS:
         // a batch of one-line NAME summaries should not pay for 256 positions.
         let width = encodings
@@ -72,7 +105,7 @@ impl BgeSmall {
         let mut ids = Vec::with_capacity(rows * width);
         let mut mask = Vec::with_capacity(rows * width);
 
-        for encoding in &encodings {
+        for encoding in encodings {
             let taken = encoding.get_ids().len().min(width);
             ids.extend(encoding.get_ids()[..taken].iter().map(|id| *id as i32));
             mask.extend(encoding.get_attention_mask()[..taken].iter().copied());

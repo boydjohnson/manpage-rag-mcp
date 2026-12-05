@@ -7897,3 +7897,159 @@ five and six, and knowing the lesson did not prevent this one.
   timed here.
 * Why the per-root rate varies 3.2×. Page size is the obvious candidate and
   nothing here measures it, so it stays a candidate.
+
+## 32. Twenty-six minutes, and the claim the test name had made for me
+
+§31 measured a cold pass with the encoder at 84.2 minutes and found that 56.6%
+of the encoder's forward passes computed padding. This is the fix, which is
+smaller than the finding, and the two things it got wrong on the way.
+
+### 32.1 5,051 s to 1,590 s
+
+Same host, same corpus, same build flags, same scratch-directory protocol.
+
+```
+unsorted   reindex in 5051.0s    16292 pages, 224085 passages
+sorted     reindex in 1589.9s    16292 pages, 224085 passages
+```
+
+**3.18× faster — 84.2 minutes to 26.5.** Every checkpoint, against the same
+pages in the same order:
+
+| pages | unsorted | sorted | ratio |
+| --- | --- | --- | --- |
+| 2,000 | 332 s | 118 s | 2.81 |
+| 4,000 | 1,191 s | 374 s | 3.18 |
+| 6,000 | 1,562 s | 474 s | 3.29 |
+| 8,000 | 1,842 s | 542 s | 3.40 |
+| 10,000 | 2,732 s | 818 s | 3.34 |
+| 12,000 | 3,344 s | 1,015 s | 3.29 |
+| 14,000 | 4,081 s | 1,264 s | 3.23 |
+| 16,292 | 5,015 s | 1,567 s | 3.20 |
+
+§31.3 predicted the positions would fall 2.24× and warned that time would
+fall by less, because attention is quadratic in sequence length and per-batch
+fixed costs do not shrink. The first half of that was right and the sign of
+the second was wrong: time fell **more** than positions, because the quadratic
+term works in this direction too. Halving a batch's width cuts its attention
+cost by about four, and that outweighs the fixed costs the prediction was
+worried about. Predicting the mechanism correctly and then getting its
+direction backwards is a cheaper mistake than §31.1's, and the same kind.
+
+CPU went from 467 s to 319 s of a much shorter wall clock — 9.2% to 20.0% —
+and the fall in absolute CPU is a second, smaller saving: the buffer is now
+tokenized once per flush instead of once per batch of 32.
+
+### 32.2 The key had to be tokens, and bytes was the obvious key
+
+`store.rs` holds the buffer and has no tokenizer, so the natural place for a
+sort is there and the natural key is `text.len()`. `examples/padding.rs`
+measures that key before anything was written:
+
+```
+useful (no padding at all)       28871614
+as shipped, corpus order         66471480   efficiency  43.4%
+window-sorted on bytes           42667201   efficiency  67.7%
+window-sorted on tokens          29729621   efficiency  97.1%
+globally length-sorted           28879488   efficiency 100.0%
+```
+
+Bytes recover 1.56× where tokens recover 2.24×: **less than half the
+available saving**, because flag-dense `OPTIONS` prose tokenizes far denser
+than sentences, so byte order is not token order. Implementing the obvious
+version and citing §31.3's 2.24× would have put a number in a commit message
+that the code could not produce, with nothing to reveal it.
+
+So the sort went into `BgeSmall::encode` instead, which already receives the
+whole 2,048-passage buffer and already tokenizes it — once per batch of 32
+before, once per buffer now. The exact key is free there, and `store.rs` is
+untouched.
+
+### 32.3 Why the permutation is undone before it leaves `encode`
+
+`store.rs` assigns arroy ids from its own flush order: `let id =
+self.next_id; self.next_id += 1`. Sorting the buffer *there* would have
+changed which id each passage got, and arroy builds its trees over the ids,
+so the index would have differed structurally — a consequence that is nowhere
+near the apparent subject of the change.
+
+`encode` therefore scatters its results back into input order before
+returning. The caller zips vectors against its own buffer exactly as before,
+ids are assigned exactly as before, and the only thing that changes is how
+much work the GPU does. This is the whole reason the change is confined to one
+function.
+
+### 32.4 §31.3's claim was wrong, and §31.6's check is why we know
+
+§31.3 said the change "cannot cost recall" because the model sees the same
+token ids. §31.6 listed the check that claim needed: build two indexes and
+compare. The check **fails**.
+
+With ids identical by construction (§32.3), the trees can only differ if the
+vectors differ, and they do. arroy's own recall probe moves:
+
+```
+unsorted   semantic recall 95.7% mean, 76.0% worst, over 32 probes at 50
+sorted     semantic recall 95.2% mean, 70.0% worst, over 32 probes at 50
+```
+
+Masked padding is masked in the attention and not absent from the reductions,
+so a wider tensor sums in a different order and the vector differs at the edge
+of f32. The index is not identical.
+
+What that costs, measured on the instruments the project built for exactly
+this question:
+
+| | unsorted | sorted |
+| --- | --- | --- |
+| labelled recall at 6 | 82.4% (61/74) | 82.4% (61/74) |
+| labelled MRR | 0.636 | **0.627** |
+| paraphrase recall at 6 | 55.3% (21/38) | 55.3% (21/38) |
+| paraphrase MRR | 0.320 | 0.320 |
+| lexical, both sets | identical | identical |
+
+The same cases are found on both sets — not the same count, the same cases —
+and the top-6 hit lists and scores for the seven fixed queries the builder
+prints are byte-identical. One labelled case moved by one rank, which is the
+0.009 of MRR. Against a noise floor of 1.4pp per case on recall, nothing here
+is distinguishable from no change at all.
+
+So the conclusion is the weaker true one rather than the clean false one: the
+vectors move, the retrieval does not move measurably, and 3.18× is worth a
+rank swap in one case out of 112. Had the labelled recall moved by two cases
+this would read differently, and the point of running it was that nobody knew
+which it would be.
+
+### 32.5 The claim came from a test name
+
+The reason §31.3 asserted bit-identity without checking is that the suite
+appeared to have checked it. `tests/embed.rs` has held a test called
+`batching_does_not_change_a_vector` since §9, and its assertion is
+`dot(&alone, &crowded) > 0.9999` — which allows exactly the 1e-4 perturbation
+§32.4 went on to measure. The name claims equality; the body asserts a bound.
+Reading the name, I concluded the property was established and built an
+argument on top of it.
+
+That is §24's shape — a comment or a name claiming what the code does not do —
+arriving in the place that is hardest to notice, because a test name is read
+as a statement of fact about the system rather than as prose. It is renamed to
+`batching_moves_a_vector_only_in_the_last_bits`, and its comment now carries
+§32.4's measurement so that the next person to reach for this property finds
+the number rather than the adjective.
+
+No new test was added. The first draft of this change added one, and it was a
+near-duplicate of the test that was already there with the same tolerance —
+which is its own small lesson about reaching for a new instrument before
+reading the one in the drawer.
+
+### 32.6 Not settled
+
+* The incremental pass with weights, still. §28 timed it lexically at 4.8–7.3 s
+  and §31 and this section both time only the cold pass. It is the pass a
+  running server performs.
+* Why 3.18× rather than 2.24×. The quadratic term is the obvious explanation
+  and nothing here isolates it; a width sweep at fixed batch size would.
+* Whether the 0.009 MRR move is the padding or the one case. One case moving
+  one rank accounts for it exactly, and that is consistent with both.
+* Binary quantization, untouched. §31.4 has the arithmetic; it does nothing
+  for these 26 minutes and is a question about 815 MiB.
