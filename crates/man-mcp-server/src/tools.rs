@@ -151,6 +151,11 @@ async fn sections_not_in_index(
 /// a caller reads it as such. Unlike `lookup_flag`'s `exact`, an empty list
 /// here is not ambiguous — the count beside it says whether it is empty
 /// because the page has nothing or because the budget was spent.
+///
+/// `weigh` returns bytes where the body budget counts characters. They
+/// differ only for non-ASCII text and only in the conservative direction,
+/// since a UTF-8 string is never shorter in bytes than in characters, so a
+/// list is bounded at least as tightly as the number says.
 fn fit_list<T>(items: Vec<T>, budget: &mut usize, weigh: impl Fn(&T) -> usize) -> (Vec<T>, usize) {
     let total = items.len();
     let mut kept: Vec<T> = Vec::new();
@@ -747,10 +752,9 @@ impl ManServer {
             .unwrap_or(SEARCH_LIMIT_DEFAULT)
             .clamp(1, SEARCH_LIMIT_MAX);
         let sections = parse_sections(&params.sections)?;
-        // Both halves of the section filter are kept for the diagnosis
-        // below: the strings as the caller spelled them, to say which one
-        // was wrong, and the filters, to ask the index whether it is.
-        let asked_sections = params.sections.clone();
+        // The parsed filters are kept for the diagnosis below, which needs
+        // them beside the strings the caller spelled: `params.sections` is
+        // never moved, so only this half has to be cloned.
         let parsed_sections = sections.clone();
         // Kept before the request takes it: whether the caller named an
         // environment decides whether a `chunk_uri` can be honestly
@@ -772,7 +776,7 @@ impl ManServer {
         // separable from the other two, and only here, where there is
         // nothing to report anyway.
         let sections_not_in_index = if hits.is_empty() {
-            sections_not_in_index(&self.index, &asked_sections, &parsed_sections).await?
+            sections_not_in_index(&self.index, &params.sections, &parsed_sections).await?
         } else {
             Vec::new()
         };
