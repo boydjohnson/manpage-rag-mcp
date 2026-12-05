@@ -6385,14 +6385,30 @@ it is ever done, and not as a side effect of this.
   environments, which nothing in the suite exercises.
 
 Verifying this across the three build configurations turned up something
-unrelated and worth writing down. The suite runs 277 tests with both models
+unrelated and worth writing down. ~~The suite runs 277 tests with both models
 present and **277 with the reranker absent** — the two numbers are equal, so
-no test in the workspace exercises the cross-encoder. Its only caller is
-`eval --rerank`, an example. That is defensible while `NoReranking` is the
-default (§25) and the code is behind `have_rerank_model`: it is not shipped,
-so it is not shipping untested. It does mean the §25 numbers rest entirely on
-a measurement harness with nothing checking the harness, which is the shape
-of error the answer-key audit already caught once.
+no test in the workspace exercises the cross-encoder.~~ **The counts in that
+sentence were wrong: it is 277 with the reranker absent and 278 with it
+present.** The error was arithmetic — fifteen `test result` lines summed by
+eye, with the last one, `1 passed`, dropped. That one test is
+`minilm::tests::the_squash_is_bounded_monotonic_and_centred`, the only test
+behind `have_rerank_model`, so the number left out of the sum was the only
+evidence against the inference the sum was used to draw. §29.6 records the
+correction and the method failure, which is that the other two figures came
+from `awk` and this one from my head, and a table of three numbers that look
+alike invites equal trust in all three.
+
+The conclusion survives in sharper form, which is why the paragraph stays.
+That test asserts `sigmoid` is bounded, monotonic and centred over 401 steps;
+it loads no weights, builds no model and touches nothing in the forward pass,
+and `MiniLmCrossEncoder` is constructed only in `eval.rs`, `keyaudit.rs` and
+the factory in `man-embed/src/lib.rs`, never in a test. So **no test
+exercises the cross-encoder's inference**, which is what §25's twelve rows
+rest on. That is defensible while `NoReranking` is the default (§25) and the
+code is behind `have_rerank_model`: it is not shipped, so it is not shipping
+untested. It does mean the §25 numbers rest entirely on a measurement harness
+with nothing checking the harness, which is the shape of error the answer-key
+audit already caught once.
 
 ## 28. Two numbers the project had been asserting and not measuring
 
@@ -7697,3 +7713,187 @@ trusted (§26.14, and the seven added here), a round trip run rather than
 reasoned about (§29.4), and a surface read back from a client rather than
 from its source (§26, §27). Where this document argues and does not measure,
 assume the argument is untested.
+
+## 31. The pass nobody had timed, and the 57% of it that was padding
+
+§28 corrected two caller-facing numbers about reindex cost and said plainly
+what it could not do: the figures were all measured without the encoder, and
+"the cost **with** weights is still unmeasured and that is the pass a shipped
+server runs". This is that pass, measured, and the measurement found a second
+thing larger than the first.
+
+### 31.1 84 minutes, and five predictions
+
+One cold build into an empty scratch directory, `MANPATH` unset, build
+`805580e`, both models on disk, 19 roots.
+
+```
+reindex in 5051.0s
+indexed 16292  shadowed 3092  failed 0
+pages 16292  chunks 114814  flag entries 79996  claims 101341
+semantic recall 95.7% mean, 76.0% worst, over 32 probes at 50
+```
+
+**5,051 s — 84.2 minutes.** The corpus is identical to the live index's, so
+the live index is complete and was never the thing in doubt.
+
+Five predictions existed before the result, and they were written down before
+it rather than recalled after:
+
+| source | prediction | error |
+| --- | --- | --- |
+| §3.7.8, "two hours for the embeddings" | 120 min | +42.5% |
+| Claude, 13 min in, from one checkpoint | 45–75 min | −28.7% |
+| Boyd, from recollection of past runs | 90+ min | **+6.9%** |
+| Claude, 23 min in, from two checkpoints | ~108 min | +28.3% |
+| Claude, 51 min in, from five checkpoints | 74 min (60–92) | −12.1% |
+
+The closest estimate was the one made from experience with no instrument at
+all, and the two worst were both Claude's, bracketing the answer from either
+side. The interesting part is not the ranking but the failure mode. The first
+estimate extrapolated from pages 1–2,000, which are the smallest trees on the
+`manpath`; the revision to 108 min explained that away with "bigger pages come
+later, so the rate degrades", and the full checkpoint series refutes it:
+
+| segment | time | ms/page |
+| --- | --- | --- |
+| 0–2,000 | 332 s | 166 |
+| 2,000–4,000 | 859 s | 430 |
+| 4,000–6,000 | 371 s | 186 |
+| 6,000–8,000 | 280 s | **140** |
+| 8,000–10,000 | 890 s | 445 |
+| 10,000–12,000 | 612 s | 306 |
+| 12,000–14,000 | 737 s | 369 |
+| 14,000–16,292 | 934 s | 407 |
+
+The fourth segment is the fastest of eight, faster than the first. The rate
+oscillates 3.2× with which root is being walked and does not trend. So the
+second explanation was fitted to a single surprising observation and was
+wrong in a way the first was not: it sounded mechanistic. Two wrong estimates
+and two wrong explanations for them, which is worth more than the 84 minutes.
+
+§3.7.8's two hours is too high by 43%, so the reversal §31 looked like it
+might record — that the one unre-measured number was the one that survived —
+does not hold. It was wrong too, just in the other direction from the two
+§28 corrected.
+
+### 31.2 The utilisation reading that could not have told us anything
+
+During the run, `IOAccelerator`'s `Device Utilization %` sat at 99–100% across
+ten samples while the process used 2.8% of a CPU. Attribution was checked
+rather than assumed: this host has 48 registered GPU clients including Ollama,
+`mediaanalysisd` and three video decoders, and every one of them was at 0.0%
+CPU, with the indexing process itself a registered client. Total CPU for the
+whole pass was 329.6 s user plus 137.2 s system against 5,052 s wall — **9.2%**
+— so the pass is GPU-bound and the batching is not leaving the device idle.
+
+That reading answered the question it was asked and is worthless for the
+question behind it. Device utilisation measures whether work is queued, not
+whether the work is useful: a GPU computing padding reports 100% exactly like
+one computing answers. The measurement below is the one that distinguishes
+them, and it was written precisely because the utilisation number could not.
+
+### 31.3 Fifty-seven per cent of the forward passes compute nothing
+
+`BgeSmall::encode` cuts the passage stream into batches with
+`texts.chunks(32)` in corpus order, and `encode_one_batch` pads each batch to
+its own longest member — deliberately, and the comment defending that choice
+is right: padding to `MAX_TOKENS` instead would be far worse. It is still not
+free, and nothing had ever measured how much it costs.
+
+`examples/padding.rs` tokenizes the corpus, partitions it exactly as the
+encoder does — `FLUSH_EVERY` is 2,048, which is 64 whole batches of 32, so a
+flush boundary never splits a batch and `chunks(32)` over the stream is the
+encoder's own partition rather than an approximation of it — and counts the
+token positions the model is asked to compute.
+
+```
+useful (no padding at all)       28871614
+as shipped, corpus order         66471480   efficiency  43.4%
+sorted inside the flush window   29729621   efficiency  97.1%
+globally length-sorted           28879488   efficiency 100.0%
+
+passage tokens: min 10 p50 77 p90 277 p99 474 max 512
+batch widths  : min 16 p50 288 p90 479 p99 506 max 512   (7003 batches)
+```
+
+**56.6% of the encoder's work is padding.** The distribution says why in two
+lines: the median passage is 77 tokens and the median batch is padded to 288.
+A batch of 32 drawn in corpus order nearly always catches one long passage,
+so almost every batch pays near the corpus maximum while its typical member
+is a quarter of that.
+
+The fix is not the global sort. A global sort needs every passage in memory
+before any is embedded, and it buys 2.30×; **sorting inside the 2,048-passage
+flush window that `store.rs` already fills buys 2.24×** — 97.1% efficiency
+against 100% — and is a change to one function rather than to the shape of the
+pipeline. The last 3% is not worth restructuring for.
+
+It costs nothing in accuracy. Sorting changes which passages share a batch
+and therefore how many padding positions are computed; it does not change any
+passage's token ids, so the model sees the same input and returns the same
+vector. That claim is cheap to check and has not been checked yet: build two
+indexes, one each way, and compare the vectors. It should be done before the
+change lands, because "identical modulo batch composition" is exactly the kind
+of assumption that holds in the arithmetic and fails in a reduction order.
+
+What it buys in wall-clock is not 2.24×. Positions fall 2.24×, and attention
+is quadratic in sequence length so shorter batches are superlinearly cheaper,
+but per-batch fixed costs — kernel launches, tokenization, the LMDB write —
+do not shrink at all. The pass is 91% GPU, so the ceiling is high and the
+honest answer is that it has to be measured. On the strength of this, it is
+the first optimisation to make: it is smaller than quantizing the encoder,
+needs no new dependency, and unlike int8 it cannot cost recall.
+
+### 31.4 The vector store, and a ratio that was wrong by 3×
+
+An earlier note in this session put the vector store at "8.2× its own data".
+That was wrong. It divided the store by 88,661 vectors, a count that does not
+describe a complete build of this corpus; the correct figure is 224,085
+passages, which is what `--count` reports and what the run embedded.
+
+| | bytes | × payload |
+| --- | --- | --- |
+| raw f32 payload, 224,085 × 384 | 328 MiB | 1.00 |
+| fresh store, this run | 815 MiB | **2.48** |
+| live store, after many forced passes | 1,062 MiB | 3.23 |
+
+The 247 MiB between the fresh store and the live one is the thing §28.7 saw
+and could not separate: it noticed a forced pass adding 112 MB and said it did
+not know whether that settles. It does not settle. LMDB does not return freed
+pages, so the live store carries the history of every forced pass, and the
+fresh number is the only one that describes arroy's actual footprint.
+
+For quantization, that reframes the case rather than weakening it.
+`BinaryQuantizedCosine` is a drop-in for `Cosine` in arroy 0.9 and takes the
+payload from 328 MiB to 10.3 MiB. The store will not fall 32× with it, because
+2.48× of the store is not payload; what it would do is make the payload stop
+being the dominant term. Worth doing, worth measuring against both labelled
+sets for the recall it costs, and emphatically not the thing to do first —
+it does nothing for the 84 minutes.
+
+### 31.5 The seventh one, caught by the check that nearly got skipped
+
+`examples/padding.rs` shipped its first draft with three module-scope
+constants used only inside the `have_onnx_model` arm. With no weights on disk
+they are dead code and `-D warnings` fails: three errors in the configuration
+CI builds and no developer does. §25.9 is the section about this exact defect
+class and this is the seventh instance, committed in a file whose own module
+doc cites the neighbourhood of §25.9.
+
+It was caught because the weightless check was a written step on the task list
+rather than a thing to remember, and a step on a list survives the moment when
+the result looks obviously fine. That is the only countermeasure in this
+project that has ever worked for this defect: §25.9 did not prevent instances
+five and six, and knowing the lesson did not prevent this one.
+
+### 31.6 Not settled
+
+* Whether windowed sorting delivers in wall-clock what it delivers in
+  positions. Nothing here measures that; §31.3 says why the two differ.
+* Whether sorted batches produce bit-identical vectors.
+* The incremental and forced passes with weights, which are the ones a
+  running server performs. §28 timed both lexically; only the cold pass is
+  timed here.
+* Why the per-root rate varies 3.2×. Page size is the obvious candidate and
+  nothing here measures it, so it stays a candidate.
