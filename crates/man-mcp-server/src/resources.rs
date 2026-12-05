@@ -15,6 +15,14 @@
 //! meaning depends on an argument beside it is not one. An environment's
 //! pages are reachable through the tools, which take the name.
 //!
+//! The variable segments are encoded and decoded by [`man_parser::uri`] and
+//! not here. §26.9 was two crates each spelling half of a round trip —
+//! `heading.replace(' ', "_")` on the way out, `raw.replace('_', " ")` on the
+//! way back — which is a round trip only for headings with no literal
+//! underscore in them. One codec, read by both directions, is the same fix
+//! §11.2 made for a bound and this file's own mime constants made for a
+//! type: the thing that must agree is named once.
+//!
 //! `?max_chars=` is the one parameter a URI may carry, and it is not an
 //! exception to that paragraph (DESIGN.md §24). The argument is *in* the
 //! URI rather than beside it, so the string an agent wrote down still reads
@@ -90,9 +98,11 @@ pub fn templates() -> ListResourceTemplatesResult {
         .with_mime_type(PAGE_MIME);
     let heading = ResourceTemplate::new("man://{section}/{name}/{heading}", "page section")
         .with_description(
-            "One section of one page, e.g. man://8/mount/EXIT_STATUS. Spaces in \
-             a heading become underscores. Takes ?max_chars=N for the body \
-             budget.",
+            "One section of one page, e.g. man://8/mount/EXIT_STATUS. A space \
+             in a heading becomes an underscore; a literal underscore, \
+             percent or question mark is percent-escaped, so `EXPORT_OK` is \
+             man://3pm/NetAddr::IP::Lite/EXPORT%5FOK. Takes ?max_chars=N for \
+             the body budget.",
         )
         .with_mime_type(PAGE_MIME);
     ListResourceTemplatesResult::with_all_items(vec![page, heading])
@@ -129,11 +139,13 @@ pub async fn read(index: &Index, uri: &str) -> Result<ReadResourceResponse, Erro
     if section.is_empty() || name.is_empty() {
         return Err(not_found(uri));
     }
-    // A heading arrives with its spaces as underscores, because a URI path
-    // segment cannot hold a space and percent-encoding it would make the
-    // URIs unreadable in exactly the place they are most often read: a
-    // search hit an agent is about to quote back.
-    let heading = parts.next().map(|raw| raw.replace('_', " "));
+    // Both segments come back through the codec that wrote them. A heading
+    // keeps `_` for a space, because that is what makes a URI readable in
+    // the place these are most often read — a search hit an agent is about
+    // to quote back — and the literal `_` that readability used to eat is
+    // now `%5F`.
+    let name = man_parser::uri::decode_name(name);
+    let heading = parts.next().map(man_parser::uri::decode_heading);
 
     // After the path and not before it: the query grammar belongs to URIs
     // this server owns, so `http://example.invalid/tar?x=1` is a resource
@@ -142,7 +154,7 @@ pub async fn read(index: &Index, uri: &str) -> Result<ReadResourceResponse, Erro
 
     let filter: SectionFilter = section.parse().map_err(|_| not_found(uri))?;
     let request = SectionRequest {
-        name: name.to_string(),
+        name: name.clone(),
         section: Some(filter),
         headings: heading.clone().into_iter().collect(),
         max_chars: Some(max_chars),
@@ -150,12 +162,12 @@ pub async fn read(index: &Index, uri: &str) -> Result<ReadResourceResponse, Erro
     };
     let found = index.with(move |index| index.get_section(&request)).await?;
     let Some(page) = found else {
-        return Err(not_found(uri));
+        return Err(no_such_page(uri, &name));
     };
     // A heading that was asked for and came back empty is a URI that does
     // not name anything, not a page with nothing to say.
     if heading.is_some() && page.sections.is_empty() {
-        return Err(not_found(uri));
+        return Err(no_such_section(uri, &page));
     }
 
     let text = match &heading {
@@ -247,8 +259,68 @@ async fn read_stats(index: &Index, uri: &str) -> Result<ReadResourceResponse, Er
     Ok(ReadResourceResult::new(vec![contents]).into())
 }
 
+/// A URI this server's grammar does not describe at all.
 fn not_found(uri: &str) -> ErrorData {
     ErrorData::resource_not_found(format!("no such manual resource: {uri}"), None)
+}
+
+/// A well-formed URI naming a page this host does not carry.
+fn no_such_page(uri: &str, name: &str) -> ErrorData {
+    ErrorData::resource_not_found(
+        format!("{uri}: this host's manual has no page named `{name}`"),
+        None,
+    )
+}
+
+/// A well-formed URI naming a page that exists and a section of it that does
+/// not, with the sections it does have, spelled as URI segments.
+///
+/// Still `resource_not_found`, after considering a separate code for it.
+/// §26.9's complaint about this error was that the server answered it for a
+/// URI the server itself had emitted, which invited the caller to go looking
+/// for a page that was not the problem — and the answer to that is to stop
+/// emitting the URI, which is what the codec does. The code is then simply
+/// correct: the named resource does not exist. What was missing is the only
+/// part §11.2 ever asked for, which is that an error say which half is
+/// wrong and what would be right instead.
+///
+/// The headings are listed in their encoded form because the caller is
+/// holding a URI, not a tool argument, and the encoded form is the thing it
+/// can paste. This is also the whole migration path for a URI written down
+/// under the old scheme: `.../EXPORT_OK` now fails, and the failure names
+/// `EXPORT%5FOK`.
+///
+/// Bounded, because a page can have a hundred headings and this is an error
+/// message. A caller that wants all of them reads the page resource, which
+/// the message names.
+fn no_such_section(uri: &str, page: &SectionResponse) -> ErrorData {
+    const LISTED: usize = 16;
+    let total = page.available_headings.len();
+    let listed: Vec<String> = page
+        .available_headings
+        .iter()
+        .take(LISTED)
+        .map(|heading| man_parser::uri::encode_heading(heading))
+        .collect();
+    let more = if total > listed.len() {
+        format!(
+            ", and {} more — read `man://{}/{}` for all of them",
+            total - listed.len(),
+            page.section,
+            man_parser::uri::encode_name(&page.page_name)
+        )
+    } else {
+        String::new()
+    };
+    ErrorData::resource_not_found(
+        format!(
+            "{uri}: {}({}) has no such section; it has {}{more}",
+            page.page_name,
+            page.section,
+            listed.join(", "),
+        ),
+        None,
+    )
 }
 
 /// A page without a heading: what it is, and what you could ask for next.
@@ -270,15 +342,20 @@ fn render_page(page: &SectionResponse) -> String {
                 out,
                 "- `man://{}/{}/{}`",
                 page.section,
-                page.page_name,
-                heading.replace(' ', "_")
+                man_parser::uri::encode_name(&page.page_name),
+                man_parser::uri::encode_heading(heading)
             );
         }
     }
     if !page.other_sections.is_empty() {
         let _ = writeln!(out, "\n## Also in\n");
         for section in &page.other_sections {
-            let _ = writeln!(out, "- `man://{}/{}`", section, page.page_name);
+            let _ = writeln!(
+                out,
+                "- `man://{}/{}`",
+                section,
+                man_parser::uri::encode_name(&page.page_name)
+            );
         }
     }
     if !page.see_also.is_empty() {
@@ -287,7 +364,8 @@ fn render_page(page: &SectionResponse) -> String {
             let here = if reference.exists_locally {
                 format!(
                     " — `man://{}/{}`",
-                    reference.target_section, reference.target_name
+                    reference.target_section,
+                    man_parser::uri::encode_name(&reference.target_name)
                 )
             } else {
                 " — not installed here".to_string()

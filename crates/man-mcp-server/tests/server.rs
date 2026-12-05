@@ -1495,3 +1495,287 @@ async fn reindexing_through_the_tool_reports_what_it_did() -> anyhow::Result<()>
     );
     Ok(())
 }
+
+/// A page whose headings collide with the URIs the server builds for them.
+///
+/// Every heading here is a shape taken from the live index rather than
+/// invented (DESIGN.md §29): `EXPORT_OK` and `%EXPORT_TAGS` are real `3pm`
+/// headings, `FURTHER QUESTIONS?` is `DBIx::Class::Manual::FAQ(3pm)`'s,
+/// `UTS#18 EXTENDED CHARACTER CLASSES` is `pcre2pattern(3)`'s, and 309 live
+/// chunks have a `/` in the heading. One page carries all of them because
+/// §26.9's defect is that the two ends of the round trip disagreed about
+/// exactly these characters and about no others.
+///
+/// Each section's body opens with a marker that appears nowhere else, so a
+/// search for it is unambiguous and the body a URI returns can be checked
+/// against the heading it was supposed to name.
+const AWKWARD: &str = r#".TH AWKWARD 1 "2024-01-01" "awkward 1.0"
+.SH NAME
+awkward \- a page whose own headings collide with its own URIs
+.SH DESCRIPTION
+MARKERDESCRIPTION is the body of the plain section.
+.SH EXPORT_OK
+MARKEREXPORTOK names the symbols exported by default.
+.SH "FURTHER QUESTIONS?"
+MARKERQUESTIONS answers what is left over.
+.SH "UTS#18 EXTENDED CHARACTER CLASSES"
+MARKERUTS describes the extended character classes.
+.SH %EXPORT_TAGS
+MARKERTAGS lists the tag sets this page defines.
+.SH EXAMPLES/USAGE
+MARKERUSAGE shows how the thing is used.
+.SH "100% COMPLETE"
+MARKERPERCENT is a heading carrying a percent sign.
+"#;
+
+/// A page whose *name* carries a space, which eleven of this host's do
+/// (`Keychain Circle Notification(8)`, nine `MPSCNNConvolutionDataSource
+/// -p(3)`). The heading was never the only variable segment.
+const SPACED_NAME: &str = r#".TH "Script Menu" 1 "2024-01-01" "scripts 1.0"
+.SH NAME
+Script Menu \- a page whose name carries a space
+.SH DESCRIPTION
+MARKERSPACEDNAME lives on a page whose name is not one word.
+"#;
+
+/// The awkward page's sections: the heading as the manual spells it, and the
+/// marker that is in that section's body and in no other.
+///
+/// Written out rather than read back from the server, which is the point.
+/// §26.9 happened because `man-index` built URIs and `man-mcp-server` parsed
+/// them and the only thing that checked them against each other was that
+/// they had been written by the same hand. A test that encoded the heading
+/// with the server's own codec would agree with the server however wrong
+/// both were.
+const AWKWARD_SECTIONS: &[(&str, &str)] = &[
+    ("NAME", "awkward"),
+    ("DESCRIPTION", "MARKERDESCRIPTION"),
+    ("EXPORT_OK", "MARKEREXPORTOK"),
+    ("FURTHER QUESTIONS?", "MARKERQUESTIONS"),
+    ("UTS#18 EXTENDED CHARACTER CLASSES", "MARKERUTS"),
+    ("%EXPORT_TAGS", "MARKERTAGS"),
+    ("EXAMPLES/USAGE", "MARKERUSAGE"),
+    ("100% COMPLETE", "MARKERPERCENT"),
+];
+
+/// Every `man://...` URI inside a backtick span of a rendered resource.
+///
+/// The page resource prints them as "- `man://1/tar/OPTIONS`", so the
+/// backticks are the delimiter and nothing has to guess where a URI ends —
+/// which matters here, because a URI that ends in the middle of itself is
+/// the class of bug being hunted.
+fn uris_printed_in(markdown: &str) -> Vec<String> {
+    markdown
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|span| span.starts_with("man://"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Add the two awkward pages to the served tree and index them.
+async fn with_awkward_pages(served: &Served) -> anyhow::Result<()> {
+    std::fs::write(served.root.join("man1/awkward.1"), AWKWARD)?;
+    std::fs::write(served.root.join("man1/Script Menu.1"), SPACED_NAME)?;
+    let root = served.root.to_string_lossy().into_owned();
+    let done = served
+        .ok("reindex_man_pages", json!({ "paths": [root] }))
+        .await?;
+    assert_eq!(
+        done["indexed"], 2,
+        "the awkward pages were not indexed: {done}"
+    );
+    Ok(())
+}
+
+/// A URI is a URI: it carries no character the grammar spends on something
+/// else, and it has the shape the published template says it has.
+///
+/// Separate from reading it back, because the two fail differently and the
+/// server is the wrong judge of the second. A space in an emitted URI reads
+/// back perfectly here — the parser splits on `/` and never touches the
+/// rest — and is still not a URI, so a client that validates one, or hands
+/// it to a URI library, loses it. A heading with a `/` in it is worse: the
+/// URI stays legal and acquires a fourth path segment, so it stops matching
+/// `man://{section}/{name}/{heading}` and anything that reads it *by
+/// segment* gets the wrong page name and the wrong heading. Both were
+/// invisible to a round trip through this server and visible to three lines
+/// of arithmetic (DESIGN.md §29.4).
+fn is_well_formed(uri: &str) -> Result<(), String> {
+    if let Some(bad) = uri.chars().find(|ch| matches!(ch, ' ' | '?' | '#')) {
+        return Err(format!("{uri} carries a raw {bad:?}"));
+    }
+    // `man://` spends two, the page template one more, the heading template
+    // one after that. A fifth means a segment the grammar has no name for.
+    let slashes = uri.matches('/').count();
+    if slashes > 4 {
+        return Err(format!(
+            "{uri} has {slashes} slashes, so more segments than `man://{{section}}/{{name}}/{{heading}}` has"
+        ));
+    }
+    Ok(())
+}
+
+/// §26.14's instrument, in the shape it asked for: the round trip the
+/// server advertises, tested as a round trip.
+///
+/// Two halves, both loops rather than instances. Every `chunk_uri` a search
+/// hands back is read, and every URI a page resource prints is read. §26.9
+/// sat in the gap between them: the server generated a URI, the server
+/// consumed a URI, and no test had ever fed the output of the first to the
+/// second on a heading that was not `EXIT STATUS`.
+#[tokio::test]
+async fn every_uri_the_server_emits_reads_back_as_what_it_names() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    with_awkward_pages(&served).await?;
+
+    // Half one: a search hit's own URI. One query per section, each on a
+    // marker that occurs in that section and nowhere else, so the hit this
+    // checks is the hit it means to check.
+    for (heading, marker) in AWKWARD_SECTIONS {
+        let found = served.ok("search_man", json!({ "query": marker })).await?;
+        let hits = found["hits"].as_array().expect("hits is an array");
+        let hit = hits
+            .iter()
+            .find(|hit| hit["heading"] == json!(heading))
+            .unwrap_or_else(|| panic!("a search for {marker} did not return {heading:?}: {found}"));
+        let uri = hit["chunk_uri"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the hit for {heading:?} carries no URI: {hit}"));
+        is_well_formed(uri).unwrap_or_else(|complaint| panic!("{heading:?}: {complaint}"));
+
+        let read = served.read(uri).await.unwrap_or_else(|error| {
+            panic!("the server would not read the URI it built for {heading:?}: {uri}: {error}")
+        });
+        assert!(
+            read.contains(&format!("## {heading}")),
+            "{uri} came back as some other section than {heading:?}: {read}"
+        );
+        assert!(
+            read.contains(marker),
+            "{uri} came back without {marker}, so it is not that section: {read}"
+        );
+    }
+
+    // Half two: every URI a page resource prints in its `## Headings` list,
+    // which is the other path §26.14 names — the one a caller walks when it
+    // has a page and wants to know what to ask for.
+    let page = served.read("man://1/awkward").await?;
+    let printed = uris_printed_in(&page);
+    let headings: Vec<&str> = printed
+        .iter()
+        .filter(|uri| uri.matches('/').count() == 4)
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        headings.len(),
+        AWKWARD_SECTIONS.len(),
+        "the page printed {} heading URIs for {} headings: {page}",
+        headings.len(),
+        AWKWARD_SECTIONS.len()
+    );
+
+    let mut returned = Vec::new();
+    for uri in &printed {
+        is_well_formed(uri).unwrap_or_else(|complaint| panic!("the page printed it: {complaint}"));
+        let read = served.read(uri).await.unwrap_or_else(|error| {
+            panic!("the page printed a URI the server will not read: {uri}: {error}")
+        });
+        for line in read.lines() {
+            if let Some(heading) = line.strip_prefix("## ") {
+                returned.push(heading.to_string());
+            }
+        }
+    }
+    for (heading, _) in AWKWARD_SECTIONS {
+        assert!(
+            returned.iter().any(|seen| seen == heading),
+            "nothing the page's own URIs returned was {heading:?}: {returned:?}"
+        );
+    }
+
+    // And the page whose *name* is the awkward segment, reached by the URI
+    // its own sections carry rather than one spelled here.
+    let spaced = served
+        .ok("search_man", json!({ "query": "MARKERSPACEDNAME" }))
+        .await?;
+    let hit = spaced["hits"]
+        .as_array()
+        .and_then(|hits| hits.iter().find(|hit| hit["page_name"] == "Script Menu"))
+        .unwrap_or_else(|| panic!("the spaced-name page did not come back: {spaced}"));
+    let uri = hit["chunk_uri"].as_str().expect("a hit carries a URI");
+    is_well_formed(uri).unwrap_or_else(|complaint| panic!("a spaced page name: {complaint}"));
+    let read = served.read(uri).await?;
+    assert!(
+        read.contains("MARKERSPACEDNAME"),
+        "{uri} did not return the spaced-name page's section: {read}"
+    );
+    Ok(())
+}
+
+/// A URI written down under the old encoding fails, and the failure says
+/// what to write instead.
+///
+/// This is the cost of the fix and the reason the error message changed.
+/// `man://1/awkward/EXPORT_OK` is a URI the server used to emit; it now
+/// decodes to the heading `EXPORT OK`, which no page has. Resolving that by
+/// falling back to the raw segment when the decoded one misses was rejected:
+/// it would make a written-down URI mean one thing or another depending on
+/// what the index happens to hold when it is read, which is the single
+/// property §7 refused to give up and §27.3 refused a better fix to keep.
+///
+/// So the URI fails, and what it owes the caller is the spelling that works.
+#[tokio::test]
+async fn a_uri_from_the_old_encoding_fails_with_the_new_spelling() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    with_awkward_pages(&served).await?;
+
+    let complaint = served
+        .read("man://1/awkward/EXPORT_OK")
+        .await
+        .expect_err("the old spelling resolved to something")
+        .to_string();
+    assert!(
+        complaint.contains("EXPORT%5FOK"),
+        "the error does not say how to spell the heading: {complaint}"
+    );
+    assert!(
+        complaint.contains("awkward(1)"),
+        "the error does not name the page it did find: {complaint}"
+    );
+
+    // And the two not-founds are told apart, which §26.9 asked for: a page
+    // this host does not carry is a different thing from a section a page
+    // this host does carry does not have, and an error that says "no such
+    // resource" to both sends the caller looking for the wrong one.
+    let absent = served
+        .read("man://1/no-such-page-at-all/DESCRIPTION")
+        .await
+        .expect_err("a page that does not exist resolved")
+        .to_string();
+    assert!(
+        absent.contains("no page named"),
+        "a missing page and a missing section report the same thing: {absent}"
+    );
+
+    // The heading the tools take and the heading the URI takes are now the
+    // same string spelled two ways, and both reach the section. §26.9's
+    // sharpest complaint was that they disagreed and neither said so.
+    let section = served
+        .ok(
+            "get_man_section",
+            json!({ "name": "awkward", "headings": ["EXPORT_OK"] }),
+        )
+        .await?;
+    assert_eq!(
+        section["sections"][0]["heading"], "EXPORT_OK",
+        "the tool no longer returns the heading it used to: {section}"
+    );
+    let read = served.read("man://1/awkward/EXPORT%5FOK").await?;
+    assert!(
+        read.contains("## EXPORT_OK"),
+        "the URI for the same heading returned something else: {read}"
+    );
+    Ok(())
+}

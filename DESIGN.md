@@ -6393,3 +6393,340 @@ default (§25) and the code is behind `have_rerank_model`: it is not shipped,
 so it is not shipping untested. It does mean the §25 numbers rest entirely on
 a measurement harness with nothing checking the harness, which is the shape
 of error the answer-key audit already caught once.
+
+## 29. The URI that was readable and not injective
+
+§7 says a resource URI is "the thing an agent writes down and comes back
+to", and the server's own instructions say a search hit's `chunk_uri` reads
+back "that exact section" and "stays valid". §26.9 found that the server was
+emitting URIs it then refused to read, which is the narrowest possible
+failure of that promise: not a URI that resolves to the wrong thing, a URI
+that resolves to nothing, built by the same process that would not take it.
+
+### 29.1 Re-measured, and §26.9's number is right by accident
+
+§26.9 counted 961 chunks with a literal `_` in the heading and 189 with a
+`?`, "so about 1,150 of 114,814 chunks — 1.0%". The totals hold — 114,814
+chunks, and 961 and 189 exactly — but the arithmetic that produced 1,150 is
+an addition, and three chunks carry both characters, so the union of those
+two sets is 1,147. The figure 1,150 is nevertheless the right one, because
+two more characters collide and §26.9 did not count them. `#` is the URI
+fragment delimiter, and three chunks carry one: `pcre2pattern(3)`'s `UTS#18
+EXTENDED CHARACTER CLASSES`, and `PKCS#5 V1.5 AND PKCS#12 ALGORITHMS` and
+`COMPATIBILITY WITH PKCS#7 FORMAT` in the `1ssl` pages. `%` is the escape
+character any fix has to spend, and one chunk carries one —
+`NetAddr::IP::InetBase(3pm)`'s `%EXPORT_TAGS`, which is also in the `_` set.
+1,147 plus the three `#` headings is 1,150, or 1,016 of 6,693 distinct
+headings. An overcount of three cancelled against an undercount of three.
+Worth saying out loud, because the number was right and the reasoning behind
+it was not, and the two are not the same thing to trust next time.
+
+And a fifth character, which I counted as harmless and was wrong about. `/`
+is in 309 chunks' headings — `EXAMPLES/USAGE`, and `zshmodules(1)`'s
+`THE ZSH/STAT MODULE` and its 36 siblings — and it does round-trip untouched,
+because the parser reads the path with `splitn(3, '/')` and everything after
+the page name is the heading however many slashes it holds. I left it raw on
+exactly that argument, wrote the argument down, and §29.4 records what took
+it apart, which was this change's own instrument about a minute after it
+first ran on a real tree.
+With `/` escaped the colliding set is **1,446 chunks of 114,814 — 1.26%** —
+and 1,142 of 6,693 distinct headings.
+
+Nothing else needs care. `headings::squash` collapses whitespace runs, trims
+the ends and strips trailing `:.,;`, so no stored heading has a double space,
+an edge space or a trailing punctuation mark for the encoding to be careful
+with.
+
+One refinement of what the defect could do. §26.9 says a heading with a
+literal underscore "encodes to a URI that decodes to a different heading",
+and it does — but the different heading is never a *real* one. For a URI to
+come back as the wrong existing section, one page would have to carry two
+headings differing only in `_` against a space, `EXPORT_OK` beside
+`EXPORT OK`, and **no page in the index does**: of 16,292 pages, zero carry
+a pair the old scheme conflates. So the failure was always a refusal and
+never a plausible-looking answer, which is much the better of the two and is
+not something §26.9 could have known without checking. §29.4's run against
+the unfixed server says the same from the other side: 1,670 refusals and
+zero wrong sections.
+
+And one collision in a segment nobody was looking at. Of 15,746 distinct page
+names, **11 carry a space** — `Keychain Circle Notification(8)`, `Script
+Menu(8)`, and nine Metal Performance Shaders protocol pages called things
+like `MPSCNNConvolutionDataSource -p(3)`. The server emitted
+`man://8/Keychain Circle Notification/DESCRIPTION`, which this server reads
+back perfectly, because its parser splits on `/` and never looks at the rest,
+and which is not a URI. That is why the round trip §26.14 asked for would not
+have found it on its own, and it is the reason the instrument below asserts
+two separate things about every URI the server emits: that it reads back, and
+that it is a URI.
+
+### 29.2 The fix is one codec, and the readable scheme can be injective
+
+§26.9 proposed encoding only the characters that collide — `_` and `?` —
+rather than percent-encoding the whole heading, to keep the readability the
+comment in `resources.rs` was protecting, and said it "costs one line". The
+proposal is right and the costing is not, in a way that matters: escaping
+`_` and `?` alone is still not injective. If `_` becomes `%5F` and `%` is
+left to stand for itself, then the heading `A_B` and the heading `A%5FB` both
+encode to the segment `A%5FB`, and nothing can tell the decoder which it is
+holding. The escape character has to be escaped too, which is the third rule
+and not the second, and a heading carrying a `%` is what makes it concrete
+rather than theoretical: `NetAddr::IP::InetBase(3pm)`'s `%EXPORT_TAGS`.
+
+So the scheme is the one §26.9 wanted, with the missing third rule and two
+more for the characters that delimit something — space to `_`, and `_`, `%`,
+`?`, `#`, `/` percent-escaped. `EXIT_STATUS` still reads as it always did,
+`EXPORT_OK` is `EXPORT%5FOK`, `FURTHER QUESTIONS?` is
+`FURTHER_QUESTIONS%3F`, and `EXAMPLES/USAGE` is `EXAMPLES%2FUSAGE`. The
+readability §26.9 was defending is worth defending: 30,816 chunks have a
+space in the heading and every one of them stays legible, where percent-
+encoding the whole segment would have spent `%20` on all of them to solve a
+problem 1,446 of them have.
+
+The name segment is encoded by a different rule, and the reason is a
+measurement rather than a taste. 6,497 distinct page names carry a literal
+`_` and 11 carry a space. Reading `_` as a space in a name would therefore
+escape 6,497 names to buy readability in 11, which is the trade backwards.
+So in a name a space is `%20`, a `_` stands for itself, and the eleven names
+that need escaping are the ones that get it.
+
+The more important half of the fix is not the scheme at all. The encoding had
+**three** independent spellings, not the two §26.9 named: `man-index` built
+`chunk_uri`, `man-mcp-server` printed the `## Headings` list and parsed the
+URI back, and `man_parser::ManSectionChunk::uri` — the method whose doc
+comment calls itself "canonical" — spelled a third copy that only an example
+ever called. A scheme with three authors has no authority. Every site that
+writes a URI segment or reads one now calls `man_parser::uri` and spells
+nothing itself; it is in `man-parser` because that is the crate the other two
+depend on, and because the method already calling itself canonical lives
+there. This is the same fix §11.2 made for a bound a layer advertised
+and did not enforce, and the same one `resources.rs`'s own mime constants
+made for a type declared in one place and delivered from another: the thing
+that has to agree gets named once.
+
+### 29.3 The error keeps its code and loses its silence
+
+§26.9's other complaint was the error: `resource_not_found` for a URI the
+server had itself emitted, which invites the caller to go looking for a page
+that is not the problem, and §11.2 argued against exactly that elsewhere.
+
+The code is kept. §26.9's objection is about where the URI came from, and the
+answer to that is to stop emitting URIs that do not resolve, which the codec
+does; once no such URI exists, the code is simply correct — the resource
+named does not exist. A distinct code for "a URI I could not have meant"
+would be a way of apologising for the defect instead of fixing it, and it
+would have to be reported to callers that never saw one.
+
+What was actually missing is the only thing §11.2 ever asked an error for,
+which is that it say which half is wrong. One message served both "this host
+has no such page" and "this page has no such section", so a caller could not
+tell a manual it had not installed from a heading it had misspelled. They are
+two messages now, and the second lists the sections the page does have, in
+their encoded form, because the caller is holding a URI and the encoded form
+is the thing it can paste:
+
+```
+resources/read man://1/awkward/EXPORT_OK
+  -> ERR -32002: man://1/awkward/EXPORT_OK: awkward(1) has no such section;
+     it has NAME, DESCRIPTION, EXPORT%5FOK, FURTHER_QUESTIONS%3F,
+     UTS%2318_EXTENDED_CHARACTER_CLASSES, %25EXPORT%5FTAGS, EXAMPLES/USAGE,
+     100%25_COMPLETE
+```
+
+The list is capped at sixteen and says how many it left out, because a page
+can have a hundred headings and this is an error message, not a catalogue.
+
+That is also the whole migration path, and it is needed, because this change
+breaks URIs. A URI written down under the old scheme for any of the 1,016
+distinct headings carrying a `_`, `?`, `#` or `%` now decodes to a heading
+that does not exist, and nothing in this protocol versions a URI. The 139
+that carry a `/` are the exception and keep working, because the decoder
+leaves a raw `/` alone and `splitn(3, '/')` hands it the whole tail; the
+server simply stops *emitting* that spelling.
+
+The alternative was a decoder that falls
+back to the raw segment when the decoded heading misses, which would have
+kept `.../EXPORT_OK` working. It is rejected on §27.3's own ground: the
+meaning of a written-down URI would then depend on what the index happened to
+hold when it was read, and that is the single property §7 refused to give up
+and that §27.3 refused a better fix in order to keep. A URI that is right by
+coincidence is not a promise, and one whose meaning is decided by the corpus
+is worse than one that fails and says what to write.
+
+### 29.4 §26.14's instrument, and the half of it that cannot be a test
+
+§26.14 proposed the cheap generalisation: a round trip the server advertises
+should be tested as a round trip, over material the project already has —
+every labelled-set hit's `chunk_uri` read back, and every URI a page resource
+prints read back. "That is a property, not three instances."
+
+It is now in two places: two loops at the end of `tests/server.rs`, which run
+hermetically on every `cargo test`, and `examples/roundtrip.rs`, which runs
+the same two loops over a real manual tree when somebody asks it to. The test
+first.
+
+The fixture is a page carrying one section per collision class — each heading
+taken from the live index rather than invented, each body marked with a string
+that occurs nowhere else — plus a second page whose *name* carries a space.
+One loop searches for each marker and reads the hit's own `chunk_uri`; the
+other reads the page resource and reads every URI it printed. Both assert two
+things about each URI: that it comes back as the section it names, and that it
+contains no character the grammar spends elsewhere. The second assertion is
+what the spaced page name needed, and it is the general form of the lesson — a
+URI that reads back through the server that wrote it has only proved that the
+two halves agree, not that either is right.
+
+The test does **not** use the codec to work out what it expects. §26.9 exists
+because the only thing that had ever checked the two ends against each other
+was that the same hand wrote both, and a test that encoded the fixture's
+headings with the server's own encoder would reproduce that exactly: it would
+agree with the server however wrong both were. The headings and their markers
+are written out literally, from the fixture.
+
+The labelled-set half of §26.14's proposal cannot be a test, and is an
+example instead. `tests/server.rs` says in its first paragraph why its index
+is a two-page fixture: a test that needed a real corpus would pass on this
+machine and fail on a clean one, which is the same argument that keeps the
+embedding model out. The labelled set is answered by whatever manual the host
+carries, so it belongs where `eval` belongs. `man-mcp-server`'s new
+`examples/roundtrip.rs` takes manual roots, builds a scratch index, serves it
+over the real protocol and reads back every URI the server emits. Its probe
+queries come from an independent `man-parser` pass over the same files rather
+than from the index, and the page URIs it reads are hit URIs with the last
+segment removed, so the example spells no part of the encoding anywhere — a
+round trip checked against the encoder that wrote it proves only that two
+halves agree, which is how §26.9 survived four audits.
+
+Run over `/usr/share/man` it parses 2,796 pages, finds 893 headings carrying
+a character the grammar spends elsewhere, indexes 2,529 pages, then asks 112
+labelled and paraphrase intents as written and one
+`search_man{query: H, headings: [H]}` per colliding heading — which is the
+exact shape §26.9 used to reproduce the defect. 1,005 searches, 1,567 hit
+URIs read, and the page resource of each of the 328 pages touched plus all
+4,999 URIs those pages print:
+
+| | unfixed | this change |
+| --- | --- | --- |
+| not a URI | 13 | 0 |
+| more segments than the template has | 235 | 0 |
+| the server will not read what it wrote | 1,670 | 0 |
+| reads, and returns another section | 0 | 0 |
+| **total** | **1,918** | **0** |
+
+The ratio of refusals to URIs read is a property of the probe and not of
+ordinary traffic — the probes are aimed at exactly the colliding headings;
+§29.1's 1.26% is the figure for a caller that is not hunting. What the probe
+buys is reproduction at a scale a fixture cannot reach: most of the refusals
+are `postconf(5)`'s, whose headings are parameter names with their defaults
+in them (`MULTI_INSTANCE_DIRECTORIES_(DEFAULT:_EMPTY)`), and nobody would
+have invented that shape.
+
+**And the middle row is why the instrument was worth building.** It is not
+§26.9. §29.1 records that I measured `/`, judged it harmless because
+`splitn(3, '/')` reads it correctly, wrote the reasoning into the codec, and
+moved on. The first real-tree run came back with ten failures that looked
+like the server refusing its own page URIs — `man://1/zshall/THE_ZSH`,
+`man://5/vpnd//SERVERS/<SERVER%5FID>/L2TP` — and they were not the server.
+They were *the example*, which derived a page URI by dropping the last
+segment of a hit URI and so mis-split every heading containing a `/`. The
+bug was mine and the lesson was not: any consumer that reads one of these
+URIs by segment gets a page name and a heading that are not the ones in it,
+and a URI with four path segments does not match the three-segment template
+this server publishes. The server splitting it correctly proved only, once
+again, that the two halves agreed.
+
+So `/` is escaped, the example counts segments as well as characters, and
+`tests/server.rs` asserts the same arithmetic — a `man://` URI has at most
+four slashes. Escaping it costs nothing on the way in, which is the detail
+that settles it: a URI written down with a raw `/` still reads, because
+`splitn(3, '/')` hands the decoder the whole tail and the decoder leaves a
+raw `/` alone. 235 of the URIs this server emitted were the wrong shape, 296
+chunks' worth of them carry no other colliding character, and no part of the
+argument for leaving them survived contact with a corpus.
+
+The codec was also run once over the whole live index, below the server: all
+6,693 distinct headings and all 15,746 distinct page names encode to a valid
+URI segment, decode back to themselves, and collide with nothing — and 950 of
+those headings are ones the pair this replaces lost.
+
+Neither of those two runs is a guard: one is an example somebody has to
+invoke, the other was a one-off. What stands guard on every `cargo test` is
+an exhaustive property one layer down, in `man_parser::uri`. Every string of
+one, two and three characters over
+`{' ', '_', '%', '?', '#', '/', 'A', '2', 'F'}` — 819 of them — round-trips,
+and no two encode alike. The pair this replaces loses 235 of those 819. That
+is the assertion §26.9's defect would have failed, available without a corpus
+and without a server, and it is the one worth keeping, because the next
+character somebody puts in a heading is not in the live index yet.
+
+### 29.5 What this leaves
+
+* **The completions still disagree, and the file is not this branch's.**
+  `complete` in `man-mcp-server/src/lib.rs` serves the resource template's
+  `{heading}` argument and `get_man_section`'s `headings` argument from the
+  same list, so completing `man://{section}/{name}/{heading}` offers
+  `EXIT STATUS`, with a space in it, which cannot be pasted into the URI the
+  completion is for. `{name}` has it too, and offers `Script Menu`. It is a
+  fourth site that disagrees about the encoding — by applying none of it —
+  and it is §26.9 in the one path a client walks *before* it holds a URI to
+  read. It is not fixed here because another branch owns that file; the fix
+  is small now that there is a codec to call.
+* **Old URIs break** for 1,016 of the 1,142 colliding headings, as §29.3
+  says, and the only thing softening it is an error message. Nothing measures
+  how many URIs are written down anywhere, so there is no way to say what
+  that costs.
+* **The round trip is still only checked one way round.** The test and the
+  example both read back strings the server wrote. Neither builds a URI from
+  the *published template* the way a client with a URI-template library
+  would, which is the consumer the segment-count assertion stands in for.
+  The stand-in is three lines of arithmetic and it caught something real; it
+  is not the same as the thing.
+* **Non-ASCII is handled and not needed.** The codec escapes per UTF-8 byte
+  and a unit test checks that a multi-byte character reassembles. No live
+  heading or page name requires it, so that line of code is exercised only
+  by the test that was written for it — which is the §25.9 shape, at a size
+  where it is a note rather than a risk.
+* **The codec is below the cfg line**, which the three configurations
+  confirm: 274 tests pass with neither model, 287 with the encoder alone and
+  288 with both, against main's 264, 277 and 278. All ten added tests are
+  present in all three; clippy is 0 in all three.
+
+### 29.6 A trap in the verification, and a number in §27.4 that it broke
+
+The three-configuration check turned up something that is not about URIs at
+all, and §25.9 is the reason it is worth a subsection rather than a
+parenthesis.
+
+**Symlinking a model directory into the weightless worktree does not make
+`build.rs` rerun.** `cargo::rerun-if-changed=models/…/model.onnx` names a
+path that does not exist yet, so there is no fingerprint to compare against;
+cargo keeps the build script fresh, replays its cached "is absent" warning,
+and the cfg stays off. Nothing fails. The run looks exactly like the one you
+meant to do, warning included, and the warning is the only thing that says
+otherwise. I ran the both-models configuration, got the encoder-only number,
+and noticed only because the replayed warning still named the reranker.
+`cargo clean -p man-embed` between configurations is the fix; the thing to
+check afterwards is whether `Compiling man-embed` appears at all and which
+"is absent" warnings survive.
+
+That trap has already cost this document a number. §27.4 reports "277 tests
+with both models present and **277 with the reranker absent** — the two
+numbers are equal, so no test in the workspace exercises the cross-encoder".
+The two numbers cannot be equal. `mod minilm` is behind
+`#[cfg(have_rerank_model)]` and carries one test,
+`the_squash_is_bounded_monotonic_and_centred`, which landed in #5, three
+commits before §27 was written. `man-embed` is untouched by this change — a
+zero-line diff against `3af5534` — so its lib-test count is the same on both:
+20 with the encoder alone and 21 with both. Subtracting this change's ten
+from the measurements above, main is 277 with the encoder alone and 278 with
+both. §27.4's reranker-absent figure is the right one and its both-models
+figure is the one that was measured twice.
+
+The conclusion §27.4 drew survives mostly intact, which is the awkward part.
+One test does exercise the cross-encoder module, and it exercises `squash`,
+an arithmetic helper — not the forward pass, not `MiniLmCrossEncoder`, not
+anything that loads a weight. "Nothing checks the harness the §25 numbers
+rest on" is still true. But it was argued from two numbers being equal, and
+they were equal because the same configuration was measured twice, so the
+argument was sound and the evidence was an artefact. §27 is left as written;
+this is the correction, in the place the convention puts it.
