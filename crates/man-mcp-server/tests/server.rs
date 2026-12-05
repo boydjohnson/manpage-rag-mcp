@@ -2141,3 +2141,88 @@ async fn a_filter_value_that_matches_nothing_is_not_an_empty_answer() -> anyhow:
     assert_eq!(starved["truncated"], json!(true), "{starved}");
     Ok(())
 }
+
+/// Forgetting a registered tree makes its pages unreachable at once, and
+/// the next reindex is when they leave the index.
+///
+/// The sentence the tool returns had those two halves the wrong way round
+/// and §28 measured it; §26.14 had already noted that `forget_environment`
+/// carried two assertions and that §26.1 sat directly behind them. This is
+/// the behaviour the corrected sentence claims, asserted rather than
+/// spelled: a doc fix nothing checks is the shape of defect §24 is about.
+#[tokio::test]
+async fn forgetting_a_registered_tree_unreaches_its_pages_before_it_unindexes_them()
+-> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let temp = served
+        .root
+        .parent()
+        .expect("the fixture root has a parent")
+        .to_path_buf();
+    let guest = temp.join("guest");
+    std::fs::create_dir_all(guest.join("man1"))?;
+    std::fs::write(guest.join("man1/tar.1"), CONTAINER_TAR)?;
+    let guest = guest.to_string_lossy().into_owned();
+
+    served
+        .ok(
+            "register_environment",
+            json!({ "name": "guest", "roots": [guest.clone()] }),
+        )
+        .await?;
+    served
+        .ok(
+            "reindex_man_pages",
+            json!({ "paths": [guest], "environment": "guest" }),
+        )
+        .await?;
+
+    // Reachable only by naming the environment, which is the fact neither
+    // half of the old sentence accounted for: a registered tree `extends`
+    // nothing, so the name is the whole of its reachability.
+    let before = served
+        .ok(
+            "search_man",
+            json!({ "query": "CONTAINERONLYMARKER", "environment": "guest" }),
+        )
+        .await?;
+    assert!(
+        before["hits"].as_array().map(Vec::len) > Some(0),
+        "the guest tree's own page was not reachable before the forget: {before}"
+    );
+    let indexed: Value = serde_json::from_str(&served.read("man://index/stats").await?)?;
+    let pages_before = indexed["pages"].as_u64().expect("a page count");
+
+    let forgotten = served
+        .ok("forget_environment", json!({ "name": "guest" }))
+        .await?;
+    assert_eq!(forgotten["forgotten"], json!(true), "{forgotten}");
+    let note = forgotten["note"].as_str().unwrap_or_default();
+    assert!(
+        note.contains("unreachable"),
+        "the note does not say what happened: {note:?}"
+    );
+
+    // Unreachable now, not at the next reindex. The same request that
+    // returned hits a moment ago is refused.
+    let refused = served
+        .refused(
+            "search_man",
+            json!({ "query": "CONTAINERONLYMARKER", "environment": "guest" }),
+        )
+        .await;
+    assert!(
+        refused.contains("no environment named"),
+        "the forgotten name still resolves: {refused}"
+    );
+
+    // And still indexed, which is the half the old sentence had right. No
+    // reindex has run, so the page count has not moved.
+    let still: Value = serde_json::from_str(&served.read("man://index/stats").await?)?;
+    assert_eq!(
+        still["pages"].as_u64(),
+        Some(pages_before),
+        "the forget changed the page count: {still}"
+    );
+    Ok(())
+}

@@ -639,8 +639,11 @@ pub struct ReindexParams {
     #[serde(default)]
     pub paths: Vec<String>,
     /// Re-read and re-embed everything, rather than skipping files whose
-    /// fingerprint and claims are unchanged. Slow by design: on this host a
-    /// forced pass is a quarter of an hour against seconds.
+    /// fingerprint and claims are unchanged. Slow by design, and how slow
+    /// depends on this build: without the embedding model a forced pass over
+    /// this host's 16,292 pages is about a minute against five seconds
+    /// (DESIGN.md §28.2), and with it the re-embed dominates — §3.7.12 puts
+    /// that at two hours. `man://index/stats` says which build this is.
     #[serde(default)]
     pub force: bool,
     /// Reindex one environment's roots instead of every root. Cheaper, and
@@ -712,8 +715,16 @@ pub struct ForgetOut {
     /// False when there was no such environment, which is not an error:
     /// forgetting what is already forgotten is the state the caller wanted.
     pub forgotten: bool,
-    /// Pages the forgotten environment claimed stay indexed until the next
-    /// reindex, which is what this says.
+    /// What forgetting did and when: the pages are unreachable at once, and
+    /// they leave the index at the next reindex.
+    ///
+    /// The sentence this replaces had the two halves the wrong way round,
+    /// and §28.4 measured it. Naming the environment is the *only* route to
+    /// a registered tree's pages — it `extends` nothing, so `host` never
+    /// claims them — and the name stops resolving on this call, so the same
+    /// requests go from two search hits to `-32602 no environment named …`
+    /// in the same minute. The pages are still in the index while that is
+    /// true: the next reindex is when they leave it.
     pub note: String,
 }
 
@@ -1193,9 +1204,12 @@ impl ManServer {
     /// Forget a registered manual tree.
     #[tool(
         name = "forget_environment",
-        description = "Forget a registered manual tree. Its pages stay indexed \
-                       until the next reindex, which is when they stop being \
-                       reachable."
+        description = "Forget a registered manual tree. The name stops resolving \
+                       at once, and naming the environment was the only way to \
+                       reach its pages, so they are unreachable from this call \
+                       onwards; the next reindex is when they leave the index. \
+                       Re-registering the same roots and reindexing brings them \
+                       back."
     )]
     pub async fn forget_environment(
         &self,
@@ -1219,7 +1233,10 @@ impl ManServer {
                 // incremental reindex does not undo it, because the files
                 // are skipped on their fingerprint and the environment's
                 // claims are never re-asserted; only a forced pass
-                // rebuilds them, which §10.5 puts at an hour on this host.
+                // rebuilds them, which §28.2 timed at about a minute on
+                // this host without the embedding model and §3.7.12 puts
+                // at two hours with it. §10.5's "an hour", cited here
+                // before, was neither.
                 let existing = index
                     .environments()?
                     .into_iter()
@@ -1244,7 +1261,10 @@ impl ManServer {
         Ok(Json(ForgetOut {
             forgotten,
             note: if forgotten {
-                "forgotten; its pages stay indexed until the next reindex".to_string()
+                "forgotten; nothing resolves that name any more, so its pages are \
+                 already unreachable, and the next reindex is when they leave the \
+                 index"
+                    .to_string()
             } else {
                 "there was no such environment".to_string()
             },
