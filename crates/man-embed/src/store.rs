@@ -81,6 +81,20 @@ pub struct VectorStore<E> {
     next_id: u32,
     /// Buffered `(chunk_id, text)` awaiting a batch embed.
     pending: Vec<passage::Passage>,
+    /// Chunks whose existing vectors are about to be superseded by something
+    /// in `pending`, and have to go before it is written.
+    ///
+    /// DESIGN.md §35: without this a forced pass added a second copy of every
+    /// vector in the corpus and deleted nothing, because `flush` appends to a
+    /// chunk's id list and the only deletion path takes the chunks of pages
+    /// that have left the disk — of which a forced pass has none.
+    ///
+    /// Recorded when a page is buffered and drained by the next `flush`,
+    /// which is what makes it correct for a chunk whose passages straddle a
+    /// flush boundary: the deletion happens once, before the first of its new
+    /// ids exists, and the second flush appends to what the first wrote
+    /// rather than deleting it.
+    stale: Vec<String>,
     /// Whether anything was written since the last [`SemanticIndex::commit`].
     dirty: bool,
 }
@@ -167,6 +181,7 @@ impl<E: Embedder> VectorStore<E> {
             search_k: None,
             next_id,
             pending: Vec::new(),
+            stale: Vec::new(),
             dirty: false,
         })
     }
@@ -226,6 +241,12 @@ impl<E: Embedder> VectorStore<E> {
 
     /// Embed everything buffered and write it to LMDB.
     fn flush(&mut self) -> Result<()> {
+        // Before the new ids exist, so that a chunk being re-embedded ends
+        // the flush with one set of vectors rather than two. §35.
+        if !self.stale.is_empty() {
+            let stale = std::mem::take(&mut self.stale);
+            self.forget(&stale)?;
+        }
         if self.pending.is_empty() {
             return Ok(());
         }
@@ -329,7 +350,16 @@ impl<E: Embedder> SemanticIndex for VectorStore<E> {
 impl<E: Embedder> VectorStore<E> {
     fn buffer(&mut self, pages: &[ManPage]) -> Result<()> {
         for page in pages {
-            self.pending.extend(passage::passages(page));
+            let passages = passage::passages(page);
+            // Per page rather than per passage: a chunk has several passages
+            // and all of them are superseded together, so the chunk is named
+            // once. A chunk with no passages left to it has no vectors to
+            // lose either, so the set built from the new passages is the
+            // whole of what this page can supersede.
+            let chunks: std::collections::BTreeSet<&str> =
+                passages.iter().map(|p| p.chunk_id.as_str()).collect();
+            self.stale.extend(chunks.into_iter().map(str::to_string));
+            self.pending.extend(passages);
             if self.pending.len() >= FLUSH_EVERY {
                 self.flush()?;
             }

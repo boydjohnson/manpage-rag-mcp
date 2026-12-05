@@ -1561,6 +1561,11 @@ impl ManIndex {
             stats.embedding_model = self.semantic.model_id();
         }
         stats.rerank_model = self.reranker.model_id();
+        // Keyed off the model rather than off the count, so a store that is
+        // attached and empty reports 0 and a missing store reports nothing.
+        // The two are different states and a caller checking for drift after
+        // a reindex needs to tell them apart.
+        stats.vectors = self.semantic.model_id().map(|_| self.semantic.len());
         stats.confines_lexically = self.lexical.confining();
         Ok(stats)
     }
