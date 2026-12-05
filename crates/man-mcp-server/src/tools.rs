@@ -1241,6 +1241,17 @@ impl ManServer {
                 // this host without the embedding model and §3.7.12 puts
                 // at two hours with it. §10.5's "an hour", cited here
                 // before, was neither.
+                //
+                // That last sentence is true of a *discovered* manual and
+                // only of one, which is worth saying because the guard
+                // above is the only reason this comment is about that
+                // case. §28.4 measured the registered case and found
+                // `force` has no restorative role in it at all —
+                // `dropped: 0, removed: 0`, because the incremental pass
+                // had already dropped the page — so what brings a
+                // forgotten registered tree back is re-registering its
+                // roots and an ordinary incremental pass, which is what
+                // this tool's description now says.
                 let existing = index
                     .environments()?
                     .into_iter()

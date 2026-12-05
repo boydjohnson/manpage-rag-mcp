@@ -6507,6 +6507,20 @@ a path that has just done a database query.
 that is in it and has not been walked yet, which makes "not installed" the
 answer most in need of saying which manual it is an answer from.
 
+There is a better argument for the echo than the one §26.8 makes, and it
+comes from §28.4 putting two findings side by side. §26.2's defect was a
+`chunk_uri` from a registered tree reading the **host's** page: no error, a
+plausible body, the wrong manual. §28.4's probe is the other outcome of the
+same missing field — the host had no page of that name, so the URI read
+**nothing** and said `-32002 no such manual resource`. Two different wrong
+answers, both from a URI that cannot name the manual it came from. §27
+withdrew the URI for that reason; what it leaves is a response that has to
+name the manual itself, because there is now nothing else that can. That is
+this change. (§28.4's probe is no longer reproducible on main, because §27
+landed while it was being written and a confined search hands back no URI to
+read — so the pair exists only in the record, which is what the record is
+for.)
+
 The server's instructions said "Every search response carries `build`",
 which was then understated in the one place a client reads. §27's standard —
 do not leave a contradiction in the paragraph where the finding was found —
@@ -6714,8 +6728,9 @@ disappointed anyway. The consequence is in §30.8.
 ### 30.7 Five sentences §28 measured (§28.2, §28.5)
 
 §28 timed a forced reindex and tested what `forget_environment` does, and
-touches no source file. Its five edits are made here, in its own words where
-it supplied them.
+touches no source file — it is boydjohnson/manpage-rag-mcp#10, not yet on
+main when this was written. Its five edits are made here, in its own words
+where it supplied them.
 
 `ReindexParams.force` said "on this host a forced pass is a quarter of an
 hour against seconds"; §10.5 said an hour; §28.2 measured 61.5 s, 121.5 s
@@ -6733,6 +6748,25 @@ reindex, which is when they stop being reachable", and §28.4 measured those
 two halves the wrong way round. A registered tree `extends` nothing, so
 naming the environment is the whole of its reachability, and the name stops
 resolving on the call. All three now say that.
+
+One correction was offered for this change and declined, and the reason is
+worth recording because the declining is the part that needed §28.4 read
+rather than quoted. The hour citation appears twice — in `force`'s doc
+string and in a body comment inside `forget_environment` — and §28.4 is said
+to establish that the second is "wrong twice over", because no forced pass
+rebuilds a forgotten tree's pages at all, so the comment's premise fails
+before its number does. That is true of a **registered** tree, which is what
+§28.4 measured: `dropped: 0, removed: 0`, force restoring nothing. The
+comment is inside the *discovered*-environment guard, and §28.4 is explicit
+about the asymmetry — "in the discovered case a forced pass was the only way
+back, and that is what made the missing guard cost an hour". So its premise
+holds where it sits and only its number was wrong.
+
+What the comment did deserve, and now has, is the asymmetry itself: it read
+as a general claim about forgetting, three lines from a tool whose whole
+subject is the registered case. A clause naming §28.4's `dropped: 0` is the
+difference between a true sentence and one a reader can carry into the case
+where it is false.
 
 The part §28 could not contribute is a test, and §26.14 is why it is worth
 having: it observed that `forget_environment` carried two assertions and
