@@ -290,6 +290,14 @@ pub struct IndexStats {
     /// Page count per section, highest first.
     pub per_section: Vec<(String, usize)>,
     pub embedding_model: Option<String>,
+    /// Vectors the semantic half holds, or `None` when there is no semantic
+    /// half to hold any.
+    ///
+    /// Reported because its absence is what let DESIGN.md §35 happen: a
+    /// forced pass doubled this number for months and no response said the
+    /// number existed. `pages` and `chunks` were both published and both
+    /// stayed correct, which is exactly why neither could show it.
+    pub vectors: Option<u64>,
     /// The reranking model, where one is attached. Absent means the fused
     /// order is the final order — which is the honest thing to publish,
     /// because a caller comparing two sessions' scores has no other way to

@@ -1556,6 +1556,9 @@ PRAGMA foreign_keys = ON;
                 .and_then(|raw| serde_json::from_str(&raw).ok()),
             environments: count("SELECT COUNT(*) FROM environments")?,
             claims: count("SELECT COUNT(*) FROM claims")?,
+            // The semantic half's own, filled in by [`crate::ManIndex`]:
+            // this store has no idea how many vectors anyone wrote.
+            vectors: None,
             // The lexical half's own, filled in by [`crate::ManIndex`]:
             // this store knows what is labelled, not what tantivy's schema
             // on disk turned out to allow.

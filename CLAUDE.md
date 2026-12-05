@@ -1,0 +1,4 @@
+- Never write to `stdout` except protocol frames; send diagnostics to `stderr`.
+- Keep `1_Pooling/config.json` beside the model weights, even though no code reads it.
+- Check each new `cases.txt` target against the host manual with `man -w` before adding it.
+- Treat the `-dirty` build id suffix as possibly stale; trust the commit part of it.
