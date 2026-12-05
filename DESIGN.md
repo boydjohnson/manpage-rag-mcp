@@ -6468,6 +6468,18 @@ Against the unfixed server it fails on `Some(50)`, with the two assertions
 before it — fifty values, `hasMore: true` — already passing, so it is not
 passing later for the wrong reason.
 
+`total` was the whole of what this change touched in `complete`, and one
+other thing there is left standing deliberately: §29.5's finding that
+`complete` dispatches on the argument name alone, so `"heading" |
+"headings"` serves both `get_man_section`'s argument and the resource
+template's `{heading}` — and the completions a client walks before it holds
+a URI therefore offer `EXIT STATUS` and `Script Menu` unencoded, which is
+§26.9 in the one path that leads to a URI read. The fix calls
+`man_parser::uri::encode_heading` and `encode_name`, which exist only on
+§29's branch; taking it here would make a change of seven findings depend on
+that module during its own rebase. It is pre-existing, nothing worsened it,
+and it belongs to whoever owns §29.5.
+
 ### 30.3 Attribution, and what a dozen characters cost (§26.8, §24.5)
 
 §24.5 recorded `build` as being on `SearchOut` and in `man://index/stats`
