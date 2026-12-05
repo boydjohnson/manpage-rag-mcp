@@ -21,5 +21,33 @@ the file that says this model pools on `[CLS]` and not on the token mean, and
 getting that wrong degrades retrieval silently rather than loudly. See
 `src/pool.rs`.
 
+## The reranker
+
+`ms-marco-MiniLM-L-6-v2` is the cross-encoder of DESIGN.md §22 and §23: a
+6-layer BERT with a one-output classification head, 86.8 MiB of ONNX that
+`burn-onnx` turns into 86.7 MiB of Burnpack. Absent, `MiniLmCrossEncoder` is
+gated out on `cfg(have_rerank_model)` and the fused order is the final order.
+
+```bash
+mkdir -p crates/man-embed/models/ms-marco-MiniLM-L-6-v2
+cd crates/man-embed/models/ms-marco-MiniLM-L-6-v2
+for f in onnx/model.onnx tokenizer.json config.json; do
+  curl -fL -o "$(basename "$f")" \
+    "https://huggingface.co/cross-encoder/ms-marco-MiniLM-L-6-v2/resolve/main/$f"
+done
+```
+
+Two traps in that repository's `config.json`, both worth knowing before
+anybody debugs a wrong score:
+
+  * `_name_or_path` says `ms-marco-MiniLM-L-12-v2`. It is wrong — the config
+    was copied from the 12-layer sibling and only `num_hidden_layers`
+    corrected to 6. Trust the layer count, not the name.
+  * `sbert_ce_default_activation_function` is `Identity`, so the model emits
+    a **raw logit** and nothing downstream of it squashes one. `minilm.rs`
+    applies the sigmoid, and the reason it must is in
+    `man_index::rerank::Judgment`: the page prior multiplies relevance, so a
+    negative value would rank a preferred page below a disliked one.
+
 Where weights should come from in a shipped server is still open — see
 DESIGN.md §9.6.

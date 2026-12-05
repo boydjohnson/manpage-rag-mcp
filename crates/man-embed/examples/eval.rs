@@ -150,6 +150,10 @@ fn main() -> anyhow::Result<()> {
         let (label, cases) = chosen_cases(&args);
         return calibrate(dir, verbose, &label, cases);
     }
+    if args.iter().any(|arg| arg == "--rerank") {
+        let (label, cases) = chosen_cases(&args);
+        return rerank(dir, verbose, &label, cases);
+    }
     if args.iter().any(|arg| arg == "--misdirect") {
         let (label, cases) = chosen_cases(&args);
         return misdirect(dir, verbose, &label, cases);
@@ -1264,6 +1268,237 @@ fn calibrate(
         rows.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (top, margin, intent) in &rows {
             println!("  {top:.3}  margin {margin:.3}  {intent}");
+        }
+    }
+    Ok(())
+}
+
+/// What the cross-encoder is worth, as a ranker and as a gate.
+///
+/// Two questions in one pass, because they are answered by the same forward
+/// passes and because §23 predicts they come apart. §18.4 wanted a reranker
+/// for recall — the paraphrase misses sit at semantic ranks 100 to 207,
+/// inside a fetched window of 192, so reordering that window could recover
+/// about 3 of 9. §22 wanted it for an absolute score, after measuring that
+/// the bi-encoder's top cosine is 0.718 on answered cases and 0.720 on
+/// unanswered ones. Nothing says one model must serve both.
+///
+/// The gate half deliberately does not read `SearchHit::score`. A judged
+/// hit's score is `relevance * prior_weight`, and the prior is exactly the
+/// thing that would make the number incomparable between a command page and
+/// a library page. So the passages the system returned are rebuilt from
+/// `chunks()` and judged directly, which is both the quantity a server
+/// would gate on and the quantity §22 could not get.
+///
+/// The stub's gate is `all(have_onnx_model, not(have_rerank_model))` and not
+/// `not(all(..))`, which is the narrower of the two and the correct one: it
+/// exists to give the real `main` something to call when the encoder is
+/// present and the reranker is not. Without the encoder there is no `main`
+/// to call it, and the broader gate left it with no caller — the same dead
+/// stub §25.9 is about, reintroduced in the commit that wrote §25.9. Caught
+/// by `clippy --all-targets -- -D warnings` on a weightless checkout,
+/// which is the check that exists because of the first four.
+#[cfg(all(have_onnx_model, not(have_rerank_model)))]
+fn rerank(
+    _dir: &str,
+    _verbose: bool,
+    _label: &str,
+    _cases: Vec<man_index::eval::Case>,
+) -> anyhow::Result<()> {
+    eprintln!(
+        "needs both models: see crates/man-embed/models/README.md \
+         (the encoder for the hybrid baseline, the reranker for the rest)"
+    );
+    Ok(())
+}
+
+#[cfg(all(have_onnx_model, have_rerank_model))]
+fn rerank(
+    dir: &str,
+    verbose: bool,
+    label: &str,
+    cases: Vec<man_index::eval::Case>,
+) -> anyhow::Result<()> {
+    use man_embed::{BgeSmall, MiniLmCrossEncoder};
+    use man_index::ManIndex;
+    use man_index::eval;
+    use man_index::query::DEFAULT_SEARCH_LIMIT;
+    use man_index::rerank::{Passage, Reranker};
+
+    let dir = std::path::Path::new(dir);
+    let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("models/bge-small-en-v1.5/tokenizer.json");
+    let store = open_store(dir, BgeSmall::new(&tokenizer)?)?;
+    let mut index = ManIndex::open(dir.join("index"))?.with_semantic(Box::new(store));
+
+    let ce_tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("models/ms-marco-MiniLM-L-6-v2/tokenizer.json");
+
+    println!(
+        "{} {label} cases, recall and MRR at {DEFAULT_SEARCH_LIMIT}\n",
+        cases.len()
+    );
+    println!(
+        "{:<14}{:>9}{:>9}{:>11}{:>12}",
+        "window", "found", "recall", "MRR", "elapsed"
+    );
+
+    // Window 0 is the baseline: `NoReranking`, which is what the index ships
+    // with, so the first row is comparable with every earlier section.
+    let mut baseline = None;
+    for window in [0usize, 8, 16, 32, 64, 192] {
+        if window == 0 {
+            index.set_reranker(Box::new(man_index::rerank::NoReranking));
+        } else {
+            index.set_reranker(Box::new(
+                MiniLmCrossEncoder::new(&ce_tokenizer)?.with_window(window),
+            ));
+        }
+        let started = std::time::Instant::now();
+        let report = eval::score(&index, &cases, DEFAULT_SEARCH_LIMIT)?;
+        let elapsed = started.elapsed();
+        let scored = report.scored.max(1);
+        let recall = report.found as f32 / scored as f32 * 100.0;
+        let name = if window == 0 {
+            "none".to_string()
+        } else {
+            window.to_string()
+        };
+        println!(
+            "{name:<14}{:>9}{:>8.1}%{:>11.3}{:>11.2}s",
+            report.found,
+            recall,
+            report.mrr,
+            elapsed.as_secs_f32()
+        );
+        if window == 0 {
+            baseline = Some(report);
+        } else if let Some(base) = &baseline {
+            let delta = report.found as i64 - base.found as i64;
+            if delta != 0 || (report.mrr - base.mrr).abs() > 0.0005 {
+                println!(
+                    "{:<14}{:>+9}{:>8.1}%{:>+11.3}",
+                    "  vs none",
+                    delta,
+                    (report.found as f32 - base.found as f32) / scored as f32 * 100.0,
+                    report.mrr - base.mrr
+                );
+            }
+        }
+    }
+
+    // The gate. Judged over the hits the shipped configuration returns, so
+    // the question is the one a server actually faces: given this answer,
+    // can it tell whether it answered?
+    index.set_reranker(Box::new(man_index::rerank::NoReranking));
+    let judge = MiniLmCrossEncoder::new(&ce_tokenizer)?;
+    let report = eval::score(&index, &cases, DEFAULT_SEARCH_LIMIT)?;
+    println!("\n=== the gate: best relevance among the {DEFAULT_SEARCH_LIMIT} hits returned");
+
+    let mut answered: Vec<(f32, &str)> = Vec::new();
+    let mut missed: Vec<(f32, &str)> = Vec::new();
+    for (case, outcome) in cases.iter().zip(&report.outcomes) {
+        if outcome.skipped {
+            continue;
+        }
+        let hits = index.search(&case.request(DEFAULT_SEARCH_LIMIT))?;
+        let ids: Vec<String> = hits.iter().map(|hit| hit.chunk_id.clone()).collect();
+        let rows = index.chunks(&ids)?;
+        let passages: Vec<Passage> = ids
+            .iter()
+            .filter_map(|id| rows.get(id))
+            .map(|row| Passage::clipped(&row.chunk_id, &row.heading, &row.body))
+            .collect();
+        if passages.is_empty() {
+            continue;
+        }
+        let best = judge
+            .judge(&case.intent, &passages)?
+            .iter()
+            .map(|judgment| judgment.relevance)
+            .fold(0.0f32, f32::max);
+        let row = (best, case.intent.as_str());
+        if outcome.rank.is_some() {
+            answered.push(row);
+        } else {
+            missed.push(row);
+        }
+    }
+
+    for (name, rows) in [("answered", &answered), ("not answered", &missed)] {
+        if rows.is_empty() {
+            continue;
+        }
+        let values: Vec<f32> = rows.iter().map(|row| row.0).collect();
+        let mean = values.iter().sum::<f32>() / values.len() as f32;
+        let low = values.iter().copied().fold(f32::MAX, f32::min);
+        let high = values.iter().copied().fold(f32::MIN, f32::max);
+        println!(
+            "{name:<13} n={:<3} relevance {low:.6}..{high:.6} mean {mean:.6}",
+            rows.len()
+        );
+    }
+
+    if !answered.is_empty() && !missed.is_empty() {
+        let worst_answered = answered.iter().map(|row| row.0).fold(f32::MAX, f32::min);
+        let best_missed = missed.iter().map(|row| row.0).fold(f32::MIN, f32::max);
+        if worst_answered > best_missed {
+            println!(
+                "\nrelevance: SEPARATES — every answered case above \
+                 {worst_answered:.6}, every unanswered below {best_missed:.6}. \
+                 A gate exists in ({best_missed:.6}, {worst_answered:.6})."
+            );
+        } else {
+            let overlap = missed
+                .iter()
+                .map(|row| row.0)
+                .filter(|value| *value > worst_answered)
+                .count();
+            println!(
+                "\nrelevance: does NOT separate — worst answered \
+                 {worst_answered:.6} sits below {overlap} of {} unanswered \
+                 cases, the best at {best_missed:.6}.",
+                missed.len()
+            );
+            // Where it does not separate cleanly, the useful question is
+            // what a threshold costs: §22 could not ask this, because its
+            // quantity had no usable range at all.
+            let mut best_gate = (0.0f32, 0usize, 0usize);
+            for step in 0..=1000 {
+                let cut = step as f32 / 1000.0;
+                let kept = answered.iter().filter(|row| row.0 >= cut).count();
+                let refused = missed.iter().filter(|row| row.0 < cut).count();
+                if kept + refused > best_gate.1 + best_gate.2 {
+                    best_gate = (cut, kept, refused);
+                }
+            }
+            println!(
+                "best single threshold {:.3}: keeps {} of {} answered, \
+                 refuses {} of {} unanswered",
+                best_gate.0,
+                best_gate.1,
+                answered.len(),
+                best_gate.2,
+                missed.len()
+            );
+        }
+    }
+
+    if verbose {
+        for (name, rows, descending) in [
+            ("answered, by relevance", &answered, false),
+            ("not answered, by relevance", &missed, true),
+        ] {
+            println!("\n=== {name}");
+            let mut rows = rows.to_vec();
+            if descending {
+                rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+            } else {
+                rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+            }
+            for (value, intent) in &rows {
+                println!("  {value:.6}  {intent}");
+            }
         }
     }
     Ok(())
