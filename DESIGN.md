@@ -1980,6 +1980,28 @@ All five that ran produce **identical** scores to four decimal places, so the
 choice is purely one of time, and a backend disagreement would be a bug worth
 knowing about.
 
+**Where those five numbers came from, and what they are not.** `--bench N` in
+`probe.rs`, added with the encoder in `e136c7a` and removed the next day in
+`cd46e4a`, a rewrite of the same file that did not touch the README line
+documenting it. So the figures are attributable — §20's actual requirement —
+and the flag they were taken with has not existed since 2026-12-03. The first
+amd64 Linux build is what surfaced it: the documented command was the first
+thing tried there, and `probe.rs` read `--bench` as the index directory and
+tried to open `--bench/vectors`. The README no longer offers a throughput
+command, because the honest options were to restore a harness that should not
+be restored or to stop advertising one.
+
+That harness is the part worth keeping a record of. It built its input by
+repeating seven reduced passages `count` times with an index appended, and one
+of the seven is `ls(1) — NAME: ls — list directory contents`. Short, uniform,
+and nothing like the corpus: §31 measured that 56.6% of the encoder's work on
+the real distribution is padding, and token length is what decides batch cost.
+So the `Passages/s` column is an upper bound on a synthetic workload, the
+`300,000 passages` column inherits that optimism, and neither is a claim about
+indexing this host. A replacement harness should walk the real corpus, which
+will report a lower number that is **not** comparable to this table — the
+right move is a new table, not a new row in this one.
+
 **`metal`, `wgpu` and `vulkan` are the same backend.** In Burn's feature graph
 `metal`, `vulkan` and `webgpu` are each supersets of `wgpu`: one wgpu runtime,
 with the shader compiler swapped underneath. That is why they differ in speed
