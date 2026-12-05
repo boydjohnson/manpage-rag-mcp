@@ -21,7 +21,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [features]
 # Mirrors `man-embed`'s backend choice, which is the only thing it changes:
-# every backend produces the same scores (DESIGN.md §9.4). The default is the
+# every backend agrees with the others to within 3.3e-07 (DESIGN.md §9.4.2). The default is the
 # portable CPU one so that `cargo build` needs nothing installed.
 #
 # This is the package CI's `gpu-backends` job builds, with `wgpu` and with
