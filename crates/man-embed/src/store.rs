@@ -799,6 +799,94 @@ impl<E: Embedder> VectorStore<E> {
         let rtxn = self.env.read_txn()?;
         Ok(open_reader(&rtxn, self.vectors)?.map_or(0, |reader| reader.n_trees()))
     }
+
+    /// Count what the store holds, from the store, rather than inferring it
+    /// from what the writer is supposed to have done.
+    ///
+    /// DESIGN.md §34.2 inferred a store's growth from its file size and got
+    /// the mechanism wrong, and §34.3 then offered three candidate
+    /// explanations for a recall loss, all three of which this counts out.
+    /// Every field here is read from a database rather than derived: the
+    /// four counts disagree with each other when a write path is wrong, and
+    /// a disagreement is the whole signal.
+    pub fn audit(&self) -> Result<Audit> {
+        let rtxn = self.env.read_txn()?;
+        let reader = open_reader(&rtxn, self.vectors)?;
+        let mut audit = Audit {
+            items: reader.as_ref().map_or(0, |reader| reader.n_items()),
+            trees: reader.as_ref().map_or(0, |reader| reader.n_trees()),
+            owners: self.owner.len(&rtxn)?,
+            chunks: self.passages.len(&rtxn)?,
+            next_id: self
+                .state
+                .get(&rtxn, "next_id")?
+                .and_then(|raw| raw.parse().ok())
+                .unwrap_or(0),
+            ..Audit::default()
+        };
+
+        // Per chunk: how many passage ids it claims, and how many of those
+        // ids carry a vector some *other* id of the same chunk also carries.
+        // A chunk's passages are distinct texts, so a repeated vector within
+        // one chunk is a second copy of a passage rather than a coincidence.
+        for entry in self.passages.iter(&rtxn)? {
+            let (_, raw) = entry?;
+            let ids = read_ids(Some(raw));
+            audit.widest = audit.widest.max(ids.len());
+            audit.passages += ids.len() as u64;
+            let mut seen: std::collections::HashMap<Vec<u8>, usize> =
+                std::collections::HashMap::with_capacity(ids.len());
+            let mut repeated = false;
+            for id in ids {
+                let Some(reader) = &reader else { continue };
+                let Some(vector) = reader.item_vector(&rtxn, id)? else {
+                    audit.missing_vectors += 1;
+                    continue;
+                };
+                // Bit-identical, not near: two embeddings of one text differ
+                // in the last bits when their batches were different widths
+                // (§32), so exact equality undercounts copies rather than
+                // inventing them.
+                let key: Vec<u8> = vector.iter().flat_map(|x| x.to_le_bytes()).collect();
+                let count = seen.entry(key).or_default();
+                *count += 1;
+                if *count > 1 {
+                    audit.repeated_vectors += 1;
+                    repeated = true;
+                }
+            }
+            if repeated {
+                audit.chunks_with_repeats += 1;
+            }
+        }
+        Ok(audit)
+    }
+}
+
+/// What a store holds, counted. See [`VectorStore::audit`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Audit {
+    /// Vectors arroy will search.
+    pub items: u64,
+    /// Trees over them.
+    pub trees: usize,
+    /// Rows in the id-to-chunk map, which is how a hit gets a name.
+    pub owners: u64,
+    /// Chunks with at least one passage.
+    pub chunks: u64,
+    /// Passage ids the chunk map claims, summed. Equal to `items` when every
+    /// vector is claimed by exactly one chunk and no claim dangles.
+    pub passages: u64,
+    /// The counter the next passage id comes from.
+    pub next_id: u32,
+    /// The most passage ids any one chunk claims.
+    pub widest: usize,
+    /// Ids whose vector is bit-identical to another id's of the same chunk.
+    pub repeated_vectors: u64,
+    /// Chunks holding at least one such pair.
+    pub chunks_with_repeats: u64,
+    /// Ids the chunk map claims that arroy has no vector for.
+    pub missing_vectors: u64,
 }
 
 /// Open a reader, or `None` when nothing has been built yet.

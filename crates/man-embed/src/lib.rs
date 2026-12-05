@@ -11,7 +11,7 @@ mod store;
 
 pub use passage::{Passage, passages};
 pub use pool::{cls_pool, mean_pool, normalize};
-pub use store::VectorStore;
+pub use store::{Audit, VectorStore};
 
 /// Turns text into vectors.
 ///

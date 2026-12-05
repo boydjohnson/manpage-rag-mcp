@@ -8151,6 +8151,10 @@ variance was, so it is invisible here rather than explained.
 | before the forced pass | 816 MiB | 269 MiB |
 | after it | **1.9 GiB** | 331 MiB |
 
+**The explanation below is wrong; §35 counts it.** The store is not holding
+dead pages — it is holding a second copy of every vector, which is why the
+figure is almost exactly 2×.
+
 One forced pass added about 1.1 GiB. §28.7 noticed a forced pass adding 112 MB
 and said it did not know whether that settles; it was looking at a
 lexical-only index, where there are no vectors to rewrite. With the encoder a
@@ -8186,6 +8190,10 @@ third decimal.
 
 The lexical column is identical, so this is entirely the semantic half.
 
+**§35 rules out all three candidates named below.** Declining to guess was
+right; the three things worth guessing between were all wrong, and the answer
+came from counting the store rather than reasoning about it.
+
 Why is not established here and should not be guessed at. The honest shape of
 it: a forced pass deletes and re-adds every item, ids come from a counter that
 only increases, and the trees are then rebuilt over a store whose free space
@@ -8217,3 +8225,146 @@ either way, two cases — are the first set complete enough to write it from.
 * Whether a cold build into a *non-empty* directory behaves like the cold
   build or like the forced one. §34.4's advice assumes deleting the directory,
   and that assumption is untested.
+
+## 35. A forced pass does not replace a vector, it adds a second one
+
+§34 got the time, the disk and the recall right and the reason for two of them
+wrong. §34.2 attributed a store going 816 MiB → 1.9 GiB to LMDB keeping the
+pages the overwritten vectors used to occupy. §34.3 offered three candidate
+mechanisms for two lost labelled cases — the id range, the node budget, the
+tree count — and declined to pick between them, which was the right instinct
+about the wrong three things.
+
+Both stores were still on disk. Counting them answers it in seconds, and the
+answer is not any of the four.
+
+### 35.1 Every count is exactly double
+
+`VectorStore::audit` counts the four quantities that have to agree, and
+`examples/store --audit` prints them:
+
+| | cold (§32) | forced (§34) |
+| --- | --- | --- |
+| arroy items | 224,085 | **448,170** |
+| rows in the id→chunk map | 224,085 | **448,170** |
+| chunks with passages | 88,661 | 88,661 |
+| passage ids the chunks claim | 224,085 | **448,170** |
+| `next_id` | 224,085 | **448,170** |
+| trees | 110 | 91 |
+| widest chunk | 3,943 passages | 7,886 |
+| ids repeating another id's vector | 3,844, in 134 chunks | **227,929, in 88,661 chunks** |
+| claimed ids with no vector | 0 | 0 |
+
+The chunk count is unchanged and every other count doubles. Nothing dangles,
+so this is not a half-finished write: the second copy is fully indexed, fully
+named by the owner map, and fully claimed by its chunk.
+
+The repeat figure closes the argument arithmetically. The cold store holds
+224,085 ids across 220,241 distinct vector values. Double every one of those
+groups and the number of ids that repeat a sibling's vector becomes
+448,170 − 220,241 = **227,929**, which is the measured figure — exactly, not
+approximately. Every chunk in the corpus is in the affected set and none is
+missed.
+
+### 35.2 Where it happens
+
+`flush` appends a chunk's new passage ids to the ids it already had:
+
+```rust
+let mut all = read_ids(self.passages.get(&wtxn, chunk_id)?);
+all.extend(ids);
+```
+
+Nothing on that path deletes anything, and `add_item` under a fresh id does
+not displace the old one — arroy keys items by id and the counter only
+increases. The store's one deletion path is `forget_chunks`, which `reindex`
+calls with the chunks of pages the sweep found no file on disk holds.
+
+A forced pass holds every page it started with, and chunk ids are derived from
+content, so a forced pass orphans nothing, so nothing is deleted. The two
+facts that make `force` safe to re-run — it re-reads everything, and the ids
+are stable — are exactly the two that make it duplicate.
+
+In principle this is not specific to `force`: any path that re-embeds a chunk
+which already has passages duplicates it. In practice `force` is the only path
+that reaches it, because every other one either skips unchanged content (§28,
+§33) or folds it, and a page whose content changed gets new chunk ids while its
+old ones go through the sweep.
+
+### 35.3 What that does to a search
+
+What is established: the semantic half now spends half its budget on stale
+twins, and its budget shrank at the same time. `search_k` defaults to
+`n_trees × count`, and the tree count fell 110 → 91 while the items doubled.
+On top of that `hits_with` over-fetches `limit × 4` and then collapses hits by
+chunk, so a raw window that used to yield up to `4 × limit` distinct chunks now
+yields about half as many. Both effects push the same way, and arroy's own
+probe falling from 95.2%/70.0% to 91.3%/44.0% is the same thing seen from
+inside.
+
+What is not established: that this fully accounts for the two cases. The
+measurement that would settle it is the fix — delete a chunk's existing
+passages before adding its new ones, force again, and score it. Until then the
+size of the effect is attributed and not measured, which is the distinction
+§34.3 was right to insist on.
+
+### 35.4 Two tests claim this property and neither checks it
+
+`crates/man-index/tests/index.rs` says, in a comment:
+
+> `force` reparses regardless, without duplicating anything.
+
+The assertions under that comment are `forced.updated == 6` and
+`stats()?.pages == 6`: the report, and the page count. The fixture is built by
+`ManIndex::open` with no `with_semantic`, so there is no vector store there for
+anything to be duplicated in. The comment describes the property the test was
+written to establish and the test establishes the two numbers that were easy
+to reach.
+
+`crates/man-embed/tests/store.rs` does attach a real store, and its
+`editing_a_page_replaces_its_vectors` claims the property in its *name*. It
+asserts that the new text is searchable. It never asserts that the old vectors
+are gone, and it never counts the store.
+
+This is §32's defect a second and third time. There,
+`batching_does_not_change_a_vector` asserted `dot > 0.9999`, and §31.3 then
+cited the name as though the name were the assertion. Here a name says
+"replaces" and a comment says "without duplicating", and the property neither
+of them checks is the one that broke. A name is not a check and a comment is
+not a check — which is easy to agree with and was not enough, three times, to
+make anyone write the assertion.
+
+### 35.5 What §34 should have said
+
+§34.4's advice survives and hardens. **Prefer deleting the index directory to
+forcing it** was offered as the better of two sound options; it is in fact the
+way to avoid a defect. The 2.3× disk is honest — it is two corpora — and the
+two lost cases are the visible part of a store half of whose contents answer
+for text that was re-read, re-embedded and written again beside them.
+
+§34.5 asked whether the loss compounds. It does, linearly and without bound: a
+second forced pass adds a third copy, a third adds a fourth. The 4 GiB
+`MAP_SIZE` is about two more forced passes away.
+
+One earlier reading is now wrong in a new way. §31.4 measured the live index at
+1,062 MiB against a fresh store's 815 and attributed the 247 MiB to "the
+history of every forced pass"; §34.2 called that right in mechanism and four
+times too small. Both are wrong. A single forced pass takes a store to 2.3×,
+and 1,062/815 is 1.30×, so the live index has had **no** forced pass over it
+and the 247 MiB is still unexplained.
+
+### 35.6 Not settled
+
+* The fix, and whether the two cases come back with it. Deleting a chunk's
+  existing passages in `flush` before adding its new ones makes a re-embed
+  idempotent, and the two tests in §35.4 should assert the counts `--audit`
+  prints rather than the two numbers nearest to hand.
+* §31.4's 247 MiB, which no longer has an explanation.
+* The 3,844 ids in the *cold* store that repeat another id's vector within
+  their own chunk, across 134 chunks. That is 1.7% of the corpus duplicated
+  before any forced pass, and it predates this measurement; identical
+  boilerplate repeated inside one section would do it, and so would a
+  windowing bug.
+* One chunk claims 3,943 passages against a corpus mean of 2.5, which is 1.8%
+  of every passage on this host inside a single chunk. Whatever that chunk is,
+  nothing has ever looked at it.
