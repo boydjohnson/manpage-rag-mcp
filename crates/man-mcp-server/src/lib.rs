@@ -236,9 +236,12 @@ the page and the flag, `lookup_flag` is exact and cheaper than either. \
 `get_see_also` follows a page's cross references and says which of them \
 this machine actually has.
 
-Every search hit carries a `chunk_uri`. Reading it as a resource returns \
-that exact section, and the URI is worth keeping in your notes because it \
-stays valid. A read is bounded the way `get_man_section` is — 8,000 \
+A search hit carries a `chunk_uri` when the search named no environment. \
+Reading it as a resource returns that exact section, and the URI is worth \
+keeping in your notes because it stays valid. A URI names no environment, \
+so a search confined to one gets no URI at all rather than one that would \
+read this host's page instead; reach those pages through the tools, which \
+take the name. A read is bounded the way `get_man_section` is — 8,000 \
 characters of body by default — and takes the same budget as a URI \
 parameter: `man://1/tar/OPTIONS?max_chars=20000`, clamped to 200..=40,000. \
 A read that was cut short says so in its `_meta`, as `man-rag/truncated` \

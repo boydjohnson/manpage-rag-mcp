@@ -53,6 +53,25 @@ Compress the resulting archive with gzip.
 .Xr nowhere 9
 "#;
 
+/// A `tar(1)` that is not this host's, for the environment tests.
+///
+/// Its `DESCRIPTION` holds a string that appears in no other fixture, so a
+/// hit on it is unambiguously the container's rather than the host's. The
+/// preamble is not decoration: without `.Dd` and `.Os` the parser does not
+/// take the page, which cost one failing run to learn.
+const CONTAINER_TAR: &str = r#".Dd April 23, 2024
+.Dt TAR 1
+.Os
+.Sh NAME
+.Nm tar
+.Nd FOREIGN tar from a container
+.Sh SYNOPSIS
+.Nm
+.Ar file
+.Sh DESCRIPTION
+CONTAINERONLYMARKER lives only in this tree.
+"#;
+
 const GZIP: &str = r#".Dd January 1, 2024
 .Dt GZIP 1
 .Os
@@ -980,6 +999,99 @@ async fn an_environment_can_be_registered_listed_and_forgotten() -> anyhow::Resu
         .ok("forget_environment", json!({ "name": "container" }))
         .await?;
     assert_eq!(again["forgotten"], json!(false));
+    Ok(())
+}
+
+/// A hit from a named environment offers no `chunk_uri`, and says which
+/// manual it is from.
+///
+/// §26.2: the two promises in the server's own instructions contradicted
+/// each other. "Reading it as a resource returns that exact section, and the
+/// URI is worth keeping in your notes because it stays valid" met "`node(1)`
+/// from a container is never confused with `node(1)` here" — and a URI
+/// carries no environment, so a hit from a registered tree handed back a URI
+/// that read the host's page. No error, a plausible body, the wrong
+/// machine's manual.
+///
+/// The test keeps the first promise by withdrawing it where it cannot be
+/// kept, and checks the default path still keeps it in full, including the
+/// round trip — because a fix that quietly stopped offering URIs at all
+/// would also pass the first half of this.
+#[tokio::test]
+async fn a_hit_from_a_named_environment_offers_no_uri_to_read() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+
+    // A second tree, with a page whose body appears nowhere else, so a hit
+    // on it is unambiguously the container's rather than the host's.
+    let temp = served
+        .root
+        .parent()
+        .expect("the fixture root has a parent")
+        .to_path_buf();
+    let container = temp.join("container");
+    std::fs::create_dir_all(container.join("man1"))?;
+    std::fs::write(container.join("man1/tar.1"), CONTAINER_TAR)?;
+    let container = container.to_string_lossy().into_owned();
+
+    served
+        .ok(
+            "register_environment",
+            json!({ "name": "container", "roots": [container.clone()] }),
+        )
+        .await?;
+    // Scoped, which is what the tool's description says the argument is
+    // for: refresh a registered tree without walking the host's whole
+    // manual.
+    served
+        .ok(
+            "reindex_man_pages",
+            json!({ "paths": [container], "environment": "container" }),
+        )
+        .await?;
+
+    let confined = served
+        .ok(
+            "search_man",
+            json!({ "query": "CONTAINERONLYMARKER", "environment": "container" }),
+        )
+        .await?;
+    let hits = confined["hits"].as_array().expect("hits is an array");
+    assert!(
+        !hits.is_empty(),
+        "the container's own page was not found in its own environment: {confined}"
+    );
+    assert_eq!(
+        confined["environment"],
+        json!("container"),
+        "the response does not say which manual answered: {confined}"
+    );
+    for hit in hits {
+        assert_eq!(
+            hit["chunk_uri"],
+            Value::Null,
+            "a confined hit still offered a URI that reads the host's page: {hit}"
+        );
+    }
+
+    // The default path is untouched, and the promise it makes is kept: the
+    // URI it hands back reads the thing it names.
+    let open = served
+        .ok("search_man", json!({ "query": "compress a file" }))
+        .await?;
+    assert_eq!(
+        open["environment"],
+        Value::Null,
+        "an unconfined search claimed an environment: {open}"
+    );
+    let uri = open["hits"][0]["chunk_uri"]
+        .as_str()
+        .unwrap_or_else(|| panic!("an unconfined hit carries a URI: {open}"))
+        .to_string();
+    let body = served.read(&uri).await?;
+    assert!(
+        !body.trim().is_empty(),
+        "the URI an unconfined hit handed back read back empty: {uri}"
+    );
     Ok(())
 }
 

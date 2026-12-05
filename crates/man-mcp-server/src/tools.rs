@@ -116,14 +116,43 @@ pub struct SearchHitOut {
     /// Flags documented in this chunk, when it documents any.
     pub flags: Vec<String>,
     pub score: f32,
-    /// Resource URI for the chunk this hit came from, readable directly.
-    pub chunk_uri: String,
+    /// Resource URI for the chunk this hit came from, readable directly —
+    /// and **null when the search named an environment**, because then there
+    /// is no such URI to give.
+    ///
+    /// A URI names no environment by design (§7, restated in
+    /// `resources.rs`): it is the string an agent writes down and comes back
+    /// to, so its meaning cannot depend on an argument beside it. A read is
+    /// therefore answered from this host's own manual in its own resolution
+    /// order. §26.2 measured what that costs when the two promises are put
+    /// together: a hit from a tree registered as `container` handed back
+    /// `man://1/tar/OPTIONS`, and reading it returned the *host's* `tar` —
+    /// no error, a plausible body, the wrong machine's manual. That is the
+    /// one thing the environments mechanism exists to prevent.
+    ///
+    /// So the round trip is no longer promised where it cannot be kept. It
+    /// is withdrawn whenever `environment` was sent, including when the name
+    /// happens to be one the default order would have reached anyway: the
+    /// server cannot promise a URI lands in a named tree, and a URI that is
+    /// right by coincidence is not a contract.
+    pub chunk_uri: Option<String>,
     pub snippet: String,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SearchOut {
     pub hits: Vec<SearchHitOut>,
+    /// The environment this search was confined to, echoed, and null when it
+    /// was not confined.
+    ///
+    /// §26.8's argument for `build` with the variable that actually changes
+    /// the text: two environments genuinely hold different prose for the
+    /// same `(name, section)`, and a recorded answer that does not say which
+    /// manual produced it cannot be checked later. Echoed rather than
+    /// resolved — it is the caller's argument back, not a claim about which
+    /// of the host's own trees answered when the argument was absent, which
+    /// the retrievers do not report.
+    pub environment: Option<String>,
     /// The limit actually applied, after the default and the ceiling.
     pub limit: usize,
     /// True when the hit list is exactly `limit` long, so there may be more
@@ -367,6 +396,11 @@ impl ManServer {
             .unwrap_or(SEARCH_LIMIT_DEFAULT)
             .clamp(1, SEARCH_LIMIT_MAX);
         let sections = parse_sections(&params.sections)?;
+        // Kept before the request takes it: whether the caller named an
+        // environment decides whether a `chunk_uri` can be honestly
+        // offered, and it is echoed so a recorded answer says which manual
+        // it is an answer from.
+        let confined = params.environment.clone();
         let request = SearchRequest {
             query: params.query,
             sections,
@@ -386,10 +420,11 @@ impl ManServer {
                     heading: hit.heading,
                     flags: hit.flags,
                     score: hit.score,
-                    chunk_uri: hit.chunk_uri,
+                    chunk_uri: confined.is_none().then_some(hit.chunk_uri),
                     snippet: hit.snippet,
                 })
                 .collect(),
+            environment: confined,
             limit,
             may_have_more,
             semantic,
