@@ -74,7 +74,10 @@ fn main() -> anyhow::Result<()> {
             "repeats {} ids carry a vector another id of the same chunk carries, in {} chunks",
             audit.repeated_vectors, audit.chunks_with_repeats
         );
-        println!("dangling {} claimed ids have no vector", audit.missing_vectors);
+        println!(
+            "dangling {} claimed ids have no vector",
+            audit.missing_vectors
+        );
     }
     if args.iter().any(|arg| arg == "--recall") {
         let probes = number("--recall").unwrap_or(32);
