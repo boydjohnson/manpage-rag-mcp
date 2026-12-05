@@ -7,6 +7,11 @@
 //! # The real thing.
 //! cargo run --release -p man-embed --example index --features metal -- /tmp/man-rag
 //!
+//! # Re-embed everything already indexed, changed or not. DESIGN.md §34
+//! # times this; §33 times the incremental pass beside it.
+//! cargo run --release -p man-embed --example index --features metal -- \
+//!     /tmp/man-rag --force
+//!
 //! # Just one environment, for a tree that was registered a moment ago.
 //! cargo run --release -p man-embed --example index --features metal -- \
 //!     /tmp/man-rag --scope host-b
@@ -77,6 +82,7 @@ fn main() -> anyhow::Result<()> {
             .filter(|arg| !arg.starts_with("--"))
             .map_or("target/man-rag", String::as_str),
         scope,
+        args.iter().any(|arg| arg == "--force"),
     )
 }
 
@@ -386,7 +392,7 @@ fn dump_lists(index: &man_index::ManIndex, queries: &[&str], limit: usize) -> an
 }
 
 #[cfg(not(have_onnx_model))]
-fn build(_dir: &str, _scope: Option<&str>) -> anyhow::Result<()> {
+fn build(_dir: &str, _scope: Option<&str>, _force: bool) -> anyhow::Result<()> {
     eprintln!("no model: see crates/man-embed/models/README.md");
     Ok(())
 }
@@ -398,7 +404,7 @@ fn build(_dir: &str, _scope: Option<&str>) -> anyhow::Result<()> {
 /// what makes a tree registered a moment ago cheap to index: the point of
 /// `--register` is unreachable without it, since the alternative is walking
 /// every root on the manpath to prove nothing on them moved.
-fn build(dir: &str, scope: Option<&str>) -> anyhow::Result<()> {
+fn build(dir: &str, scope: Option<&str>, force: bool) -> anyhow::Result<()> {
     use man_embed::{BgeSmall, Embedder, VectorStore};
     use man_index::ManIndex;
 
@@ -415,7 +421,8 @@ fn build(dir: &str, scope: Option<&str>) -> anyhow::Result<()> {
     let request = match scope {
         Some(name) => ReindexRequest::new().in_environment(name),
         None => ReindexRequest::new(),
-    };
+    }
+    .forced(force);
     let report = index.reindex(&request, &mut |done, total| {
         if done % 2000 == 0 || done == total {
             eprintln!("  {done}/{total}  {:.0}s", started.elapsed().as_secs_f64());

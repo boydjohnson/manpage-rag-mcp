@@ -8112,3 +8112,108 @@ it and could reasonably attribute it to indexing.
 * A forced pass with the encoder. §28 timed `force` lexically at 61–121 s;
   with weights it should now be near §32's 26 minutes rather than §31's 84,
   and "should be" is not a measurement.
+
+## 34. A forced pass costs the same time, twice the disk, and two cases
+
+§33.2 left one item open and expected it to be dull: a forced pass with the
+encoder "should now be near §32's 26 minutes rather than §31's 84", and
+"should be" is not a measurement. The time is dull. Nothing else about it is.
+
+`examples/index` could not do this before. `ReindexRequest::forced(bool)` has
+always existed and nothing in the example called it, so the force path was
+reachable only through the MCP server against the live index — which is why
+§28 measured it that way, and why it had never been measured with weights.
+The example now takes `--force`.
+
+### 34.1 The time is what §33.2 guessed
+
+A forced pass over a copy of the index §32 built, same host, encoder present:
+
+| | report | `duration_ms` |
+| --- | --- | --- |
+| §32, cold into an empty directory | `indexed 16292` | 1,589.9 s |
+| forced over that index | `updated 16292` | **1,591.2 s** |
+
+1.3 seconds apart on 26 minutes, and the checkpoint series is the same series
+to within a second or two at every one of the eight points. A forced pass is a
+cold pass that overwrites instead of inserting: it re-embeds all 224,085
+passages, which is all of the cost.
+
+This also closes §28's oddity from the other side. §28 saw forced passes at
+61 s, 121 s and 92 s lexically and could not explain the factor of two. With
+the encoder the embedding term is 96% of the pass and swamps whatever that
+variance was, so it is invisible here rather than explained.
+
+### 34.2 The store more than doubles
+
+| | `vectors/data.mdb` | `index/` |
+| --- | --- | --- |
+| before the forced pass | 816 MiB | 269 MiB |
+| after it | **1.9 GiB** | 331 MiB |
+
+One forced pass added about 1.1 GiB. §28.7 noticed a forced pass adding 112 MB
+and said it did not know whether that settles; it was looking at a
+lexical-only index, where there are no vectors to rewrite. With the encoder a
+forced pass rewrites all 224,085 of them, LMDB does not return the pages the
+old ones occupied, and the store grows by roughly its own payload.
+
+§31.4 measured the live index at 1,062 MiB against a fresh store's 815 MiB and
+attributed the 247 MiB to "the history of every forced pass". That reading was
+right in mechanism and far too small in magnitude: a single forced pass is
+worth four times that gap, so the live index has evidently had fewer of them
+through it than its size suggested, or has been rebuilt since.
+
+### 34.3 And it costs two cases
+
+This is the part §33.2 had no reason to expect. Scored on both labelled sets,
+the forced index against the cold one it was made from:
+
+| | cold (§32) | forced |
+| --- | --- | --- |
+| labelled recall at 6 | 82.4% (61/74) | **79.7% (59/74)** |
+| labelled MRR | 0.627 | 0.621 |
+| paraphrase recall at 6 | 55.3% (21/38) | 55.3% (21/38) |
+| paraphrase MRR | 0.320 | 0.320 |
+| lexical, both sets | identical | identical |
+
+**Two labelled cases lost.** At 1.4pp per case that is 2.7pp, which is above
+the noise floor rather than inside it — the first retrieval change in this
+stretch of work that is. arroy's own recall probe agrees and more loudly: it
+falls from 95.2% mean / 70.0% worst to **91.3% / 44.0%**, so the worst probe
+lost more than a third of its true neighbours. The seven fixed queries the
+builder prints keep their hit lists and their order, with scores moved in the
+third decimal.
+
+The lexical column is identical, so this is entirely the semantic half.
+
+Why is not established here and should not be guessed at. The honest shape of
+it: a forced pass deletes and re-adds every item, ids come from a counter that
+only increases, and the trees are then rebuilt over a store whose free space
+and id range both look nothing like a fresh one's. Any of the id range, the
+node budget §3.7.12 describes, or the tree count arroy chooses could be
+carrying it. That is three candidate mechanisms and no evidence between them.
+
+### 34.4 What to do with `force`, pending that
+
+**Prefer deleting the index directory to forcing it.** A cold build of the same
+corpus costs the same 26 minutes, produces a store 2.3× smaller, and answers
+two more labelled cases. There is no measured respect in which forcing is
+better, and there are three in which it is worse.
+
+That is a sharper version of §28.4, which established that forcing restores
+nothing a forgotten environment lost. It does not merely fail to help; on this
+evidence it damages the index it rewrites. `ReindexParams.force`'s doc string
+says what a forced pass costs in time and should say what it costs in recall,
+and the three figures a caller now has — seconds incremental, 26 minutes
+either way, two cases — are the first set complete enough to write it from.
+
+### 34.5 Not settled
+
+* The mechanism in §34.3, which is the whole question. A tree count and an id
+  range read from both stores would separate the three candidates, and
+  `store.rs` has `tree_count()` already, unexposed.
+* Whether the loss compounds. One forced pass costs two cases; nothing here
+  says whether a second costs two more or none.
+* Whether a cold build into a *non-empty* directory behaves like the cold
+  build or like the forced one. §34.4's advice assumes deleting the directory,
+  and that assumption is untested.
