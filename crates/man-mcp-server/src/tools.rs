@@ -241,6 +241,33 @@ pub struct SectionOut {
     pub see_also: Vec<ManRefOutJson>,
     /// True when any returned section was cut short.
     pub truncated: bool,
+    /// The environment this page was read from, echoed, and null when none
+    /// was named.
+    ///
+    /// This and `build` below are on all three page tools for the reason
+    /// §24.5 left open and §26.8 restated: `build` was on `SearchOut` and
+    /// in `man://index/stats` and nowhere else, so a caller that recorded a
+    /// `get_man_section`, `lookup_flag` or `get_see_also` answer could not
+    /// attribute it to a commit — which is §20's failure exactly, surviving
+    /// on these three because §20 was written while looking at search. §27
+    /// did search's half of the environment echo and said so.
+    ///
+    /// For `environment` the argument is stronger than it was for `build`,
+    /// because two environments genuinely hold different prose for the same
+    /// `(name, section)`: before this, a response from a tree registered as
+    /// `container` was indistinguishable from the host's — `page_name:
+    /// "tar"`, `section: "1"`, and nothing else to tell them apart.
+    ///
+    /// Echoed rather than resolved, in §27's words: it is the caller's
+    /// argument back, not a claim about which of the host's own trees
+    /// answered when the argument was absent, which the retrievers do not
+    /// report.
+    pub environment: Option<String>,
+    /// The commit this server was built from, `-dirty` if the tree was not
+    /// clean, `unknown` where there was no git to ask. See
+    /// [`SearchOut::build`] for why it travels with the answer, and
+    /// `environment` above for why these two arrived together.
+    pub build: &'static str,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -286,6 +313,11 @@ pub struct FlagOut {
     /// Offered only when `exact` is empty: flags documented on the page that
     /// resemble the one asked for.
     pub near: Vec<FlagMatchOut>,
+    /// The environment this flag was looked up in, echoed. See
+    /// [`SectionOut::environment`].
+    pub environment: Option<String>,
+    /// The commit this server was built from. See [`SectionOut::build`].
+    pub build: &'static str,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -300,6 +332,11 @@ pub struct SeeAlsoParams {
 pub struct SeeAlsoOut {
     pub page_found: bool,
     pub refs: Vec<ManRefOutJson>,
+    /// The environment this page's references were read from, echoed. See
+    /// [`SectionOut::environment`].
+    pub environment: Option<String>,
+    /// The commit this server was built from. See [`SectionOut::build`].
+    pub build: &'static str,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -461,6 +498,9 @@ impl ManServer {
             .unwrap_or(SECTION_CHARS_DEFAULT)
             .clamp(SECTION_CHARS_MIN, SECTION_CHARS_MAX);
         let name = params.name.clone();
+        // Kept before the request takes it, so the answer says which manual
+        // it is an answer from (§24.5, §26.8).
+        let confined = params.environment.clone();
         let request = SectionRequest {
             name: params.name,
             section,
@@ -473,7 +513,7 @@ impl ManServer {
             .with(move |index| index.get_section(&request))
             .await?;
         let Some(page) = found else {
-            return Ok(Json(SectionOut::missing(name)));
+            return Ok(Json(SectionOut::missing(name, confined)));
         };
         let truncated = page.sections.iter().any(|section| section.truncated);
         Ok(Json(SectionOut {
@@ -499,6 +539,8 @@ impl ManServer {
                 .collect(),
             see_also: page.see_also.into_iter().map(into_ref).collect(),
             truncated,
+            environment: confined,
+            build: crate::BUILD,
         }))
     }
 
@@ -515,6 +557,7 @@ impl ManServer {
         Parameters(params): Parameters<FlagParams>,
     ) -> Result<Json<FlagOut>, ErrorData> {
         let section = parse_section(params.section.as_ref())?;
+        let confined = params.environment.clone();
         let request = FlagRequest {
             name: params.name,
             section,
@@ -534,6 +577,8 @@ impl ManServer {
                 .take(NEAR_MATCHES_MAX)
                 .map(into_flag)
                 .collect(),
+            environment: confined,
+            build: crate::BUILD,
         }))
     }
 
@@ -552,19 +597,18 @@ impl ManServer {
         let section = parse_section(params.section.as_ref())?;
         let name = params.name;
         let environment = params.environment;
+        let confined = environment.clone();
         let found = self
             .index
             .with(move |index| index.see_also(&name, section.as_ref(), environment.as_deref()))
             .await?;
-        Ok(Json(match found {
-            Some(refs) => SeeAlsoOut {
-                page_found: true,
-                refs: refs.into_iter().map(into_ref).collect(),
-            },
-            None => SeeAlsoOut {
-                page_found: false,
-                refs: Vec::new(),
-            },
+        Ok(Json(SeeAlsoOut {
+            page_found: found.is_some(),
+            refs: found
+                .map(|refs| refs.into_iter().map(into_ref).collect())
+                .unwrap_or_default(),
+            environment: confined,
+            build: crate::BUILD,
         }))
     }
 
@@ -824,7 +868,13 @@ impl ManServer {
 
 impl SectionOut {
     /// The answer for a page this manual does not have.
-    fn missing(name: String) -> Self {
+    ///
+    /// It carries `environment` and `build` like any other: a caller that
+    /// records "not installed" needs to know which manual was asked and
+    /// which server answered as much as one that records a body, and more
+    /// so, because §26.8 measured a registered tree answering `page_found:
+    /// false` for a page that is in it but has not been walked yet.
+    fn missing(name: String, environment: Option<String>) -> Self {
         Self {
             page_found: false,
             page_name: name,
@@ -835,6 +885,8 @@ impl SectionOut {
             other_sections: Vec::new(),
             see_also: Vec::new(),
             truncated: false,
+            environment,
+            build: crate::BUILD,
         }
     }
 }

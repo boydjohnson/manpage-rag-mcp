@@ -277,9 +277,12 @@ Responses are bounded and say when a bound bit: `truncated`, \
 `omitted_chars` and `may_have_more` mean there is more to ask for, not that \
 something went wrong.
 
-Every search response carries `build`, the commit this server was built \
-from. This process keeps the build it was started with for your whole \
-session, so if you are recording results to compare against later, record \
-`build` with them — otherwise the numbers cannot be attributed to any \
-version of the code. `man://index/stats` carries it as `server_build` \
-alongside the corpus counts.";
+`search_man`, `get_man_section`, `lookup_flag` and `get_see_also` each \
+carry `build`, the commit this server was built from, and `environment`, \
+the manual you asked for echoed back. This process keeps the build it was \
+started with for your whole session, so if you are recording results to \
+compare against later, record `build` with them — otherwise the numbers \
+cannot be attributed to any version of the code, and two manuals hold \
+different prose for the same page, so record `environment` with them too. \
+`man://index/stats` carries the build as `server_build` alongside the \
+corpus counts.";

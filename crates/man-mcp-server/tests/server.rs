@@ -1557,3 +1557,121 @@ async fn a_completion_list_that_was_cut_short_states_no_total() -> anyhow::Resul
     assert_eq!(whole.total, Some(1), "{whole:?}");
     Ok(())
 }
+
+/// The three page tools say which manual and which build answered.
+///
+/// §20 put `build` on `SearchOut` while looking at search; §24.5 recorded
+/// that the other three were left out and that a caller recording their
+/// output could not attribute it to a commit; §27 did search's half of the
+/// environment echo and left these. The assertion worth having is the
+/// second half: a response from a registered tree and one from the host are
+/// otherwise identical in every content-free field, so without the echo a
+/// recorded answer cannot be told from the wrong machine's.
+#[tokio::test]
+async fn every_page_tool_names_the_manual_and_the_build_that_answered() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+
+    // Unconfined first: `environment` is null rather than a guess at which
+    // of the host's own trees answered, which is not something the
+    // retrievers report.
+    for (tool, arguments) in [
+        ("get_man_section", json!({ "name": "tar" })),
+        ("lookup_flag", json!({ "name": "tar", "flag": "-z" })),
+        ("get_see_also", json!({ "name": "tar" })),
+    ] {
+        let answered = served.ok(tool, arguments).await?;
+        // Present and null, not absent: indexing a `Value` gives `Null` for
+        // a key that is not there, so a test that only compared against
+        // `Null` would pass on a response with no such field at all.
+        assert!(
+            answered
+                .as_object()
+                .is_some_and(|fields| fields.contains_key("environment")),
+            "{tool} has no environment field: {answered}"
+        );
+        assert_eq!(
+            answered["environment"],
+            Value::Null,
+            "{tool} claimed an environment nobody asked for: {answered}"
+        );
+        let build = answered["build"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{tool} does not say which build answered: {answered}"));
+        assert!(!build.is_empty(), "{tool} reported an empty build");
+    }
+
+    // And a tree registered under a name of its own, whose `tar(1)` is a
+    // different page from the host's.
+    let temp = served
+        .root
+        .parent()
+        .expect("the fixture root has a parent")
+        .to_path_buf();
+    let container = temp.join("attribution");
+    std::fs::create_dir_all(container.join("man1"))?;
+    std::fs::write(container.join("man1/tar.1"), CONTAINER_TAR)?;
+    let container = container.to_string_lossy().into_owned();
+    served
+        .ok(
+            "register_environment",
+            json!({ "name": "elsewhere", "roots": [container.clone()] }),
+        )
+        .await?;
+    served
+        .ok(
+            "reindex_man_pages",
+            json!({ "paths": [container], "environment": "elsewhere" }),
+        )
+        .await?;
+
+    let foreign = served
+        .ok(
+            "get_man_section",
+            json!({ "name": "tar", "environment": "elsewhere" }),
+        )
+        .await?;
+    assert_eq!(foreign["environment"], json!("elsewhere"), "{foreign}");
+    assert_eq!(
+        foreign["summary"],
+        json!("FOREIGN tar from a container"),
+        "the registered tree's own page did not answer: {foreign}"
+    );
+    let host = served
+        .ok("get_man_section", json!({ "name": "tar" }))
+        .await?;
+    assert_eq!(host["environment"], Value::Null, "{host}");
+    assert_eq!(
+        host["summary"],
+        json!("manipulate tape archives"),
+        "the host's page did not answer: {host}"
+    );
+
+    // A page the named manual does not have is still attributed. §26.8
+    // measured this case answering `page_found: false` for a page that is
+    // in the tree but unwalked, so it is the answer most in need of saying
+    // which manual it is an answer from.
+    let absent = served
+        .ok(
+            "get_man_section",
+            json!({ "name": "gzip", "environment": "elsewhere" }),
+        )
+        .await?;
+    assert_eq!(absent["page_found"], json!(false), "{absent}");
+    assert_eq!(absent["environment"], json!("elsewhere"), "{absent}");
+    assert!(absent["build"].is_string(), "{absent}");
+
+    for tool in ["lookup_flag", "get_see_also"] {
+        let mut arguments = json!({ "name": "tar", "environment": "elsewhere" });
+        if tool == "lookup_flag" {
+            arguments["flag"] = json!("-z");
+        }
+        let answered = served.ok(tool, arguments).await?;
+        assert_eq!(
+            answered["environment"],
+            json!("elsewhere"),
+            "{tool} does not say which manual answered: {answered}"
+        );
+        assert!(answered["build"].is_string(), "{tool}: {answered}");
+    }
+    Ok(())
+}
