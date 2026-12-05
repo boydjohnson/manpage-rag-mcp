@@ -44,6 +44,14 @@
 # The measurements that need weights (DESIGN.md §9.x, §10.5) are a human's job
 # on a machine that has them; a 127 MiB download per run would not make them
 # any more trustworthy. There is deliberately no job that fetches the model.
+#
+# A second thing it now checks, and the same distinction applies. The
+# `gpu-backends` job compiles `wgpu` and `vulkan` on amd64 Linux, because the
+# GPU features were declared in two manifests and fed to rustc by nothing: the
+# `test` job builds the default `flex` and stops. A green leg there means that
+# feature compiles and links on Linux without a vendor SDK. It does not mean
+# the backend initializes, which needs a device; DESIGN.md §9.4's numbers stay
+# a human's job on hardware, as the encoder measurements do.
 name: CI
 
 on:
@@ -193,6 +201,94 @@ jobs:
             echo '```'
             grep -E '^test result:' "$log" || echo "no test result lines"
             echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  gpu-backends:
+    # The GPU features were declared and never compiled by anything.
+    #
+    # `man-mcp-server` forwards its backend features to `man-embed`, which
+    # forwards them to burn: `wgpu` and `vulkan` are one wgpu runtime with the
+    # shader compiler swapped (DESIGN.md §9.4). The `test` job above builds the
+    # default `flex` and nothing else, so on Linux — the platform this project
+    # is not developed on — `ash`, `tracel-ash`, `cubecl-spirv` and `wgpu`
+    # 30.0.2 had never been fed to rustc by CI at all. The resolver says they
+    # are satisfiable for x86_64-unknown-linux-gnu; that is not the same claim
+    # as "they compile", and the difference is this job.
+    #
+    # It needs no GPU. `cargo build` compiles shaders at run time, not build
+    # time, and `ash` loads `libvulkan.so.1` with `dlopen`, so nothing here
+    # links against a driver. A runner with no GPU and no Vulkan loader is
+    # therefore a complete test of the build, and no test whatsoever of
+    # whether the backend then initializes — DESIGN.md §9.4's table stays a
+    # human's job on hardware. What a green leg here means is exactly: this
+    # feature compiles and links on amd64 Linux.
+    #
+    # `build`, not `check`: the question is whether the binary comes out, and
+    # `cargo check` stops before the link.
+    #
+    # Defaults are kept rather than `--no-default-features`, because
+    # `--features vulkan` on top of the default `flex` is the invocation the
+    # README documents and therefore the one that has to work. A
+    # backend-only build (`--no-default-features --features vulkan`, burn
+    # holding no CPU backend at all) is untested here and was never claimed.
+    #
+    # `cuda` and `rocm` are deliberately absent: both want a vendor toolkit at
+    # build time, which a runner does not have. `metal` cannot run on Linux,
+    # and `vulkan` is the leg that would fail on macOS — see the VULKAN_SDK
+    # panic in `cubecl-wgpu`'s own build.rs, which is gated on
+    # `target_os = "macos"` and is the reason this job is Linux-only rather
+    # than a matrix over runners.
+    name: compile ${{ matrix.backend }} (amd64 Linux, no GPU, build only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      # Both legs always run. "wgpu compiles and vulkan does not" is a result
+      # worth having in one go, and fail-fast would hide whichever leg lost
+      # the race.
+      fail-fast: false
+      matrix:
+        backend: [wgpu, vulkan]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Confirm no Vulkan SDK is present
+        # The claim this job rests on, asserted rather than assumed: on Linux
+        # the SPIR-V path needs no vendor SDK at build time. If VULKAN_SDK
+        # were set in the environment, a green run would stop being evidence
+        # for that and nobody would be able to tell from the log.
+        run: |
+          if [ -n "${VULKAN_SDK:-}" ]; then
+            echo "::error::VULKAN_SDK is set ($VULKAN_SDK). This job must prove the build needs no SDK."
+            exit 1
+          fi
+          echo "VULKAN_SDK unset; building ${{ matrix.backend }} without one."
+
+      - name: Install Rust ${{ env.RUST_VERSION }}
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+          rustc --version
+          cargo --version
+
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c
+        with:
+          # Per leg: the two share a lockfile but not a feature set, and one
+          # cache for both would thrash on every run.
+          key: gpu-${{ matrix.backend }}
+
+      - name: cargo build -p man-mcp-server --features ${{ matrix.backend }}
+        run: cargo build -p man-mcp-server --features ${{ matrix.backend }}
+
+      - name: Summarise
+        if: always()
+        run: |
+          {
+            echo "### \`${{ matrix.backend }}\` on amd64 Linux"
+            echo
+            echo "\`cargo build -p man-mcp-server --features ${{ matrix.backend }}\`,"
+            echo "on a runner with no GPU and no Vulkan SDK. A pass means the"
+            echo "feature compiles and links; it says nothing about whether the"
+            echo "backend initializes on a device, which needs hardware."
           } >> "$GITHUB_STEP_SUMMARY"
 
   fmt:
