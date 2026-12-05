@@ -384,7 +384,12 @@ fn first_reindex_indexes_everything_and_the_second_skips_it() -> anyhow::Result<
     assert_eq!(again.updated, 0, "{again:?}");
     assert_eq!(again.removed, 0, "{again:?}");
 
-    // `force` reparses regardless, without duplicating anything.
+    // `force` reparses regardless. This says nothing about duplication,
+    // which it used to claim: this fixture has no semantic half, so there is
+    // nothing here for a vector to be duplicated in, and the two numbers
+    // below are the report and the page count. DESIGN.md §35.4 — the claim
+    // held for six months over assertions that could not have caught it.
+    // `man-embed/tests/store.rs` makes it against a real store.
     let forced = fixture.reindex(true)?;
     assert_eq!(forced.updated, 6, "{forced:?}");
     assert_eq!(fixture.index.stats()?.pages, 6);

@@ -7,6 +7,10 @@
 //! reindex actually forgot the passages it removed, rather than trusting
 //! that it did.
 //!
+//! `--audit` counts the four things that have to agree — arroy's items, the
+//! id-to-chunk map, the chunk-to-ids map and the id counter — and reports
+//! how many vectors are second copies. DESIGN.md §35.
+//!
 //! `--recall [probes] [window]` runs the self-check a reindex runs, without
 //! reindexing: one pass over every vector, so seconds rather than the hour a
 //! rebuild costs. Useful for asking the question of an index that is already
@@ -57,6 +61,23 @@ fn main() -> anyhow::Result<()> {
             Some(reach) => println!("env {name:<24} {reach} passages"),
             None => println!("env {name:<24} no environments recorded"),
         }
+    }
+    if args.iter().any(|arg| arg == "--audit") {
+        let audit = store.audit()?;
+        println!("items   {}", audit.items);
+        println!("owners  {}", audit.owners);
+        println!("chunks  {}", audit.chunks);
+        println!("claimed {}", audit.passages);
+        println!("next_id {}", audit.next_id);
+        println!("widest  {} passages in one chunk", audit.widest);
+        println!(
+            "repeats {} ids carry a vector another id of the same chunk carries, in {} chunks",
+            audit.repeated_vectors, audit.chunks_with_repeats
+        );
+        println!(
+            "dangling {} claimed ids have no vector",
+            audit.missing_vectors
+        );
     }
     if args.iter().any(|arg| arg == "--recall") {
         let probes = number("--recall").unwrap_or(32);

@@ -130,8 +130,45 @@ fn stats_report_the_model_and_the_vectors() -> anyhow::Result<()> {
 }
 
 #[test]
+fn a_forced_pass_does_not_duplicate_a_vector() -> anyhow::Result<()> {
+    let mut fixture = Fixture::new()?;
+    let before = fixture.index.stats()?.vectors;
+    assert!(before.is_some_and(|count| count > 0), "{before:?}");
+
+    // Twice, because once would not distinguish "deletes the old copy" from
+    // "happens to be idempotent the first time". DESIGN.md §35 measured the
+    // unfixed version at exactly 2x after one pass and would have been 3x
+    // after this second one.
+    for pass in 1..=2 {
+        let report = fixture.index.reindex(
+            &ReindexRequest::new()
+                .over(vec![fixture.root.clone()])
+                .forced(true),
+            &mut |_| {},
+        )?;
+        assert_eq!(report.updated, 3, "pass {pass}: {report:?}");
+        assert_eq!(
+            fixture.index.stats()?.vectors,
+            before,
+            "pass {pass} changed the vector count"
+        );
+    }
+
+    // The count surviving is not the same claim as the index still working:
+    // deleting a chunk's vectors and failing to write the new ones would
+    // also hold a count of zero steady.
+    let hits = fixture.search("throttle bandwidth");
+    assert!(
+        hits.iter().any(|hit| hit.starts_with("rsync(1)")),
+        "{hits:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn editing_a_page_replaces_its_vectors() -> anyhow::Result<()> {
     let mut fixture = Fixture::new()?;
+    let before = fixture.index.stats()?.vectors;
     // Rewrite rsync so its OPTIONS no longer mention bandwidth at all. The
     // stale vectors have to go with the stale chunks: a vector left behind
     // would keep answering for text that is no longer in the index, and
@@ -151,6 +188,18 @@ fn editing_a_page_replaces_its_vectors() -> anyhow::Result<()> {
     assert!(
         hits.iter().any(|hit| hit.starts_with("rsync(1)")),
         "the new text is not searchable: {hits:?}"
+    );
+
+    // The half this test used to leave out, and the half its name claims.
+    // "Replaces" is a count that holds, not just new text that answers: a
+    // pass that added the new vectors and left the old ones would satisfy
+    // every other assertion here. The replacement is one passage where the
+    // original was one passage, so the two counts are equal rather than
+    // merely close. DESIGN.md §35.4 — a name is not a check.
+    assert_eq!(
+        fixture.index.stats()?.vectors,
+        before,
+        "the replaced text's vectors were left behind"
     );
 
     Ok(())
