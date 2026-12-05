@@ -5340,11 +5340,19 @@ The audit came first, because it changes the baseline every comparison below
 is against. Fourteen cases across the two files were missing a page that
 answers them: eight cases in `cases.txt` gained nine pages, six in
 `paraphrases.txt` gained seven. Both files now carry the procedure in their
-own headers; the answer-key commit alongside this section is the change.
-It is cited that way rather than by hash because the hash does not survive
-a squash merge, which is the same attribution problem §20 is about —
-noticed here only because two of this section's own references had already
-been invalidated by a rebase before it was pushed.
+own headers; #5, merged as e5f36e2, is the change.
+
+It is cited by pull request and merge commit rather than by the commit that
+made it, because that commit no longer exists. The first draft of this
+paragraph said "the answer-key commit alongside this section", on the
+reasoning that a hash would not survive a squash merge — which was right
+about the hash and wrong about the phrasing, because the squash collapsed
+all three commits into one and there is no longer a separate answer-key
+commit to point at. Three references in this section have now been
+invalidated: two by a rebase before it was pushed, and this one by the
+merge that published it. A merge commit and a pull request number are the
+only identifiers here that survive their own history, which is §20's
+problem turning up inside the document that records §20's lesson.
 
 The clearest one is `symlink(7)` on "difference between a hard link and a
 symlink". The key held `ln(1)`, `link(2)` and `symlink(2)` — the tool and
