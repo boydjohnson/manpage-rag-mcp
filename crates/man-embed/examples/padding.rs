@@ -70,6 +70,10 @@ fn main() -> anyhow::Result<()> {
     // partition the encoder sees.
     let started = Instant::now();
     let mut lengths: Vec<usize> = Vec::new();
+    // Byte length beside token length, because `store.rs` has no tokenizer:
+    // the key it can actually sort on is `text.len()`, and whether that
+    // proxy recovers the same padding is a measurement, not an assumption.
+    let mut bytes: Vec<usize> = Vec::new();
     let mut pages = 0usize;
     for group in &groups {
         let Ok(page) = parser.parse_group(group) else {
@@ -83,6 +87,7 @@ fn main() -> anyhow::Result<()> {
         if texts.is_empty() {
             continue;
         }
+        bytes.extend(texts.iter().map(String::len));
         let encodings = tokenizer
             .encode_batch(texts, true)
             .map_err(|error| anyhow::anyhow!("tokenize: {error}"))?;
@@ -114,6 +119,19 @@ fn main() -> anyhow::Result<()> {
     }
     let windowed = padded_positions(&windowed_lengths);
 
+    // The same window sort, keyed on bytes instead of tokens: each window is
+    // permuted by byte length and the token lengths follow that permutation,
+    // which is what the pipeline would actually do.
+    let mut by_bytes: Vec<usize> = Vec::with_capacity(lengths.len());
+    for window in 0..lengths.len().div_ceil(FLUSH_EVERY) {
+        let lo = window * FLUSH_EVERY;
+        let hi = (lo + FLUSH_EVERY).min(lengths.len());
+        let mut order: Vec<usize> = (lo..hi).collect();
+        order.sort_unstable_by_key(|&i| bytes[i]);
+        by_bytes.extend(order.into_iter().map(|i| lengths[i]));
+    }
+    let windowed_bytes = padded_positions(&by_bytes);
+
     println!();
     println!("token positions the model is asked to compute");
     println!("  useful (no padding at all)   {useful:>12}");
@@ -122,7 +140,11 @@ fn main() -> anyhow::Result<()> {
         100.0 * useful as f64 / shipped as f64
     );
     println!(
-        "  sorted inside the flush window{windowed:>11}   efficiency {:>5.1}%",
+        "  window-sorted on bytes       {windowed_bytes:>12}   efficiency {:>5.1}%",
+        100.0 * useful as f64 / windowed_bytes as f64
+    );
+    println!(
+        "  window-sorted on tokens      {windowed:>12}   efficiency {:>5.1}%",
         100.0 * useful as f64 / windowed as f64
     );
     println!(
@@ -131,9 +153,9 @@ fn main() -> anyhow::Result<()> {
     );
     println!();
     println!(
-        "sorting inside the window cuts positions by {:.1}% ({:.2}x fewer)",
-        100.0 * (shipped - windowed) as f64 / shipped as f64,
-        shipped as f64 / windowed as f64
+        "the byte-keyed window sort cuts positions by {:.1}% ({:.2}x fewer)",
+        100.0 * (shipped - windowed_bytes) as f64 / shipped as f64,
+        shipped as f64 / windowed_bytes as f64
     );
     println!(
         "a global sort, which needs the whole corpus buffered, cuts {:.1}% ({:.2}x)",
