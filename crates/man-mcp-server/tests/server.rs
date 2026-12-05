@@ -1992,3 +1992,152 @@ async fn the_published_schema_states_the_range_a_bound_is_clamped_to() -> anyhow
     }
     Ok(())
 }
+
+/// §19 closed the parameter *name*; §26.6 found the parameter *value* still
+/// going nowhere quietly. Three causes of an empty answer that a caller
+/// could not tell apart, two of which are now separated.
+#[tokio::test]
+async fn a_filter_value_that_matches_nothing_is_not_an_empty_answer() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+
+    // A mistyped section used to arrive as `page_found: false`, which this
+    // response documents as meaning the page is not installed here — so a
+    // caller was told `tar` is absent because it misspelled a section.
+    let mistyped = served
+        .ok(
+            "get_man_section",
+            json!({ "name": "tar", "section": "banana" }),
+        )
+        .await?;
+    assert_eq!(mistyped["page_found"], json!(false), "{mistyped}");
+    assert_eq!(
+        mistyped["sections_not_in_index"],
+        json!(["banana"]),
+        "a section this index has no page in went unreported: {mistyped}"
+    );
+
+    // And through search, where it was an empty hit list indistinguishable
+    // from a query that matched nothing.
+    let through_search = served
+        .ok(
+            "search_man",
+            json!({ "query": "compress a file", "sections": ["banana"] }),
+        )
+        .await?;
+    assert_eq!(
+        through_search["hits"].as_array().map(Vec::len),
+        Some(0),
+        "{through_search}"
+    );
+    assert_eq!(
+        through_search["sections_not_in_index"],
+        json!(["banana"]),
+        "{through_search}"
+    );
+
+    // A query that matched nothing against a filter this index does hold is
+    // the other case, and it has to look different: an empty list beside no
+    // hits is what tells a caller to change its words rather than its
+    // filter.
+    let no_words = served
+        .ok(
+            "search_man",
+            json!({ "query": "zzzzqqqxnothingatall", "sections": ["1"] }),
+        )
+        .await?;
+    assert_eq!(
+        no_words["hits"].as_array().map(Vec::len),
+        Some(0),
+        "{no_words}"
+    );
+    assert_eq!(
+        no_words["sections_not_in_index"],
+        json!([]),
+        "a section this index holds was reported as absent: {no_words}"
+    );
+
+    // And a search that found something reports nothing here, so the field
+    // is not a standing claim about the filter.
+    let found = served
+        .ok(
+            "search_man",
+            json!({ "query": "compress a file", "sections": ["1"] }),
+        )
+        .await?;
+    assert!(found["hits"].as_array().map(Vec::len) > Some(0), "{found}");
+    assert_eq!(found["sections_not_in_index"], json!([]), "{found}");
+
+    // A heading the page does not have comes back named. §26.6's case: one
+    // real heading and one that goes nowhere, answered with the section and
+    // no mention of the second.
+    let mixed = served
+        .ok(
+            "get_man_section",
+            json!({ "name": "tar", "headings": ["EXIT STATUS", "NOSUCHHEADING"] }),
+        )
+        .await?;
+    assert_eq!(
+        mixed["headings_not_found"],
+        json!(["NOSUCHHEADING"]),
+        "{mixed}"
+    );
+    assert_eq!(
+        mixed["sections"].as_array().map(Vec::len),
+        Some(1),
+        "the real heading did not come back: {mixed}"
+    );
+
+    // Tolerant spelling is not a miss: `exit codes` is how a caller may ask
+    // for `EXIT STATUS`, and listing it as not found would make this field
+    // a lie in the commonest case it exists to describe.
+    let tolerant = served
+        .ok(
+            "get_man_section",
+            json!({ "name": "tar", "headings": ["exit codes"] }),
+        )
+        .await?;
+    assert_eq!(
+        tolerant["headings_not_found"],
+        json!([]),
+        "a tolerated spelling was reported as missing: {tolerant}"
+    );
+    assert_eq!(
+        tolerant["sections"][0]["heading"],
+        json!("EXIT STATUS"),
+        "{tolerant}"
+    );
+
+    // A heading the budget cut short is not a heading that went nowhere.
+    // `headings_not_found` is computed against the page's whole heading
+    // list and not against the sections returned, so a budget can clip
+    // every body in the response without any of them being reported
+    // missing — conflating the two would replace one ambiguity with
+    // another. (`man-index` can also drop a heading entirely, when the
+    // budget lands on exactly zero before it; that case is reachable in
+    // the code and I did not manage to construct it, which §30 records.)
+    let starved = served
+        .ok(
+            "get_man_section",
+            json!({
+                "name": "tar",
+                "headings": ["OPTIONS", "DESCRIPTION", "EXIT STATUS", "SEE ALSO"],
+                "max_chars": 200,
+            }),
+        )
+        .await?;
+    assert!(
+        starved["sections"]
+            .as_array()
+            .expect("sections is an array")
+            .iter()
+            .all(|section| section["truncated"] == json!(true)),
+        "the budget did not actually cut anything: {starved}"
+    );
+    assert_eq!(
+        starved["headings_not_found"],
+        json!([]),
+        "a heading the budget cut short was reported as missing: {starved}"
+    );
+    assert_eq!(starved["truncated"], json!(true), "{starved}");
+    Ok(())
+}

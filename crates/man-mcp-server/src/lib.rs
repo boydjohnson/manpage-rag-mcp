@@ -276,8 +276,19 @@ from another machine can be registered as one, so `node(1)` from a container \
 is never confused with `node(1)` here.
 
 Responses are bounded and say when a bound bit: `truncated`, \
-`omitted_chars` and `may_have_more` mean there is more to ask for, not that \
-something went wrong.
+`omitted_chars`, `omitted_matches`, `omitted_headings`, `omitted_see_also` \
+and `may_have_more` mean there is more to ask for, not that something went \
+wrong. `get_man_section` and `lookup_flag` take `max_chars` and echo the \
+value they applied, so a clamp is visible in the response rather than only \
+by diffing two.
+
+An empty answer says whether your filter or your words were the reason. A \
+`sections` or `section` value naming a section no page here is in comes \
+back in `sections_not_in_index`, and a `headings` value the page does not \
+have comes back in `headings_not_found` — so an empty hit list or \
+`page_found: false` with both of those empty means the query is the thing \
+to change, not the filter. Heading matching is tolerant of spelling, so \
+`exit codes` finds `EXIT STATUS` and is not reported as missing.
 
 `search_man`, `get_man_section`, `lookup_flag` and `get_see_also` each \
 carry `build`, the commit this server was built from, and `environment`, \

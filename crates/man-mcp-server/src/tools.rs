@@ -78,6 +78,68 @@ fn clip(body: &str, budget: usize) -> (String, bool, usize) {
     (kept, true, omitted)
 }
 
+/// Which of these section filters name a section no page in this index is in.
+///
+/// `SectionFilter::from_str` never fails, and cannot: `3pm` and `n` are real
+/// sections, so the grammar has to take any string. §26.6 measured what that
+/// costs. `"banana"` arrives as a well-formed filter, and
+/// `get_man_section{name: "tar", section: "banana"}` answers `page_found:
+/// false` — which `SectionOut` documents as meaning the page is not
+/// installed here, so a caller is told `tar` is absent because it misspelled
+/// a section. Through `search_man` the same mistake is an empty hit list,
+/// byte-identical to a query that simply matched nothing. §26.6's words:
+/// "your filter matched nothing in this index" and "your words matched
+/// nothing" are cheaply separable and currently are not separated.
+///
+/// Reported as a field rather than refused as `invalid_params`, which is a
+/// change of mind a test caused and §30 records. §19's argument — a rejected
+/// call is a bug report and an ignored one is a wrong answer — reaches the
+/// parameter *name*, where the server knows the caller is wrong. Here it
+/// does not: the only oracle available is the corpus, and the corpus cannot
+/// tell a section that is not a section from a section this index has no
+/// pages in. On a two-page fixture `section: "9"` is the latter, and
+/// refusing it would tell a caller it got a parameter wrong because the
+/// index is small. A field says what was found without claiming whose fault
+/// it is, and the caller still gets its answer.
+///
+/// Asked only where the answer was empty, so an ordinary call pays nothing
+/// for the `stats()` query and it lands on the path that was going to
+/// disappoint the caller anyway. The consequence is in §30: a `sections`
+/// list where one member is bogus and another returns hits is still
+/// narrowed silently.
+///
+/// Index-wide rather than per environment, which is the permissive
+/// direction on purpose: it names only a section that exists in no manual
+/// this index holds, never one that exists in a manual the caller did not
+/// name.
+async fn sections_not_in_index(
+    index: &crate::Index,
+    given: &[String],
+    parsed: &[SectionFilter],
+) -> Result<Vec<String>, ErrorData> {
+    if given.is_empty() {
+        return Ok(Vec::new());
+    }
+    let stats = index.with(move |index| index.stats()).await?;
+    // An index with nothing in it has no sections to check against, and
+    // naming every filter against an empty corpus would say the caller's
+    // spelling was wrong when the corpus is simply not built yet.
+    if stats.per_section.is_empty() {
+        return Ok(Vec::new());
+    }
+    let held: Vec<man_parser::Section> = stats
+        .per_section
+        .iter()
+        .map(|(section, _)| man_parser::Section::new(section))
+        .collect();
+    Ok(given
+        .iter()
+        .zip(parsed)
+        .filter(|(_, filter)| !held.iter().any(|section| filter.matches(section)))
+        .map(|(raw, _)| raw.clone())
+        .collect())
+}
+
 /// Spend a budget of characters over a list, in order, keeping items whole.
 ///
 /// Returns what fits and how many were left out, and takes the remaining
@@ -262,6 +324,21 @@ pub struct SearchHitOut {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SearchOut {
     pub hits: Vec<SearchHitOut>,
+    /// Section filter values this index has no page in, as the caller spelled
+    /// them.
+    ///
+    /// Populated only when the answer was otherwise empty, which is when it
+    /// is worth the lookup and when a caller most needs it: an empty hit
+    /// list had three causes — a filter that excluded the answer, a filter
+    /// that matches nothing anywhere, and a query with no match — and this
+    /// separates the middle one from the other two (§26.6). Empty where the
+    /// filters are all sections this index holds, so an empty list beside no
+    /// hits means the query is the thing to change.
+    ///
+    /// Not an error, because the only oracle is the corpus and the corpus
+    /// cannot tell a section that is not a section from a section this index
+    /// has no pages in. See [`sections_not_in_index`].
+    pub sections_not_in_index: Vec<String>,
     /// The environment this search was confined to, echoed, and null when it
     /// was not confined.
     ///
@@ -311,6 +388,9 @@ pub struct SectionParams {
     /// rather than the whole page, which is what makes this tool safe to
     /// call on a page you have not seen: `available_headings` comes back
     /// either way, so the second call can ask for what it needs.
+    ///
+    /// A heading this page does not have comes back in
+    /// `headings_not_found` rather than going nowhere quietly (§26.6).
     #[serde(default)]
     pub headings: Vec<String>,
     /// Characters of body text across the whole response — not per
@@ -357,6 +437,30 @@ pub struct SectionOut {
     pub section: String,
     pub summary: Option<String>,
     pub sections: Vec<SectionTextOut>,
+    /// Headings that were asked for and that this page does not have, as
+    /// the caller spelled them.
+    ///
+    /// §26.6: `headings: ["EXIT STATUS", "NOSUCHHEADING"]` returned the one
+    /// section with no mention that the second went nowhere, so a filter
+    /// that excluded the answer and a filter that names nothing looked the
+    /// same. Matching is tolerant of spelling — `exit codes` finds `EXIT
+    /// STATUS` — so a heading listed here was not merely spelled oddly: the
+    /// page has nothing it could mean. Empty when every heading landed, and
+    /// empty when none was asked for.
+    ///
+    /// A heading the budget had no room for is *not* listed here; it is
+    /// what `truncated` reports.
+    pub headings_not_found: Vec<String>,
+    /// The `section` value asked for, when this index has no page in it at
+    /// all — a list because the two tools report this the same way, holding
+    /// at most one entry here.
+    ///
+    /// §26.6: a mistyped section arrived as `page_found: false`, which this
+    /// response documents as meaning the page is not installed here, so a
+    /// caller was told `tar` is absent because it misspelled a section. The
+    /// two are now distinguishable. See [`sections_not_in_index`] for why
+    /// this is a field and not a refusal.
+    pub sections_not_in_index: Vec<String>,
     /// The headings this page has, in page order, so a caller can ask again
     /// for one it did not know to ask for.
     ///
@@ -632,6 +736,11 @@ impl ManServer {
             .unwrap_or(SEARCH_LIMIT_DEFAULT)
             .clamp(1, SEARCH_LIMIT_MAX);
         let sections = parse_sections(&params.sections)?;
+        // Both halves of the section filter are kept for the diagnosis
+        // below: the strings as the caller spelled them, to say which one
+        // was wrong, and the filters, to ask the index whether it is.
+        let asked_sections = params.sections.clone();
+        let parsed_sections = sections.clone();
         // Kept before the request takes it: whether the caller named an
         // environment decides whether a `chunk_uri` can be honestly
         // offered, and it is echoed so a recorded answer says which manual
@@ -646,6 +755,16 @@ impl ManServer {
         };
         let semantic = self.index.has_semantic();
         let hits = self.index.with(move |index| index.search(&request)).await?;
+        // An empty hit list has three causes a caller cannot tell apart
+        // (§26.6): a filter that excluded the answer, a filter that matches
+        // nothing anywhere, and a query with no match. The middle one is
+        // separable from the other two, and only here, where there is
+        // nothing to report anyway.
+        let sections_not_in_index = if hits.is_empty() {
+            sections_not_in_index(&self.index, &asked_sections, &parsed_sections).await?
+        } else {
+            Vec::new()
+        };
         let may_have_more = hits.len() == limit;
         Ok(Json(SearchOut {
             hits: hits
@@ -660,6 +779,7 @@ impl ManServer {
                     snippet: hit.snippet,
                 })
                 .collect(),
+            sections_not_in_index,
             environment: confined,
             limit,
             may_have_more,
@@ -689,9 +809,10 @@ impl ManServer {
         // Kept before the request takes it, so the answer says which manual
         // it is an answer from (§24.5, §26.8).
         let confined = params.environment.clone();
+        let asked_headings = params.headings.clone();
         let request = SectionRequest {
             name: params.name,
-            section,
+            section: section.clone(),
             headings: params.headings,
             max_chars: Some(max_chars),
             environment: params.environment,
@@ -701,8 +822,39 @@ impl ManServer {
             .with(move |index| index.get_section(&request))
             .await?;
         let Some(page) = found else {
-            return Ok(Json(SectionOut::missing(name, confined, max_chars)));
+            // `page_found: false` means the page is not installed here, and
+            // a mistyped section had been arriving as exactly that (§26.6).
+            // Asked only when there is no page to report, so the common
+            // path does not pay for it.
+            let unknown = match (params.section.as_ref(), section.as_ref()) {
+                (Some(raw), Some(filter)) => {
+                    sections_not_in_index(
+                        &self.index,
+                        std::slice::from_ref(raw),
+                        std::slice::from_ref(filter),
+                    )
+                    .await?
+                }
+                _ => Vec::new(),
+            };
+            return Ok(Json(SectionOut::missing(
+                name, confined, max_chars, unknown,
+            )));
         };
+        // A heading the page does not have went nowhere quietly: §26.6
+        // measured `headings: ["EXIT STATUS", "NOSUCHHEADING"]` returning
+        // the one section with no mention that the second found nothing.
+        // Compared against the page's whole heading list rather than
+        // against the sections returned, because the budget can stop the
+        // loop early and a starved heading is not a missing one —
+        // `truncated` is what says that happened.
+        let headings_not_found: Vec<String> = asked_headings
+            .into_iter()
+            .filter(|raw| {
+                let canonical = man_parser::headings::canonicalize_query(raw);
+                !page.available_headings.contains(&canonical)
+            })
+            .collect();
         let bodies_cut = page.sections.iter().any(|section| section.truncated);
         // The lists share a second budget of the same size, spent in order
         // of how much a caller can do with what it gets: `other_sections`
@@ -741,6 +893,9 @@ impl ManServer {
                     omitted_chars: text.omitted_chars,
                 })
                 .collect(),
+            headings_not_found,
+            // A page that was found was found in a section this index holds.
+            sections_not_in_index: Vec::new(),
             available_headings,
             omitted_headings,
             other_sections: other_sections
@@ -1105,13 +1260,20 @@ impl SectionOut {
     /// which server answered as much as one that records a body, and more
     /// so, because §26.8 measured a registered tree answering `page_found:
     /// false` for a page that is in it but has not been walked yet.
-    fn missing(name: String, environment: Option<String>, max_chars: usize) -> Self {
+    fn missing(
+        name: String,
+        environment: Option<String>,
+        max_chars: usize,
+        sections_not_in_index: Vec<String>,
+    ) -> Self {
         Self {
             page_found: false,
             page_name: name,
             section: String::new(),
             summary: None,
             sections: Vec::new(),
+            headings_not_found: Vec::new(),
+            sections_not_in_index,
             available_headings: Vec::new(),
             omitted_headings: 0,
             other_sections: Vec::new(),
