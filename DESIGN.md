@@ -8053,3 +8053,62 @@ reading the one in the drawer.
   one rank accounts for it exactly, and that is consistent with both.
 * Binary quantization, untouched. §31.4 has the arithmetic; it does nothing
   for these 26 minutes and is a question about 815 MiB.
+
+## 33. The pass a running server performs costs seconds, with or without the encoder
+
+§31.6 and §32.6 both left the same item open: every timing in both sections is
+a cold build, and the pass a running server actually performs is the
+incremental one. §28 timed that lexically at 4.8 s on a fresh index and 7.3 s
+on a grown one, and said nothing about what the encoder adds, because §28 had
+no encoder.
+
+Two passes over a copy of the index §32 built, same host, encoder present:
+
+| pass | report | `duration_ms` | wall |
+| --- | --- | --- | --- |
+| incremental | `skipped 16292, indexed 0, updated 0` | 7.66 s | 11.09 s |
+| incremental again | `skipped 16292, indexed 0, updated 0` | 4.21 s | 5.59 s |
+
+**The encoder adds nothing measurable.** 7.66 s and 4.21 s against §28's
+7.3 s and 4.8 s: the two sets of numbers are the same numbers, in the opposite
+order, which is the per-run variance rather than a difference between the
+builds.
+
+The reason is in the shape of the pipeline rather than in any optimisation. A
+page whose mtime and size are unchanged is skipped before `passages()` is
+called on it, so an unchanged page never reaches the embedder at all. The
+26 minutes §32 measured is the cost of embedding 224,085 passages, and an
+incremental pass embeds none of them.
+
+So the 26 minutes is a **cold and forced** cost and not an operational one.
+This is the fourth time in this area that a number was true of one pass and
+quoted about another — §28.2 found two caller-facing sentences written against
+the embedding figure while describing a lexical pass, §31.1 found §3.7.8's two
+hours quoted 43% high, and the correct generalisation is still §28's: one
+number cannot be right for every pass, and the process knows which pass it is
+running.
+
+### 33.1 What loading the weights costs when nothing is embedded
+
+The wall column is larger than `duration_ms` by 3.4 s on the first pass and
+1.4 s on the second, and that gap is process startup — chiefly reading the
+encoder into Burn and handing it to Metal. It is paid whether or not a single
+passage is embedded.
+
+That cost falls on this example, which starts a process per pass, and not on
+the MCP server, which loads the encoder once and lives for the client's whole
+session (§20's reason for the build stamp is the same fact). It is worth
+recording only because a reader timing a reindex through this example will see
+it and could reasonably attribute it to indexing.
+
+### 33.2 Still not settled
+
+* A pass where *something* changed. Both passes here skipped all 16,292
+  pages, so the interesting middle case — a handful of pages edited, a
+  toolchain upgraded — is unmeasured. The arithmetic says roughly 96 ms of
+  embedding per changed page, from §32's 1,567 s over 16,292, but that is
+  derived from a cold build's mean and not measured, and a cold build gets
+  full batches of 32 where a few changed pages would not.
+* A forced pass with the encoder. §28 timed `force` lexically at 61–121 s;
+  with weights it should now be near §32's 26 minutes rather than §31's 84,
+  and "should be" is not a measurement.
