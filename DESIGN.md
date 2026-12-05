@@ -6691,42 +6691,63 @@ character somebody puts in a heading is not in the live index yet.
   288 with both, against main's 264, 277 and 278. All ten added tests are
   present in all three; clippy is 0 in all three.
 
-### 29.6 A trap in the verification, and a number in §27.4 that it broke
+### 29.6 A number in §27.4, and two ways to get a configuration wrong
 
-The three-configuration check turned up something that is not about URIs at
-all, and §25.9 is the reason it is worth a subsection rather than a
-parenthesis.
-
-**Symlinking a model directory into the weightless worktree does not make
-`build.rs` rerun.** `cargo::rerun-if-changed=models/…/model.onnx` names a
-path that does not exist yet, so there is no fingerprint to compare against;
-cargo keeps the build script fresh, replays its cached "is absent" warning,
-and the cfg stays off. Nothing fails. The run looks exactly like the one you
-meant to do, warning included, and the warning is the only thing that says
-otherwise. I ran the both-models configuration, got the encoder-only number,
-and noticed only because the replayed warning still named the reranker.
-`cargo clean -p man-embed` between configurations is the fix; the thing to
-check afterwards is whether `Compiling man-embed` appears at all and which
-"is absent" warnings survive.
-
-That trap has already cost this document a number. §27.4 reports "277 tests
-with both models present and **277 with the reranker absent** — the two
-numbers are equal, so no test in the workspace exercises the cross-encoder".
-The two numbers cannot be equal. `mod minilm` is behind
+§27.4 reports "277 tests with both models present and **277 with the reranker
+absent** — the two numbers are equal, so no test in the workspace exercises
+the cross-encoder". The two numbers cannot be equal. `mod minilm` is behind
 `#[cfg(have_rerank_model)]` and carries one test,
 `the_squash_is_bounded_monotonic_and_centred`, which landed in #5, three
 commits before §27 was written. `man-embed` is untouched by this change — a
 zero-line diff against `3af5534` — so its lib-test count is the same on both:
 20 with the encoder alone and 21 with both. Subtracting this change's ten
-from the measurements above, main is 277 with the encoder alone and 278 with
-both. §27.4's reranker-absent figure is the right one and its both-models
-figure is the one that was measured twice.
+from §29.5's measurements, main is 277 with the encoder alone and **278** with
+both.
 
-The conclusion §27.4 drew survives mostly intact, which is the awkward part.
-One test does exercise the cross-encoder module, and it exercises `squash`,
-an arithmetic helper — not the forward pass, not `MiniLmCrossEncoder`, not
-anything that loads a weight. "Nothing checks the harness the §25 numbers
-rest on" is still true. But it was argued from two numbers being equal, and
-they were equal because the same configuration was measured twice, so the
-argument was sound and the evidence was an artefact. §27 is left as written;
-this is the correction, in the place the convention puts it.
+I first attributed that to the cargo trap below, which I had just hit myself,
+and the attribution was wrong. §27's author says what happened and it is
+simpler. Two of the three figures were summed by `awk` over the `^test
+result` lines; the third was summed by eye, and the line dropped was the last
+one, `1 passed`. That line is the one test behind `have_rerank_model`. The
+number left out of the sum was therefore the only piece of evidence against
+the inference the sum was being used to draw.
+
+The method failure is not arithmetic, and it is worth more than the number.
+A per-configuration total is a derived figure, and two of these were derived
+by a tool and one by a person, and then all three were published in a row
+looking alike. A table flattens the difference between a measured value and a
+remembered one, and invites equal trust in both. That is the same shape as
+§29.4's `/`: measured correctly, reasoned about correctly, and still wrong
+until something ran it. Two sessions, two days apart, in one document.
+
+And §27.4's conclusion survives in a sharper and less comfortable form than
+either of us first wrote. `the_squash_is_bounded_monotonic_and_centred`
+asserts that `sigmoid` is bounded, monotonic and centred, over 401 steps. It
+loads no weights, builds no model, and calls nothing in the forward pass;
+`MiniLmCrossEncoder` itself is constructed only by `eval` and `keyaudit`,
+both examples. So **no test exercises the cross-encoder's inference**, which
+is what §25's twelve rows rest on. "No test exercises the cross-encoder" was
+false as a statement about the test count and true as a statement about
+coverage, which is the least comfortable way to be wrong: the conclusion was
+right, the evidence offered for it was not, and correcting the evidence does
+not relieve anybody of the conclusion.
+
+§27 is left as written. §27.4 will be corrected in place on main once #10,
+#11 and #12 have landed, so the paragraph costs one commit rather than three
+rebases; it cites this subsection and this subsection cites it.
+
+Separately, and *not* the cause of the above, the three-configuration check
+turned up a trap of its own. **Symlinking a model directory into the
+weightless worktree does not make `build.rs` rerun.**
+`cargo::rerun-if-changed=models/…/model.onnx` names a path that does not
+exist yet, so there is no fingerprint to compare against; cargo keeps the
+build script fresh, replays its cached "is absent" warning, and the cfg stays
+off. Nothing fails. The run looks exactly like the one you meant to do,
+warning included, and that replayed warning is the only thing that says
+otherwise — which is how I caught it, having run the both-models
+configuration and got the encoder-only number. `cargo clean -p man-embed`
+between configurations is the fix; the thing to check afterwards is whether
+`Compiling man-embed` appears at all and which "is absent" warnings survive.
+It belongs here for §25.9's reason: six defects have shipped from code behind
+a cfg that everybody compiled and nobody tested, and this is a way to check
+all three configurations while testing two of them twice.
