@@ -6866,6 +6866,10 @@ I was asked to leave a finding standing if one was better left, and one of
   accept a reserved share inside it is a question about callers, and the one
   caller this project has measured — §26's session, driving the surface from
   the outside — was not asked.
+* **§29.5's unencoded completions.** Left standing with the argument in
+  §30.2: `complete` is a file this change edits, the finding is §26.9 in the
+  one path a client walks before a URI read, and the fix needs a module that
+  exists only on §29's branch.
 * **`available_headings` has duplicates.** Not a §26 finding and noticed in
   passing while measuring zshall: its 170-item list contains `NAME` sixteen
   times, because it is a meta-man page concatenating many pages and the list
