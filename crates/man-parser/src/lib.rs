@@ -23,6 +23,7 @@ pub mod headings;
 pub mod model;
 pub mod page;
 pub mod roff;
+pub mod uri;
 
 pub use discover::{
     Claim, ManFile, PageGroup, Resolution, discover, man_roots, parse_file_name, resolve,

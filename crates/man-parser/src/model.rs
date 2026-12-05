@@ -77,8 +77,16 @@ pub struct ManPageId {
 
 impl ManPageId {
     /// Canonical `man://{section}/{name}` resource URI.
+    ///
+    /// The name goes through [`crate::uri::encode_name`] rather than into
+    /// the string raw: eleven of this host's pages have a space in their
+    /// name, and a URI with a space in it is not a URI (DESIGN.md §29).
     pub fn uri(&self) -> String {
-        format!("man://{}/{}", self.section, self.name)
+        format!(
+            "man://{}/{}",
+            self.section,
+            crate::uri::encode_name(&self.name)
+        )
     }
 }
 
@@ -146,12 +154,18 @@ pub struct ManSectionChunk {
 
 impl ManSectionChunk {
     /// Canonical `man://{section}/{name}/{heading}` resource URI.
+    ///
+    /// Both variable segments are encoded by [`crate::uri`], which is the
+    /// only place the scheme is spelled. This method used to spell its own
+    /// half — `heading.replace(' ', "_")` — and so did `man-index`'s
+    /// `chunk_uri` and `man-mcp-server`'s parser, each independently, which
+    /// is how §26.9 came to exist.
     pub fn uri(&self) -> String {
         format!(
             "man://{}/{}/{}",
             self.section,
-            self.page_name,
-            self.heading.replace(' ', "_")
+            crate::uri::encode_name(&self.page_name),
+            crate::uri::encode_heading(&self.heading)
         )
     }
 }
