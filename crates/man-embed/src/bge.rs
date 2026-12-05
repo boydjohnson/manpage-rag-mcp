@@ -64,7 +64,11 @@ impl BgeSmall {
     /// flag-dense prose tokenizes far denser than text, so the byte order is
     /// not the token order. Tokenizing the whole buffer here is the same work
     /// the per-batch calls did, and it is what makes the exact key free.
-    fn encode(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+    fn encode(
+        &self,
+        texts: &[String],
+        embedded: &mut dyn FnMut(usize, usize),
+    ) -> Result<Vec<Vec<f32>>> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
@@ -77,11 +81,18 @@ impl BgeSmall {
         order.sort_unstable_by_key(|&i| encodings[i].get_ids().len().min(MAX_TOKENS));
 
         let mut out: Vec<Vec<f32>> = vec![Vec::new(); texts.len()];
+        let mut finished = 0usize;
         for group in order.chunks(BATCH) {
             let batch: Vec<&Encoding> = group.iter().map(|&i| &encodings[i]).collect();
             for (&index, vector) in group.iter().zip(self.encode_one_batch(&batch)?) {
                 out[index] = vector;
             }
+            // After the batch rather than before: what is being reported is
+            // work finished. The group is the finest honest granularity —
+            // inside `encode_one_batch` the whole batch is one forward pass
+            // through the model, with nothing to subdivide.
+            finished += group.len();
+            embedded(group.len(), texts.len() - finished);
         }
         // The permutation is undone here rather than pushed onto the caller,
         // so `store.rs` still zips vectors against its own buffer and still
@@ -151,14 +162,19 @@ impl BgeSmall {
 }
 
 impl Embedder for BgeSmall {
-    fn embed_passages(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        self.encode(texts)
+    fn embed_passages(
+        &self,
+        texts: &[String],
+        embedded: &mut dyn FnMut(usize, usize),
+    ) -> Result<Vec<Vec<f32>>> {
+        self.encode(texts, embedded)
     }
 
     fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
         let prefixed = format!("{QUERY_PREFIX}{text}");
+        // One text, on a query path nobody is watching the progress of.
         Ok(self
-            .encode(std::slice::from_ref(&prefixed))?
+            .encode(std::slice::from_ref(&prefixed), &mut |_, _| {})?
             .pop()
             .unwrap_or_default())
     }

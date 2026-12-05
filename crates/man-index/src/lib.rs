@@ -16,6 +16,7 @@ pub mod eval;
 pub mod lexical;
 pub mod meta;
 pub mod prior;
+pub mod progress;
 pub mod query;
 pub mod rerank;
 pub mod rrf;
@@ -495,7 +496,7 @@ impl ManIndex {
     pub fn reindex(
         &mut self,
         request: &ReindexRequest,
-        progress: &mut dyn FnMut(usize, usize),
+        progress: &mut dyn FnMut(&progress::Tick),
     ) -> Result<ReindexReport> {
         let started = Instant::now();
         let force = request.force;
@@ -836,6 +837,18 @@ impl ManIndex {
         let indexed_at = now_secs();
         let mut done = 0;
 
+        // Progress, which is three phases and not one: see `progress`. The
+        // striders turn raw counts into about `reports` ticks each, so the
+        // number of pages — or passages — between two reports is derived
+        // from how many reports were asked for rather than fixed.
+        let reports = request.report_target();
+        let mut parsing = progress::Strider::new(reports);
+        let mut embedding = progress::Strider::new(reports);
+        // Passages embedded so far, across every batch. The store reports
+        // deltas; the running total and the estimate live here, because the
+        // store cannot see the pass and the pass must not have to ask.
+        let mut passages = 0usize;
+
         // Batched so a long rebuild neither holds one enormous transaction nor
         // pays per-page commit costs.
         const BATCH: usize = 500;
@@ -935,16 +948,38 @@ impl ManIndex {
                     }
                 }
                 done += 1;
-                if done % 100 == 0 {
-                    progress(done, total);
+                if parsing.wants(done, Some(total)) {
+                    progress(&progress::Tick::new(
+                        progress::Phase::Parse,
+                        done,
+                        Some(total),
+                    ));
                 }
             }
             transaction.commit()?;
             // After the metadata is committed, so a store that buffers is
             // never holding vectors for pages this index does not have.
-            self.semantic.index_pages(&parsed)?;
+            //
+            // The reporter is built here rather than held across the loop
+            // because it borrows the counters and `progress` itself, and a
+            // closure that lived longer would own them for the whole pass.
+            {
+                let mut embedded = |delta: usize, remaining: usize| {
+                    passages += delta;
+                    // Exact rather than extrapolated: the retriever has
+                    // just said how much of this flush is left, and
+                    // everything already embedded is counted. A later
+                    // batch's passages are not in it, so the total grows
+                    // at a batch boundary — which is honest, where a
+                    // guess that happened to equal `done` was not.
+                    let left = Some(passages + remaining);
+                    if embedding.wants(passages, left) {
+                        progress(&progress::Tick::new(progress::Phase::Embed, passages, left));
+                    }
+                };
+                self.semantic.index_pages(&parsed, &mut embedded)?;
+            }
         }
-        progress(total, total);
 
         // The two things that can only be decided once every file row this
         // pass meant to write has been written.
@@ -1029,9 +1064,41 @@ impl ManIndex {
 
         writer.commit()?;
         self.lexical.refresh()?;
+
+        // Whatever is still buffered, embedded before the trees are built
+        // and reported as it goes. This used to happen inside `commit`
+        // below, which is why a 32-page pass reported `32 of 32` and then
+        // worked for two more minutes: the pass had announced itself
+        // finished and the embedding had not started. See `progress`.
+        {
+            let mut embedded = |delta: usize, remaining: usize| {
+                passages += delta;
+                let left = Some(passages + remaining);
+                if embedding.wants(passages, left) {
+                    progress(&progress::Tick::new(progress::Phase::Embed, passages, left));
+                }
+            };
+            self.semantic.flush_pending(&mut embedded)?;
+        }
+        // The phase's closing count, where the strider has not already
+        // sent it. Without the guard the last flush reports twice, because
+        // a flush ending is exactly when `wants` fires.
+        if passages > 0 && !embedding.already_reported(passages) {
+            progress(&progress::Tick::new(
+                progress::Phase::Embed,
+                passages,
+                Some(passages),
+            ));
+        }
+
         // Builds the approximate-search trees, which for a first index is by
-        // far the longest step in this function.
+        // far the longest step in this function. One step, not a count:
+        // arroy builds over every vector at once and offers no way to watch
+        // it. Reported as a phase anyway, because "started" and "finished"
+        // is strictly more than a caller had before.
+        progress(&progress::Tick::new(progress::Phase::Build, 0, Some(1)));
         self.semantic.commit()?;
+        progress(&progress::Tick::new(progress::Phase::Build, 1, Some(1)));
 
         // Each environment's reach, handed to the semantic retriever so it
         // can confine a query instead of filtering afterwards. After the

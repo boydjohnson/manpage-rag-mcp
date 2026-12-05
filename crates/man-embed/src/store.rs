@@ -225,13 +225,18 @@ impl<E: Embedder> VectorStore<E> {
     }
 
     /// Embed everything buffered and write it to LMDB.
-    fn flush(&mut self) -> Result<()> {
+    fn flush(&mut self, embedded: &mut dyn FnMut(usize, usize)) -> Result<()> {
         if self.pending.is_empty() {
             return Ok(());
         }
         let batch = std::mem::take(&mut self.pending);
         let texts: Vec<String> = batch.iter().map(|p| p.text.clone()).collect();
-        let vectors = self.embedder.embed_passages(&texts)?;
+        // The reporter goes all the way in, so the ticks come out of the
+        // encoder's own batch loop rather than once per flush. A flush is
+        // up to FLUSH_EVERY passages and minutes of work on a CPU backend;
+        // reporting only at its edges is what left a caller watching
+        // nothing. See `man_index::progress`.
+        let vectors = self.embedder.embed_passages(&texts, embedded)?;
 
         let writer = arroy::Writer::<Cosine>::new(self.vectors, SPACE, self.embedder.dimensions());
         let mut wtxn = self.env.write_txn()?;
@@ -298,8 +303,21 @@ impl<E: Embedder> SemanticIndex for VectorStore<E> {
             .map_err(|error| man_index::Error::Semantic(Box::new(error)))
     }
 
-    fn index_pages(&mut self, pages: &[ManPage]) -> man_index::Result<()> {
-        self.buffer(pages)
+    fn index_pages(
+        &mut self,
+        pages: &[ManPage],
+        embedded: &mut dyn FnMut(usize, usize),
+    ) -> man_index::Result<()> {
+        self.buffer(pages, embedded)
+            .map_err(|error| man_index::Error::Semantic(Box::new(error)))
+    }
+
+    /// The buffer's tail, embedded and reported before the trees are built.
+    ///
+    /// `build` below still flushes, so this is reporting and nothing else:
+    /// a caller that skips it gets the same index, just silently.
+    fn flush_pending(&mut self, embedded: &mut dyn FnMut(usize, usize)) -> man_index::Result<()> {
+        self.flush(embedded)
             .map_err(|error| man_index::Error::Semantic(Box::new(error)))
     }
 
@@ -327,11 +345,11 @@ impl<E: Embedder> SemanticIndex for VectorStore<E> {
 }
 
 impl<E: Embedder> VectorStore<E> {
-    fn buffer(&mut self, pages: &[ManPage]) -> Result<()> {
+    fn buffer(&mut self, pages: &[ManPage], embedded: &mut dyn FnMut(usize, usize)) -> Result<()> {
         for page in pages {
             self.pending.extend(passage::passages(page));
             if self.pending.len() >= FLUSH_EVERY {
-                self.flush()?;
+                self.flush(embedded)?;
             }
         }
         Ok(())
@@ -362,7 +380,10 @@ impl<E: Embedder> VectorStore<E> {
 
     /// Build the trees, which is what makes writes searchable.
     fn build(&mut self) -> Result<()> {
-        self.flush()?;
+        // Still flushes, so `commit` alone remains sufficient to get every
+        // passage into the index. A pass that called `flush_pending` first
+        // leaves nothing here to do, and this is a no-op.
+        self.flush(&mut |_, _| {})?;
         let mut wtxn = self.env.write_txn()?;
         let writer = arroy::Writer::<Cosine>::new(self.vectors, SPACE, self.embedder.dimensions());
         if !writer.need_build(&wtxn)? && !self.dirty {
@@ -651,7 +672,10 @@ impl<E: Embedder> VectorStore<E> {
         // were built before the commit that flushes, the lexical half has no
         // environment clause to go blind with, and the result searched
         // correctly while half of it did nothing.
-        self.flush()?;
+        // Nothing to report: by the time a pass reaches this, its
+        // passages are flushed and this is a no-op. It stays for the case
+        // that brought it here — a caller doing this outside a pass.
+        self.flush(&mut |_, _| {})?;
         let mut wtxn = self.env.write_txn()?;
         let mut bitmap = RoaringBitmap::new();
         for chunk_id in chunk_ids {
@@ -684,7 +708,10 @@ impl<E: Embedder> VectorStore<E> {
         // Same reason as `record_environment`: passages buffered but not
         // flushed have no ids to be named by, so a page embedded earlier in
         // this reindex would be missing from its own section's bitmap.
-        self.flush()?;
+        // Nothing to report: by the time a pass reaches this, its
+        // passages are flushed and this is a no-op. It stays for the case
+        // that brought it here — a caller doing this outside a pass.
+        self.flush(&mut |_, _| {})?;
         let mut wtxn = self.env.write_txn()?;
         self.facets.clear(&mut wtxn)?;
         let mut raw = Vec::new();

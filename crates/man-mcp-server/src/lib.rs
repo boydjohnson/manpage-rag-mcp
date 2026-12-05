@@ -280,7 +280,11 @@ Responses are bounded and say when a bound bit: `truncated`, \
 and `may_have_more` mean there is more to ask for, not that something went \
 wrong. `get_man_section` and `lookup_flag` take `max_chars` and echo the \
 value they applied, so a clamp is visible in the response rather than only \
-by diffing two.
+by diffing two; `reindex_man_pages` takes `reports` and echoes it the same \
+way. A reindex is three phases costing very different amounts — parsing \
+pages, embedding passages, building the vector index — so each of its \
+progress notifications names the phase it belongs to and counts in that \
+phase's own unit, and `reports` is per phase.
 
 An empty answer says whether your filter or your words were the reason. A \
 `sections` or `section` value naming a section no page here is in comes \

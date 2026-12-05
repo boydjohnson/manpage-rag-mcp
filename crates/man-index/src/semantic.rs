@@ -211,8 +211,48 @@ pub trait SemanticIndex: Send + Sync {
     ///
     /// Called once per batch of a reindex, after that batch's metadata is
     /// committed, so a store that buffers can flush on its own schedule.
-    fn index_pages(&mut self, pages: &[ManPage]) -> Result<()> {
-        let _ = pages;
+    ///
+    /// `embedded` is how this reports its progress, and it is the reason
+    /// the signature changed: embedding is where a pass spends its time —
+    /// 124 of the 124.6 seconds measured in [`crate::progress`] — and
+    /// before this it was the one phase that reported nothing.
+    ///
+    /// Its two arguments are the passages finished since the last call and
+    /// the passages this call still has to do. The first is a delta rather
+    /// than a running total because the pass keeps the total, and so
+    /// decides which calls become reports; an implementation never has to
+    /// know how often a caller wants to hear from it. The second is the
+    /// one thing the pass genuinely cannot work out for itself: a page's
+    /// passages are produced from the page, so only the retriever holding
+    /// them knows how many there are. Reporting it is what lets a tick
+    /// state a total instead of extrapolating one.
+    ///
+    /// A retriever that buffers rather than embeds reports nothing here and
+    /// reports it in [`Self::flush_pending`] instead.
+    fn index_pages(
+        &mut self,
+        pages: &[ManPage],
+        embedded: &mut dyn FnMut(usize, usize),
+    ) -> Result<()> {
+        let _ = (pages, embedded);
+        Ok(())
+    }
+
+    /// Embed whatever is still buffered.
+    ///
+    /// Split out of [`Self::commit`] so the two halves of what a buffering
+    /// store does at the end of a pass can be told apart from outside: this
+    /// one is passages and is reported as they are embedded, and
+    /// [`Self::commit`] is the tree build, which is one step over every
+    /// vector at once and cannot be observed part-done. Before they were
+    /// split, a small pass embedded *everything* inside `commit` — after
+    /// the pass had already reported itself finished.
+    ///
+    /// Idempotent, and calling it is never required: [`Self::commit`] must
+    /// still flush anything left, so a caller that skips this loses the
+    /// reporting and nothing else.
+    fn flush_pending(&mut self, embedded: &mut dyn FnMut(usize, usize)) -> Result<()> {
+        let _ = embedded;
         Ok(())
     }
 
@@ -231,6 +271,10 @@ pub trait SemanticIndex: Send + Sync {
     /// this is where the real cost is: arroy builds its trees here, over
     /// every vector at once, and doing that per batch would rebuild them
     /// hundreds of times.
+    ///
+    /// Must also embed anything still buffered, so that a caller which
+    /// never calls [`Self::flush_pending`] still ends up with every
+    /// passage in the index.
     fn commit(&mut self) -> Result<()> {
         Ok(())
     }

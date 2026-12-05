@@ -30,7 +30,9 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
 /// Rank `passages` against `query`, best first.
 fn rank<'a>(embedder: &BgeSmall, query: &str, passages: &[(&'a str, &str)]) -> Vec<(&'a str, f32)> {
     let texts: Vec<String> = passages.iter().map(|(_, t)| t.to_string()).collect();
-    let vectors = embedder.embed_passages(&texts).expect("passages embed");
+    let vectors = embedder
+        .embed_passages(&texts, &mut |_, _| {})
+        .expect("passages embed");
     let q = embedder.embed_query(query).expect("query embeds");
     let mut scored: Vec<(&str, f32)> = passages
         .iter()
@@ -104,7 +106,7 @@ fn vectors_are_unit_length() {
     // The store compares with an inner product, which is only a cosine if
     // this holds.
     let vectors = embedder
-        .embed_passages(&[CHMOD.to_string(), LS.to_string()])
+        .embed_passages(&[CHMOD.to_string(), LS.to_string()], &mut |_, _| {})
         .expect("embeds");
     for vector in &vectors {
         assert_eq!(vector.len(), embedder.dimensions());
@@ -122,7 +124,7 @@ fn a_query_is_not_encoded_as_a_passage() {
     let text = "throttle bandwidth during transfer";
     let as_query = embedder.embed_query(text).expect("query");
     let as_passage = embedder
-        .embed_passages(&[text.to_string()])
+        .embed_passages(&[text.to_string()], &mut |_, _| {})
         .expect("passage")
         .remove(0);
     assert!(
@@ -148,11 +150,14 @@ fn batching_moves_a_vector_only_in_the_last_bits() {
     // sets identical and MRR within noise. The claim was nearly right and
     // the name was the reason nobody checked.
     let alone = embedder
-        .embed_passages(&[LS.to_string()])
+        .embed_passages(&[LS.to_string()], &mut |_, _| {})
         .expect("alone")
         .remove(0);
     let crowded = embedder
-        .embed_passages(&[LS.to_string(), CHMOD.to_string(), LIMIT_RATE.to_string()])
+        .embed_passages(
+            &[LS.to_string(), CHMOD.to_string(), LIMIT_RATE.to_string()],
+            &mut |_, _| {},
+        )
         .expect("crowded")
         .remove(0);
     assert!(

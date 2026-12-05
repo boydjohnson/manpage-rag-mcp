@@ -52,6 +52,16 @@ pub(crate) const SECTION_CHARS_MIN: usize = 200;
 /// Near matches offered when a flag is not found exactly.
 const NEAR_MATCHES_MAX: usize = 8;
 
+/// The most progress reports a reindex will send per phase.
+///
+/// A ceiling on noise rather than a guard against harm. The real floor on
+/// how often the slow phase can report is the encoder's own batch — it
+/// cannot report inside one forward pass — and the fast phase is collapsed
+/// by the time throttle in `crate::index::Progress`. What this stops is a
+/// caller asking for a notification per page of a 16,292-page manual and
+/// getting a log nobody can read.
+const REINDEX_REPORTS_MAX: usize = 1_000;
+
 /// Cut `body` to `budget` characters, on a paragraph break where there is
 /// one and a word boundary otherwise.
 ///
@@ -655,6 +665,21 @@ pub struct ReindexParams {
     /// the only safe way to refresh a registered tree without walking the
     /// host's manual (DESIGN.md §10.5).
     pub environment: Option<String>,
+    /// How many progress notifications to send, per phase.
+    ///
+    /// Nothing is sent at all unless this request carries a progress
+    /// token, so this sets the granularity of progress rather than asking
+    /// for it. Clamped to 1..=1000 and echoed back as `reports`, so a
+    /// clamp is visible in the response rather than only by diffing two.
+    ///
+    /// Per phase because a pass is three of them and they are not
+    /// comparable: parsing pages, embedding passages, and building the
+    /// vector index. An upper bound rather than a promise — a pass with
+    /// fewer units of work than this sends fewer reports, the encoder
+    /// finishes passages a batch at a time and cannot report inside one,
+    /// and the server sends at most one notification every 500ms however
+    /// many the pass offers.
+    pub reports: Option<usize>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -672,6 +697,11 @@ pub struct ReindexOut {
     pub failed: usize,
     pub scope: Option<String>,
     pub duration_ms: u64,
+    /// Progress reports per phase this pass was willing to send, after
+    /// clamping — not the number actually sent, which depends on how much
+    /// work there was and on the throttle. Echoed so a clamped or
+    /// defaulted value is visible here rather than only by inference.
+    pub reports: usize,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -1052,7 +1082,11 @@ impl ManServer {
                 ));
             }
         }
-        let mut request = ReindexRequest::new().over(paths);
+        let reports = params
+            .reports
+            .unwrap_or(man_index::progress::DEFAULT_REPORTS)
+            .clamp(1, REINDEX_REPORTS_MAX);
+        let mut request = ReindexRequest::new().over(paths).reporting(reports);
         if params.force {
             request = request.forced(true);
         }
@@ -1065,17 +1099,83 @@ impl ManServer {
         // Without one there is nothing to address a notification to.
         let token = context.meta.get_progress_token();
         let forwarding = token.map(|token| {
-            let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+            let (sender, mut receiver) =
+                tokio::sync::mpsc::unbounded_channel::<man_index::progress::Tick>();
             let peer = context.peer.clone();
             // The forwarder lives on the runtime while the walk runs on the
             // blocking pool, which is the whole point: the server keeps
             // reading its own input and answering pings during a pass that
             // can take minutes.
             let task = tokio::spawn(async move {
-                while let Some((done, total)) = receiver.recv().await {
-                    let notification = ProgressNotificationParam::new(token.clone(), done as f64)
-                        .with_total(total as f64)
-                        .with_message(format!("{done} of {total} files"));
+                // A `Tick` counts within its phase, and each phase starts
+                // again from zero in its own unit — which is right for a
+                // Rust caller and wrong for this wire, where the protocol
+                // requires `progress` to increase for the life of a token.
+                // So the phases are laid end to end here: each one's counts
+                // are offset by everything the phases before it reached,
+                // and the phase and its own numbers travel in `message`,
+                // which is where a reader wants them anyway.
+                //
+                // The totals are therefore added as they are discovered —
+                // a pass does not know its passage count when it starts
+                // parsing — so `total` grows at a phase boundary. That is
+                // allowed and it is honest; `progress` is the number that
+                // may not move backwards, and it does not.
+                let mut base = 0f64;
+                let mut phase: Option<man_index::progress::Phase> = None;
+                // The furthest this pass has got, in the laid-out scale.
+                let mut reached = 0f64;
+                let mut last_sent = f64::NEG_INFINITY;
+                while let Some(tick) = receiver.recv().await {
+                    if phase != Some(tick.phase) {
+                        base = reached;
+                        phase = Some(tick.phase);
+                    }
+                    let value = base + tick.done as f64;
+                    reached = reached.max(value);
+                    let ceiling = tick.total.map(|total| base + total as f64);
+                    // A phase that has begun without finishing anything
+                    // carries the count the previous phase ended on. Half a
+                    // unit says "begun" without going backwards: more than
+                    // the last value sent, and never past the end of the
+                    // phase it is reporting, because a progress that
+                    // overshot its own total would be worse than one that
+                    // repeated itself.
+                    let sent = if value <= last_sent {
+                        match ceiling {
+                            Some(ceiling) => (last_sent + 0.5).min(ceiling),
+                            None => last_sent + 0.5,
+                        }
+                    } else {
+                        value
+                    };
+                    last_sent = sent;
+
+                    let mut notification = ProgressNotificationParam::new(token.clone(), sent)
+                        .with_message(match tick.total {
+                            Some(total) => format!(
+                                "{}: {} of {} {}",
+                                tick.phase.label(),
+                                tick.done,
+                                total,
+                                tick.phase.unit()
+                            ),
+                            // The embed phase before its first batch has no
+                            // total to name, and saying so is better than
+                            // naming a wrong one.
+                            None => format!(
+                                "{}: {} {}",
+                                tick.phase.label(),
+                                tick.done,
+                                tick.phase.unit()
+                            ),
+                        });
+                    // Omitted rather than guessed where the phase does not
+                    // know it: the protocol reads an absent total as
+                    // indeterminate and a present one as fact.
+                    if let Some(ceiling) = ceiling {
+                        notification = notification.with_total(ceiling);
+                    }
                     if peer.notify_progress(notification).await.is_err() {
                         // The client is gone, or does not want these. The
                         // walk carries on either way.
@@ -1101,7 +1201,7 @@ impl ManServer {
             }
             None => {
                 self.index
-                    .with(move |index| index.reindex(&request, &mut |_, _| {}))
+                    .with(move |index| index.reindex(&request, &mut |_| {}))
                     .await?
             }
         };
@@ -1115,6 +1215,7 @@ impl ManServer {
             failed: report.failed,
             scope: report.scope,
             duration_ms: report.duration_ms,
+            reports,
         }))
     }
 

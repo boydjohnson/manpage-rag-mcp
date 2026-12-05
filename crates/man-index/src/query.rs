@@ -324,6 +324,14 @@ pub struct ReindexRequest {
     /// on (DESIGN.md §10.5).
     #[serde(default)]
     pub environment: Option<String>,
+    /// How many progress reports this pass should make, per phase.
+    ///
+    /// Zero means [`crate::progress::DEFAULT_REPORTS`], which is what a
+    /// caller who has not thought about it wants and what `Default` gives.
+    /// The number is per phase rather than per pass because the phases are
+    /// not comparable: see [`crate::progress::Phase`].
+    #[serde(default)]
+    pub reports: usize,
 }
 
 impl ReindexRequest {
@@ -346,6 +354,21 @@ impl ReindexRequest {
     pub fn in_environment(mut self, environment: impl Into<String>) -> Self {
         self.environment = Some(environment.into());
         self
+    }
+
+    /// Make about `reports` progress reports per phase.
+    pub fn reporting(mut self, reports: usize) -> Self {
+        self.reports = reports;
+        self
+    }
+
+    /// The report target, resolved: zero means the default.
+    pub fn report_target(&self) -> usize {
+        if self.reports == 0 {
+            crate::progress::DEFAULT_REPORTS
+        } else {
+            self.reports
+        }
     }
 }
 

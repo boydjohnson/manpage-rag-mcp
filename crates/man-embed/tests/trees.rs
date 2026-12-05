@@ -22,7 +22,12 @@ use man_parser::{ManFile, ManPage, ManParser, Section};
 struct Cheap;
 
 impl man_embed::Embedder for Cheap {
-    fn embed_passages(&self, texts: &[String]) -> man_embed::Result<Vec<Vec<f32>>> {
+    fn embed_passages(
+        &self,
+        texts: &[String],
+        embedded: &mut dyn FnMut(usize, usize),
+    ) -> man_embed::Result<Vec<Vec<f32>>> {
+        embedded(texts.len(), 0);
         Ok(texts.iter().map(|text| vector(text)).collect())
     }
 
@@ -113,7 +118,7 @@ fn the_tree_count_is_asked_for_and_honoured() -> anyhow::Result<()> {
 
     let dir = temp.path().join("vectors");
     let mut store = VectorStore::open(&dir, Cheap)?.with_tree_count(9);
-    store.index_pages(&pages)?;
+    store.index_pages(&pages, &mut |_, _| {})?;
     store.commit()?;
     assert!(store.len() >= 600, "{} vectors", store.len());
 
@@ -139,7 +144,7 @@ fn the_node_budget_reaches_the_query() -> anyhow::Result<()> {
 
     let dir = temp.path().join("vectors");
     let mut store = VectorStore::open(&dir, Cheap)?.with_tree_count(9);
-    store.index_pages(&pages)?;
+    store.index_pages(&pages, &mut |_, _| {})?;
     store.commit()?;
 
     // Asked for 40 chunks with a budget of four nodes, the search cannot
@@ -182,7 +187,7 @@ fn an_environment_confines_the_search_to_its_own_chunks() -> anyhow::Result<()> 
 
     let dir = temp.path().join("vectors");
     let mut store = VectorStore::open(&dir, Cheap)?;
-    store.index_pages(&pages)?;
+    store.index_pages(&pages, &mut |_, _| {})?;
     store.commit()?;
 
     let query = "the 2nd way to change how padded7 reads its input";
@@ -264,7 +269,7 @@ fn the_recall_check_notices_a_forest_that_cannot_route() -> anyhow::Result<()> {
             .with_tree_count(trees)
             .with_oversampling(std::num::NonZeroUsize::new(over).expect("nonzero"));
         if store.len() == 0 {
-            store.index_pages(&pages)?;
+            store.index_pages(&pages, &mut |_, _| {})?;
             store.commit()?;
         }
         // The tree count is what varies, and `commit` rebuilds nothing for
@@ -326,7 +331,7 @@ fn a_corpus_smaller_than_the_window_is_not_measured() -> anyhow::Result<()> {
     let pages = corpus(&source, 3, 2)?;
 
     let mut store = VectorStore::open(&temp.path().join("vectors"), Cheap)?;
-    store.index_pages(&pages)?;
+    store.index_pages(&pages, &mut |_, _| {})?;
     store.commit()?;
     assert!(store.len() > 0);
     assert_eq!(
@@ -360,7 +365,7 @@ fn an_environment_recorded_before_the_flush_still_sees_its_pages() -> anyhow::Re
     let mut store = VectorStore::open(&temp.path().join("vectors"), Cheap)?;
     // Buffered and deliberately not committed, which is the state a reindex
     // is in between embedding a batch and building the trees.
-    store.index_pages(&pages)?;
+    store.index_pages(&pages, &mut |_, _| {})?;
 
     let ids: Vec<String> = pages
         .iter()
@@ -416,7 +421,7 @@ fn a_section_confines_the_search_rather_than_filtering_its_result() -> anyhow::R
 
     let dir = temp.path().join("vectors");
     let mut store = VectorStore::open(&dir, Cheap)?;
-    store.index_pages(&pages)?;
+    store.index_pages(&pages, &mut |_, _| {})?;
     store.commit()?;
     assert!(!store.has_facets()?, "nothing recorded yet");
 
@@ -537,7 +542,7 @@ fn the_confinement_axes_intersect() -> anyhow::Result<()> {
 
     let dir = temp.path().join("vectors");
     let mut store = VectorStore::open(&dir, Cheap)?;
-    store.index_pages(&pages)?;
+    store.index_pages(&pages, &mut |_, _| {})?;
     store.commit()?;
 
     // Every generated page has exactly these two headings.
