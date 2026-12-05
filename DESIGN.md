@@ -6393,3 +6393,317 @@ default (§25) and the code is behind `have_rerank_model`: it is not shipped,
 so it is not shipping untested. It does mean the §25 numbers rest entirely on
 a measurement harness with nothing checking the harness, which is the shape
 of error the answer-key audit already caught once.
+
+## 28. Two numbers the project had been asserting and not measuring
+
+§26.13 listed the cost of `force` as suspected and not verified, because
+timing it meant a pass over the live index. §26.1 established that
+`forget_environment`'s note and description are both wrong for a *discovered*
+manual and declined to rewrite them, because the case the tool now accepts —
+a registered tree — had never been measured either. Both are measured here.
+
+Everything below is build `b3165162a284` (`b316516`, main's tip), release,
+`--no-default-features --features man-embed/metal`, on a checkout with no ONNX
+weights, so `cfg(have_onnx_model)` is off and nothing is embedded:
+`man://index/stats` reports `embedding_model: null` and `semantic_recall:
+null` throughout. **Every figure in §28.1 therefore excludes embedding.** A
+build with weights embeds every chunk it writes and is slower by whatever that
+costs; §3.7.8 and §3.7.12 both put a re-embed of this corpus at two hours, and
+that term would dominate every number below. The live index was neither
+written to nor reindexed; all three passes went into a scratch directory under
+`/tmp`.
+
+### 28.1 The methodological error first, because it nearly went in as the answer
+
+The first run built 8,679 pages in 27.4 seconds, and I had it half-written up
+as the host's cold build before the page count stopped me: the live index has
+16,292. `MANPATH` is exported in the shell that spawned the server — set to
+four Xcode roots and nothing else — and `man_parser::discover` prefers
+`$MANPATH` over the `manpath` command, `discover.rs:48` before `discover.rs:50`.
+So the server walked 3 roots and built half a corpus, and `list_environments`
+showed 2 environments where the real host has 16. Nothing about the response
+said so. `duration_ms` was honest about the pass it had actually run.
+
+What caught it was comparing a count against a count I already had, which is
+the only reason to carry the corpus totals around in the first place. What did
+*not* catch it was reading the code: I had read `discover.rs` earlier in the
+same session, for a different question, and the precedence was right there.
+
+Redone with `MANPATH` set verbatim to the output of `env -u MANPATH manpath`
+— 19 roots, written to the result file with the timings so the scope of the
+measurement is recorded next to it. §10.5 says "this host's twenty roots";
+it is nineteen today.
+
+That run reproduces the live corpus exactly: **16,292 pages, 114,814 chunks,
+79,996 flag entries, 101,341 claims, 31,720 see-also edges, 16 environments**,
+the same counts the live index carries. Same host, same roots, the same
+numbers out — so what follows is the live index's own cost with the embedding
+term removed, not an analogue of it.
+
+### 28.2 What a forced reindex actually costs: about a minute
+
+One server process, one index directory, four `reindex_man_pages` calls in
+order. `duration_ms` is the server's own measurement; the wall column is the
+client's, around the whole call.
+
+| pass | report | wall | `duration_ms` |
+| --- | --- | --- | --- |
+| cold, into an empty directory | `indexed: 16292` | 56.8 s | 56,757 |
+| incremental, same roots, nothing changed | `skipped: 16292` | 4.8 s | 4,821 |
+| forced | `updated: 16292` | 61.5 s | 61,482 |
+| forced again | `updated: 16292` | 121.5 s | 121,472 |
+| forced a third time (sampled, §28.3) | `updated: 16292` | 91.8 s | 91,755 |
+| incremental, after all of that | `skipped: 16292` | 7.3 s | 7,267 |
+
+`pages`, `chunks`, `flag_entries`, `claims` and `see_also_edges` are identical
+after every one of those passes. A forced pass is idempotent in what it
+produces and not in what it costs.
+
+**Neither documented number is right, and the project already held the right
+one.** `ReindexParams.force` says "on this host a forced pass is a quarter of
+an hour against seconds". The "seconds" half is right — 4.8 s on a fresh
+index, 7.3 s on a grown one. The quarter of an hour is 15× the first forced
+pass and still 7× the slowest of the three. §10.5's "an hour" is 63× the
+cold build. And §3.7.8, at `DESIGN.md:992`, records a **lexical-only rebuild
+at "65 seconds against two hours for the embeddings"** — which is the
+measurement, recorded long before either caller-facing sentence was written
+and never carried forward into it.
+
+The agreement with that 65 seconds is in order of magnitude rather than exact,
+and the reason is worth stating: §3.7.8's lexical corpus was 266,659
+documents, where this one is 114,814 chunks plus 79,996 entry documents —
+§3.7.13 removed a seventh of the corpus as a second copy of the rest after
+§3.7.8 was written. Two different corpora, one minute each.
+
+So the two wrong sentences were both written against the *embedding* figure
+rather than the lexical one, in opposite directions and with different
+arithmetic errors. The honest conclusion is that **one number cannot be right
+for both builds**, which is §20's lesson in a new place: the cost a caller is
+told depends on what the process it is talking to was built with, and the
+process knows. `man://index/stats` already reports `embedding_model`, so the
+server can tell which it is; the doc string cannot.
+
+What the doc string should say, in the register of the one it replaces:
+
+```text
+/// Re-read and re-embed everything, rather than skipping files whose
+/// fingerprint and claims are unchanged. Slow by design, and how slow
+/// depends on this build: without the embedding model a forced pass over
+/// this host's 16,292 pages is about a minute against five seconds
+/// (DESIGN.md §28.2), and with it the re-embed dominates — §3.7.12 puts
+/// that at two hours. `man://index/stats` says which build this is.
+```
+
+And the comment inside `forget_environment` that cites the hour — "only a
+forced pass rebuilds them, which §10.5 puts at an hour on this host" — should
+cite §28.2's minute instead. For a *registered* tree that sentence is wrong
+twice over, for the reason §28.4 gives: no forced pass rebuilds anything
+there.
+
+Two further things the table says and the prose did not:
+
+- **A repeated forced pass is not free and not constant.** 61.5 s, then
+  121.5 s, then 91.8 s. Three points, non-monotone, so there is no trend here
+  to claim — but the first forced pass on a fresh index was the cheapest of
+  the three by a factor of two, and nothing in the corpus changed between
+  them. I did not find the cause and am not going to guess at one.
+- **The index grows on a forced pass.** Measured only across the third one:
+  390,676 KB before, 502,660 KB after, 505,112 KB after the incremental that
+  followed. 112 MB — 29% — added by a pass that changed no page, no chunk and
+  no claim. Whether the earlier two passes grew it the same way I did not
+  measure, so the single observation is all this is.
+
+### 28.3 Where the minute goes: the lexical index, then sqlite, then parsing
+
+`/usr/bin/sample`, 45 seconds at 10 ms, over the third forced pass (91.8 s),
+attributing each sample's self time to the nearest owning subsystem on its
+stack. 5,693 busy samples — about 56.9 thread-seconds inside a 45-second wall
+window, so the pass runs at roughly 1.3 cores.
+
+| | share of busy samples |
+| --- | --- |
+| tantivy, the lexical index | 45.0% |
+| sqlite, the prose store | 32.0% |
+| parsing — `man_parser` / `libmandoc` | 22.3% |
+| blake3, the content hash | 0.4% |
+| `man_index`'s own glue | 0.3% |
+
+The shape matters as much as the split. The pass is one orchestrating thread —
+the blocking task holding `ManIndex::reindex` — which was non-idle in 3,324 of
+its 3,327 samples, and *on that thread* the division is sqlite 55% against
+parsing 44%, with tantivy at 0.3%. tantivy's work is elsewhere: eight
+`thrd-tantivy-indexing` threads and a `merge_thread_0` running concurrently,
+2,563 samples between them.
+
+So **the answer to "parsing or the lexical index" is neither, taken alone.**
+The lexical index is the largest single share of CPU but it is off the
+critical path, done by threads the call does not wait on one at a time.
+sqlite is the smaller share and it *is* the critical path: it is the majority
+of the one thread that has to finish before the call returns. Parsing is the
+smallest of the three at 22%, which refutes the assumption I started with —
+that a pass over 16,292 roff files would be parse-bound.
+
+Two limits on that, stated rather than smoothed: a 45-second window over a
+92-second pass sees the middle and not the commit-heavy tail, so sqlite's
+share is if anything understated; and `sample`'s attribution is by nearest
+owning frame, which charges a blocking `pwrite` inside sqlite to sqlite rather
+than to the disk. It is a profile and not an accounting.
+
+### 28.4 Forgetting a registered tree: the two halves of the sentence are swapped
+
+A scratch index of my own, built by the released binary over stdio.
+`MANPATH` points at a one-page host tree (`gzip.1`); a second one-page tree
+holding only `widgetctl.1` is registered as `container`. The guest page's
+words — "frobnicate", "widgets", "appliance" — appear nowhere in the host
+tree, so a hit on them cannot be the host's manual answering by accident. The
+build reports `indexed: 2`; stats reports 2 pages, 7 chunks, 3 environments.
+
+Five questions, asked identically at every stage, and the responses as
+recorded:
+
+| | before forget | after forget | after incremental | after forced |
+| --- | --- | --- | --- | --- |
+| `search_man{frobnicate widgets appliance}` | ok, **0 hits** | ok, 0 hits | ok, 0 hits | ok, 0 hits |
+| same, `environment: "container"` | ok, **2 hits**, both `widgetctl` | **`-32602 no environment named container`** | `-32602` | `-32602` |
+| `get_man_section{widgetctl}` | `page_found: false` | `page_found: false` | `page_found: false` | `page_found: false` |
+| same, `environment: "container"` | `page_found: true` | `-32602` | `-32602` | `-32602` |
+| `lookup_flag{widgetctl, --frobnicate}` | `page_found: false` | `page_found: false` | `page_found: false` | `page_found: false` |
+| `man://index/stats` | 2 pages, 7 chunks, 3 envs | **2 pages, 7 chunks**, 2 envs | **1 page, 3 chunks**, 2 envs | 1 page, 3 chunks, 2 envs |
+
+The reindex reports along that row: incremental `{skipped: 1, removed: 1,
+dropped: 1, indexed: 0, updated: 0}`, then forced `{updated: 1, dropped: 0,
+removed: 0}`.
+
+Read the first column first, because it is the thing neither sentence accounts
+for. **Before the forget, a registered tree's pages were reachable only by
+naming the environment.** A default search does not see them, `get_man_section`
+with no `environment` does not resolve them, and `lookup_flag` does not either.
+That is the design working — a registered tree `extends` nothing (§10.5), so
+`host` never claims its pages — but it means the environment name is the whole
+of their reachability, and the tool is about to delete the name.
+
+So:
+
+- **"Its pages stay indexed until the next reindex" is true.** `man://index/stats`
+  reports 2 pages and 7 chunks immediately after the forget, unchanged.
+- **"…which is when they stop being reachable" is false.** They stop being
+  reachable at the moment of the call. Every route to them named the
+  environment, and the environment is gone: `-32602 no environment named
+  container`, on the same requests that returned two hits a moment earlier.
+- **And the reindex does the other thing.** The next incremental pass is when
+  they stop being *indexed*: `dropped: 1`, stats down to 1 page and 3 chunks.
+  The sentence has reachability and indexedness the wrong way round.
+
+The mechanism, for the record. `MetaStore::forget_environment` deletes the
+`environments` row and nothing else (`meta.rs:652`); claims, pages and chunks
+survive it, which is why stats does not move. A reindex then walks the
+discovered manpath plus every **registered** environment's roots
+(`lib.rs:507`), so the forgotten tree's roots are not in scope; its `files`
+rows are taken as gone, the page is left held by no file, and
+`sweep_unheld_pages` deletes it (`meta.rs:847`). That also explains the one
+field in the report that is mislabelled: `ReindexOut.removed` is documented as
+"Files that are no longer on disk", and this file is on disk — it was merely
+out of scope. One pass, one page, so the mislabel is visible here in a way it
+would not be on the host.
+
+**`force` has no restorative role here**, which is the sharpest difference
+from §26.1. In the discovered case a forced pass was the only way back, and
+that is what made the missing guard cost an hour. In the registered case the
+forced pass found nothing left to do — `dropped: 0, removed: 0` — because the
+incremental pass had already dropped the page. What *does* bring it back:
+re-register the same roots and run an ordinary incremental pass. Measured as a
+control, `register_environment` then `reindex_man_pages{}` → `{indexed: 1,
+skipped: 1}`, stats back to 2 pages and 7 chunks, and both the search and the
+section resolve again under `environment: "container"`. 973 ms on this
+two-page index; on the real host that is §28.2's 4.8-second incremental, not a
+minute and certainly not an hour.
+
+One more probe, in a separate run, because it bears on §26.2 from the other
+side: the page resource and both `chunk_uri`s the hits carried
+(`man://1/widgetctl/NAME`, `man://1/widgetctl/OPTIONS`) returned `-32002 no
+such manual resource` **before** the forget as well as after. The resource
+path is host-only, so a registered tree's pages were never reachable by URI at
+all. The forget changes nothing there, and §26.2's finding — that a
+`chunk_uri` from a registered environment reads the host's page — has this as
+its other half: when the host has no such page, it reads nothing.
+
+That probe is not reproducible on today's main, and the reason is the fix.
+§27 landed while this was being written: `chunk_uri` is now `Option<String>`
+and null whenever `environment` was sent, so a confined search hands back no
+URI for the probe to read. The observation above was made on build
+`b3165162a284`, which predates it. What it adds to §27 is a second argument
+for the same decision from a case §27 does not use: §26.2's complaint was that
+such a URI reads the *wrong* page, and this is the other outcome — the host
+has no page of that name, so the URI reads nothing and says `-32002`. Two
+different wrong answers from one missing field, which is what withdrawing the
+URI disposes of.
+
+### 28.5 The two sentences, to be pasted
+
+The note the tool returns on success. Current:
+`"forgotten; its pages stay indexed until the next reindex"`. It should be:
+
+```text
+forgotten; nothing resolves that name any more, so its pages are already
+unreachable, and the next reindex is when they leave the index
+```
+
+The tool's description. Current: "Forget a registered manual tree. Its pages
+stay indexed until the next reindex, which is when they stop being
+reachable." It should be:
+
+```text
+Forget a registered manual tree. The name stops resolving at once, and
+naming the environment was the only way to reach its pages, so they are
+unreachable from this call onwards; the next reindex is when they leave the
+index. Re-registering the same roots and reindexing brings them back.
+```
+
+The doc comment on `ForgetOut.note` carries the same error a third time —
+"Pages the forgotten environment claimed stay indexed until the next reindex,
+which is what this says" — and should say what the note now says: unreachable
+at once, out of the index at the next reindex (§28.4).
+
+No source file is touched on this branch; those three edits, the `force` doc
+string in §28.2 and the hour citation in `forget_environment`'s comment are
+left to be made where the source is being changed.
+
+### 28.6 Left standing, deliberately
+
+Three places in DESIGN.md now read wrong and are not rewritten here, because
+this document records corrections forward rather than editing its own history:
+
+- **`DESIGN.md:1480`**, §3.7.14: "costs seconds rather than the hour a
+  rebuild does". The seconds are right; the hour is a minute (§28.2).
+- **`DESIGN.md:2734`**, §10.5: "an hour spent proving that nothing on this
+  host's twenty roots moved". A minute, and nineteen roots. The *argument* —
+  that `reindex_man_pages` needs an `environment` because a registration
+  should not cost a full walk — survives the correction intact; a minute is
+  still a minute a caller did not ask for.
+- **§26.1**, `DESIGN.md:5761`: "On this host that is the expensive pass —
+  §10.5 says an hour — so the real cost of one call … is the manual, for an
+  hour." The finding stands and the price does not: a minute, and only for a
+  discovered manual, since §28.4 shows `force` restores nothing registered.
+
+### 28.7 What this did not settle
+
+- **The cost with weights on disk.** Every number in §28.2 and §28.3 excludes
+  embedding, and the one measurement the project has for that term is §3.7.8's
+  and §3.7.12's two hours, made on a different corpus before §3.7.13 removed a
+  seventh of it. Nobody has timed a forced pass on a build that embeds, and
+  that is the pass a shipped server actually runs. Until someone does, the
+  honest caller-facing sentence has to name both cases, which is what §28.2
+  proposes.
+- **Why the second forced pass took twice the first.** Three samples,
+  non-monotone, cause unknown.
+- **Whether the 112 MB a forced pass added is recovered.** I measured the
+  index directory across one forced pass and one incremental, and never
+  checked whether it settles, compacts, or grows without bound under repeated
+  forcing.
+- **The registered-tree measurement is a two-page index.** The reachability
+  findings in §28.4 are structural and do not depend on size, but
+  `removed: 1`, `dropped: 1` and the 973 ms are a two-page index's numbers and
+  nothing else. A registered tree with thousands of pages shares a content
+  fold with the host (§3.4), and I did not test a page the host *also* has,
+  where `forget_environment`'s own table entry in §10.5 — "pages shared with
+  another environment stay" — is the claim that would be under test.
