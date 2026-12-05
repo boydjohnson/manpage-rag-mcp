@@ -78,6 +78,32 @@ fn clip(body: &str, budget: usize) -> (String, bool, usize) {
     (kept, true, omitted)
 }
 
+/// Spend a budget of characters over a list, in order, keeping items whole.
+///
+/// Returns what fits and how many were left out, and takes the remaining
+/// budget by reference so several lists can share one.
+///
+/// Items are kept whole and the first that does not fit ends the list:
+/// half a heading is not a heading, and a list with a hole in it is worse
+/// than a prefix of one, because `available_headings` is in page order and
+/// a caller reads it as such. Unlike `lookup_flag`'s `exact`, an empty list
+/// here is not ambiguous — the count beside it says whether it is empty
+/// because the page has nothing or because the budget was spent.
+fn fit_list<T>(items: Vec<T>, budget: &mut usize, weigh: impl Fn(&T) -> usize) -> (Vec<T>, usize) {
+    let total = items.len();
+    let mut kept: Vec<T> = Vec::new();
+    for item in items {
+        let cost = weigh(&item);
+        if cost > *budget {
+            break;
+        }
+        *budget -= cost;
+        kept.push(item);
+    }
+    let omitted = total - kept.len();
+    (kept, omitted)
+}
+
 /// Fit flag entries into a budget of body characters, in order.
 ///
 /// Returns what fits, how much of the budget it spent, whether anything was
@@ -177,6 +203,15 @@ pub struct SearchParams {
     #[serde(default)]
     pub headings: Vec<String>,
     /// How many hits to return. Default 6, clamped to 20.
+    ///
+    /// The range is in the schema as well as in this sentence, which
+    /// §26.5 is why: it was published as `{"minimum": 0}` with no maximum
+    /// while the real range was 1..=20, so a client that validated against
+    /// the schema sent legal values the server silently rewrote. A value
+    /// outside the range is still clamped rather than refused — the
+    /// decision `a_search_limit_is_clamped_rather_than_refused` records —
+    /// and `SearchOut::limit` says which value was applied.
+    #[schemars(range(min = 1, max = 20))]
     pub limit: Option<usize>,
     /// Which manual to search. Omitted means this host's own.
     pub environment: Option<String>,
@@ -281,6 +316,22 @@ pub struct SectionParams {
     /// Characters of body text across the whole response — not per
     /// heading, so asking for five headings does not buy five budgets.
     /// Default 8,000, at most 40,000, and no less than 200.
+    ///
+    /// The lists beside the bodies — `available_headings`, `see_also` and
+    /// `other_sections` — share a second budget of the same size, so the
+    /// response's text is bounded at twice this number. §26.4 is why they
+    /// are bounded at all: before it, the knob reached the bodies and
+    /// nothing else, so `get_man_section{name: "zshall", max_chars: 200}`
+    /// returned 34 characters of body inside a 10,525-character response
+    /// and reported `truncated: false`. A bound that governs 0.3% of what
+    /// arrives is harder to use than no bound, because a caller cannot
+    /// tell it from an absence.
+    ///
+    /// At the default this changes nothing for any page measured: zshall's
+    /// 170 headings and 60 cross references come to about 6,000 characters
+    /// together, under the 8,000 they share. It bites when a caller asks
+    /// for little, which is when it should.
+    #[schemars(range(min = 200, max = 40_000))]
     pub max_chars: Option<usize>,
     pub environment: Option<String>,
 }
@@ -306,14 +357,43 @@ pub struct SectionOut {
     pub section: String,
     pub summary: Option<String>,
     pub sections: Vec<SectionTextOut>,
-    /// Every heading this page has, so a caller can ask again for one it
-    /// did not know to ask for.
+    /// The headings this page has, in page order, so a caller can ask again
+    /// for one it did not know to ask for.
+    ///
+    /// Bounded by the list budget `max_chars` sets, and `omitted_headings`
+    /// says how many did not fit. A prefix rather than a sample: these are
+    /// in page order and a caller reads them as such.
     pub available_headings: Vec<String>,
+    /// Headings this page has and this response did not have room for.
+    pub omitted_headings: usize,
     /// Other sections publishing this name, e.g. `printf(1)` and
     /// `printf(3)`.
     pub other_sections: Vec<String>,
+    /// Entries of `other_sections` the budget had no room for. Realistically
+    /// zero: a name is published in a handful of sections at most, and this
+    /// list is spent first of the three for that reason.
+    pub omitted_other_sections: usize,
     pub see_also: Vec<ManRefOutJson>,
-    /// True when any returned section was cut short.
+    /// Cross references the budget had no room for.
+    pub omitted_see_also: usize,
+    /// The budget actually applied, after the default and the clamp.
+    ///
+    /// §26.5: the resource path put `man-rag/max_chars` in its `_meta`
+    /// because §24.3 argued a response that applied a bound should say
+    /// which bound it applied, and this path echoed nothing, so both ends
+    /// of its clamp were silent. A caller that asked for 400,000
+    /// characters and was told the bound bit could not tell whether its
+    /// own budget or the server's ceiling did the cutting.
+    pub max_chars: usize,
+    /// True when this response stops short of the page — a body cut, or a
+    /// list cut, or both.
+    ///
+    /// It used to mean a cut body alone, which is §26.4's complaint in one
+    /// field: the lists were the larger part of the bytes and nothing
+    /// reported them at all, so `truncated: false` on a 10,525-character
+    /// `zshall` response was true about the bodies and wrong about the
+    /// response. Each section's `omitted_chars` and the three
+    /// `omitted_*` counts say where.
     pub truncated: bool,
     /// The environment this page was read from, echoed, and null when none
     /// was named.
@@ -376,6 +456,7 @@ pub struct FlagParams {
     /// available to have asked for less. `near` was capped at 8 and `exact`
     /// at nothing, so the server bounded the speculative half of the answer
     /// and not the authoritative one.
+    #[schemars(range(min = 200, max = 40_000))]
     pub max_chars: Option<usize>,
     pub environment: Option<String>,
 }
@@ -620,9 +701,31 @@ impl ManServer {
             .with(move |index| index.get_section(&request))
             .await?;
         let Some(page) = found else {
-            return Ok(Json(SectionOut::missing(name, confined)));
+            return Ok(Json(SectionOut::missing(name, confined, max_chars)));
         };
-        let truncated = page.sections.iter().any(|section| section.truncated);
+        let bodies_cut = page.sections.iter().any(|section| section.truncated);
+        // The lists share a second budget of the same size, spent in order
+        // of how much a caller can do with what it gets: `other_sections`
+        // is a handful of entries and disambiguates the page it is holding,
+        // `available_headings` is what the follow-up call is made from, and
+        // `see_also` is the one a caller can get in full from
+        // `get_see_also` instead. §26.4 is the finding; the ordering is the
+        // part it did not prescribe.
+        let mut lists = max_chars;
+        let (other_sections, omitted_other_sections) =
+            fit_list(page.other_sections, &mut lists, |section| {
+                section.as_str().len()
+            });
+        let (available_headings, omitted_headings) =
+            fit_list(page.available_headings, &mut lists, String::len);
+        let (see_also, omitted_see_also) = fit_list(page.see_also, &mut lists, |reference| {
+            reference.target_name.len()
+                + reference.target_section.as_str().len()
+                + reference
+                    .one_line_summary
+                    .as_deref()
+                    .map_or(0, |summary| summary.len())
+        });
         Ok(Json(SectionOut {
             page_found: true,
             page_name: page.page_name,
@@ -638,14 +741,20 @@ impl ManServer {
                     omitted_chars: text.omitted_chars,
                 })
                 .collect(),
-            available_headings: page.available_headings,
-            other_sections: page
-                .other_sections
+            available_headings,
+            omitted_headings,
+            other_sections: other_sections
                 .into_iter()
                 .map(|section| section.to_string())
                 .collect(),
-            see_also: page.see_also.into_iter().map(into_ref).collect(),
-            truncated,
+            omitted_other_sections,
+            see_also: see_also.into_iter().map(into_ref).collect(),
+            omitted_see_also,
+            max_chars,
+            truncated: bodies_cut
+                || omitted_headings > 0
+                || omitted_other_sections > 0
+                || omitted_see_also > 0,
             environment: confined,
             build: crate::BUILD,
         }))
@@ -996,7 +1105,7 @@ impl SectionOut {
     /// which server answered as much as one that records a body, and more
     /// so, because §26.8 measured a registered tree answering `page_found:
     /// false` for a page that is in it but has not been walked yet.
-    fn missing(name: String, environment: Option<String>) -> Self {
+    fn missing(name: String, environment: Option<String>, max_chars: usize) -> Self {
         Self {
             page_found: false,
             page_name: name,
@@ -1004,8 +1113,12 @@ impl SectionOut {
             summary: None,
             sections: Vec::new(),
             available_headings: Vec::new(),
+            omitted_headings: 0,
             other_sections: Vec::new(),
+            omitted_other_sections: 0,
             see_also: Vec::new(),
+            omitted_see_also: 0,
+            max_chars,
             truncated: false,
             environment,
             build: crate::BUILD,

@@ -1813,3 +1813,182 @@ async fn a_flag_lookup_is_bounded_and_says_what_it_left_out() -> anyhow::Result<
     );
     Ok(())
 }
+
+/// A page with more headings and cross references than a small budget can
+/// carry.
+///
+/// `zshall(1)` in miniature: §26.4 measured it returning 170 headings and
+/// 60 cross references — 10,525 characters — whatever `max_chars` was set
+/// to, and reporting `truncated: false`.
+fn many_headings_page() -> String {
+    let mut page = String::from(
+        ".Dd January 1, 2024\n.Dt SPRAWL 1\n.Os\n.Sh NAME\n.Nm sprawl\n\
+         .Nd a page with a great many headings\n.Sh SYNOPSIS\n.Nm\n",
+    );
+    for n in 0..40 {
+        page.push_str(&format!(
+            ".Sh SECTION NUMBER {n:02} OF THIS SPRAWLING PAGE\nA paragraph.\n"
+        ));
+    }
+    page.push_str(".Sh SEE ALSO\n");
+    for n in 0..40 {
+        page.push_str(&format!(".Xr neighbour{n:02} 1 ,\n"));
+    }
+    page.push_str(".Xr gzip 1\n");
+    page
+}
+
+#[tokio::test]
+async fn a_section_budget_reaches_the_lists_beside_the_bodies() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    std::fs::write(served.root.join("man1/sprawl.1"), many_headings_page())?;
+    let root = served.root.to_string_lossy().into_owned();
+    served
+        .ok("reindex_man_pages", json!({ "paths": [root] }))
+        .await?;
+
+    // A caller that asked for 200 characters. §26.4's measurement is that
+    // it used to get the whole heading list and the whole see-also list
+    // regardless, and `truncated: false` with it. The assertion is on the
+    // size of the response, because that is the thing the knob claims to
+    // govern and the thing a caller pays for.
+    let small = served
+        .ok(
+            "get_man_section",
+            json!({ "name": "sprawl", "max_chars": 200 }),
+        )
+        .await?;
+    let whole_response = serde_json::to_string(&small)?.chars().count();
+    // 800 characters as measured, against 6,193 from the unbounded server
+    // on the same fixture. The threshold has headroom because the point is
+    // that the knob reaches the response at all, not that it lands on one
+    // number.
+    assert!(
+        whole_response < 1_500,
+        "a 200-character budget produced a {whole_response}-character response: {small}"
+    );
+    assert_eq!(small["max_chars"], json!(200), "{small}");
+    assert_eq!(
+        small["truncated"],
+        json!(true),
+        "a response that dropped headings and references says it is whole: {small}"
+    );
+    assert!(
+        small["omitted_headings"].as_u64().unwrap_or(0) > 0,
+        "headings were dropped and not counted: {small}"
+    );
+    assert!(
+        small["omitted_see_also"].as_u64().unwrap_or(0) > 0,
+        "cross references were dropped and not counted: {small}"
+    );
+    // The lists share one budget of the same size as the bodies', so the
+    // response's text is bounded at twice what was asked for. Counted the
+    // way the server counts it.
+    let list_chars: usize = small["available_headings"]
+        .as_array()
+        .expect("available_headings is an array")
+        .iter()
+        .map(|heading| heading.as_str().unwrap_or_default().len())
+        .sum::<usize>()
+        + small["see_also"]
+            .as_array()
+            .expect("see_also is an array")
+            .iter()
+            .map(|reference| {
+                reference["target_name"].as_str().unwrap_or_default().len()
+                    + reference["target_section"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .len()
+                    + reference["one_line_summary"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .len()
+            })
+            .sum::<usize>()
+        + small["other_sections"]
+            .as_array()
+            .expect("other_sections is an array")
+            .iter()
+            .map(|section| section.as_str().unwrap_or_default().len())
+            .sum::<usize>();
+    assert!(
+        list_chars <= 200,
+        "the lists spent {list_chars} characters against a 200-character budget: {small}"
+    );
+
+    // At the ceiling the whole page comes back and nothing claims to have
+    // been left out, so the counts are not reporting a bound that bit
+    // every time.
+    let large = served
+        .ok(
+            "get_man_section",
+            json!({ "name": "sprawl", "max_chars": 40_000 }),
+        )
+        .await?;
+    assert_eq!(large["omitted_headings"], json!(0), "{large}");
+    assert_eq!(large["omitted_see_also"], json!(0), "{large}");
+    assert_eq!(large["omitted_other_sections"], json!(0), "{large}");
+    assert_eq!(large["truncated"], json!(false), "{large}");
+    assert!(
+        large["available_headings"].as_array().map(Vec::len) == Some(43),
+        "the page's headings did not all come back: {}",
+        large["available_headings"]
+    );
+
+    // Both ends of the clamp are now visible in one response rather than
+    // only by diffing two (§26.5).
+    for (asked, applied) in [(1_u64, 200_u64), (1_000_000_000, 40_000)] {
+        let clamped = served
+            .ok(
+                "get_man_section",
+                json!({ "name": "tar", "max_chars": asked }),
+            )
+            .await?;
+        assert_eq!(
+            clamped["max_chars"],
+            json!(applied),
+            "max_chars {asked} was applied as {} and not {applied}",
+            clamped["max_chars"]
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_published_schema_states_the_range_a_bound_is_clamped_to() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let tools = served.client.list_all_tools().await?;
+
+    // §26.5: these were `{"minimum": 0}` with no maximum while the real
+    // ranges were 200..=40,000 and 1..=20. The numbers were in the prose
+    // descriptions and absent from the machine-readable part, so a client
+    // that validated against the schema sent legal values the server
+    // rewrote without saying so.
+    for (tool, argument, minimum, maximum) in [
+        ("get_man_section", "max_chars", 200.0, 40_000.0),
+        ("lookup_flag", "max_chars", 200.0, 40_000.0),
+        ("search_man", "limit", 1.0, 20.0),
+    ] {
+        let found = tools
+            .iter()
+            .find(|listed| listed.name == tool)
+            .unwrap_or_else(|| panic!("{tool} is listed"));
+        let declared = found
+            .input_schema
+            .get("properties")
+            .and_then(|properties| properties.get(argument))
+            .unwrap_or_else(|| panic!("{tool} publishes no {argument}: {:?}", found.input_schema));
+        assert_eq!(
+            declared.get("minimum").and_then(Value::as_f64),
+            Some(minimum),
+            "{tool}.{argument} declares no floor: {declared}"
+        );
+        assert_eq!(
+            declared.get("maximum").and_then(Value::as_f64),
+            Some(maximum),
+            "{tool}.{argument} declares no ceiling: {declared}"
+        );
+    }
+    Ok(())
+}
