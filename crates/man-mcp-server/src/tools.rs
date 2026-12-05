@@ -535,13 +535,33 @@ impl ManServer {
         Parameters(params): Parameters<ReindexParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<Json<ReindexOut>, ErrorData> {
-        let mut request = ReindexRequest::new().over(
-            params
-                .paths
-                .iter()
-                .map(std::path::PathBuf::from)
-                .collect::<Vec<_>>(),
-        );
+        let paths: Vec<std::path::PathBuf> =
+            params.paths.iter().map(std::path::PathBuf::from).collect();
+        // `register_environment` validates roots this way and this tool
+        // validated nothing, which made a typo destructive: a path that is
+        // not there is read as "everything previously claimed here is
+        // gone", and the walk reports `dropped`/`removed` with `failed: 0`
+        // and no error. An empty list still means the host's whole manual,
+        // so the loop runs zero times for it.
+        //
+        // What this does take away: naming a root that has since been
+        // deleted, in order to prune its pages. That was never documented
+        // and the two routes that are still work — an incremental pass over
+        // the surviving parent drops what vanished under it, and
+        // `forget_environment` drops a registered tree by name.
+        for path in &paths {
+            if !path.is_dir() {
+                return Err(ErrorData::invalid_params(
+                    format!(
+                        "{} is not a directory. Naming a path that is not \
+                         there would drop everything indexed under it.",
+                        path.display()
+                    ),
+                    None,
+                ));
+            }
+        }
+        let mut request = ReindexRequest::new().over(paths);
         if params.force {
             request = request.forced(true);
         }
@@ -708,8 +728,43 @@ impl ManServer {
         let name = params.name;
         let forgotten = self
             .index
-            .with(move |index| index.forget_environment(&name))
+            .with(move |index| {
+                // The same guard `register_environment` carries, for the
+                // same reason and in the same words. That tool refuses to
+                // overwrite a discovered environment because `trusted`
+                // decides whether a `.so` include may leave its tree
+                // (§3.3); this one had no guard at all, and forgetting a
+                // discovered environment is strictly worse than
+                // overwriting it. The name resolves nowhere afterwards, so
+                // `search_man`, `get_man_section`, `lookup_flag`,
+                // `get_see_also` and the page resource path all fail — on
+                // requests that never named an environment — while
+                // `man://index/stats` goes on reporting the page count. An
+                // incremental reindex does not undo it, because the files
+                // are skipped on their fingerprint and the environment's
+                // claims are never re-asserted; only a forced pass
+                // rebuilds them, which §10.5 puts at an hour on this host.
+                let existing = index
+                    .environments()?
+                    .into_iter()
+                    .find(|env| env.name == name);
+                if let Some(env) = &existing
+                    && env.origin == man_parser::Origin::Discovered
+                {
+                    // Carried out as a value for the reason
+                    // `register_environment` gives: it is the caller's to
+                    // fix, and the error map in `index.rs` cannot tell
+                    // which `Error` variants are.
+                    return Ok(Err(format!(
+                        "{name} is one of this host's own manuals, discovered \
+                         from the manpath, and cannot be forgotten. Only a \
+                         registered tree can be."
+                    )));
+                }
+                Ok(Ok(index.forget_environment(&name)?))
+            })
             .await?;
+        let forgotten = forgotten.map_err(|refused| ErrorData::invalid_params(refused, None))?;
         Ok(Json(ForgetOut {
             forgotten,
             note: if forgotten {
