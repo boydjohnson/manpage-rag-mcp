@@ -983,6 +983,148 @@ async fn an_environment_can_be_registered_listed_and_forgotten() -> anyhow::Resu
     Ok(())
 }
 
+/// Forgetting one of the host's own manuals is refused, and the corpus it
+/// would have taken with it is still there.
+///
+/// `register_environment` has carried a guard against writing a discovered
+/// environment since §3.3; `forget_environment` took the same name with no
+/// guard at all, which is worse, because the name then resolves nowhere.
+/// The second half of this test is the part worth having: it asserts the
+/// *consequence* is absent rather than only that the refusal happened.
+/// Requests that name no environment are the ones §26.1 measured failing.
+#[tokio::test]
+async fn a_discovered_manual_cannot_be_forgotten() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let root = served.root.to_string_lossy().into_owned();
+
+    let discovered = served.ok("list_environments", json!({})).await?["environments"]
+        .as_array()
+        .expect("an array")
+        .iter()
+        .find(|env| env["trusted"] == json!(true))
+        .map(|env| env["name"].as_str().unwrap_or_default().to_string())
+        .expect("the fixture's own manual was discovered");
+
+    let refused = served
+        .refused("forget_environment", json!({ "name": discovered }))
+        .await;
+    assert!(
+        refused.contains("cannot be forgotten"),
+        "a discovered manual was forgettable: {refused}"
+    );
+    assert!(
+        refused.contains("-32602"),
+        "the refusal is not the caller's fault: {refused}"
+    );
+
+    // What the missing guard cost, asserted as still not costing it. None of
+    // these requests names an environment, which is why forgetting the
+    // default one took the whole surface down with it.
+    let found = served
+        .ok("search_man", json!({ "query": "compress a file" }))
+        .await?;
+    assert!(
+        !found["hits"]
+            .as_array()
+            .expect("hits is an array")
+            .is_empty(),
+        "search stopped answering after a refused forget: {found}"
+    );
+    let section = served
+        .ok("get_man_section", json!({ "name": "gzip" }))
+        .await?;
+    assert_eq!(
+        section["page_found"],
+        json!(true),
+        "the page stopped resolving after a refused forget: {section}"
+    );
+    let flag = served
+        .ok("lookup_flag", json!({ "name": "gzip", "flag": "-d" }))
+        .await?;
+    assert_eq!(
+        flag["page_found"],
+        json!(true),
+        "flag lookup stopped resolving after a refused forget: {flag}"
+    );
+
+    // The capability the guard narrows is still there: a registered tree can
+    // be forgotten, which is what the tool's description promises.
+    served
+        .ok(
+            "register_environment",
+            json!({ "name": "container", "roots": [root] }),
+        )
+        .await?;
+    let forgotten = served
+        .ok("forget_environment", json!({ "name": "container" }))
+        .await?;
+    assert_eq!(
+        forgotten["forgotten"],
+        json!(true),
+        "a registered tree could not be forgotten: {forgotten}"
+    );
+    Ok(())
+}
+
+/// A reindex path that is not a directory is refused, not obeyed.
+///
+/// `reindex_man_pages` validated its `paths` not at all, and a path that is
+/// not there is read as "everything previously claimed here is gone": the
+/// walk answered `dropped: 1, removed: 1, failed: 0` with no error and the
+/// index was empty afterwards. `register_environment` already validates the
+/// same kind of argument; this is that validation, and the assertion that
+/// matters is the page count after the refusal.
+#[tokio::test]
+async fn a_reindex_path_that_is_not_there_is_refused_not_obeyed() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let root = served.root.to_string_lossy().into_owned();
+
+    let before: Value = serde_json::from_str(&served.read("man://index/stats").await?)?;
+    assert_eq!(before["pages"], json!(2), "the fixture has two pages");
+
+    let refused = served
+        .refused(
+            "reindex_man_pages",
+            json!({ "paths": ["/no/such/directory"] }),
+        )
+        .await;
+    assert!(
+        refused.contains("is not a directory"),
+        "a path that is not there was accepted: {refused}"
+    );
+    assert!(
+        refused.contains("-32602"),
+        "the refusal is not the caller's fault: {refused}"
+    );
+
+    let after: Value = serde_json::from_str(&served.read("man://index/stats").await?)?;
+    assert_eq!(
+        after["pages"], before["pages"],
+        "a refused reindex still dropped pages: {after}"
+    );
+    let found = served
+        .ok("search_man", json!({ "query": "compress a file" }))
+        .await?;
+    assert!(
+        !found["hits"]
+            .as_array()
+            .expect("hits is an array")
+            .is_empty(),
+        "the corpus was emptied by a refused reindex: {found}"
+    );
+
+    // A real path still walks, so the validation refuses the typo and not
+    // the tool.
+    let walked = served
+        .ok("reindex_man_pages", json!({ "paths": [root] }))
+        .await?;
+    assert!(
+        walked.get("skipped").is_some() || walked.get("indexed").is_some(),
+        "a valid path did not produce a walk: {walked}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_registered_tree_can_be_corrected_but_a_discovered_one_cannot_be_replaced()
 -> anyhow::Result<()> {
