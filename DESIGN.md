@@ -1973,12 +1973,34 @@ Burn has none.
 | `accelerate` | CPU + Apple BLAS | — | 29.4 | ~2.8 h |
 | `flex` | portable CPU | — | 16.1 | ~5.2 h |
 | `ndarray` | naive CPU | — | 14.4 | ~5.8 h |
-| `vulkan` | wgpu runtime | SPIR-V | — | needs the Vulkan SDK on macOS |
+| `vulkan` | wgpu runtime | SPIR-V | — | builds on amd64 Linux; not run |
 | `cuda` | native CubeCL | PTX | — | no NVIDIA hardware here |
 
 All five that ran produce **identical** scores to four decimal places, so the
 choice is purely one of time, and a backend disagreement would be a bug worth
 knowing about.
+
+**Where those five numbers came from, and what they are not.** `--bench N` in
+`probe.rs`, added with the encoder in `e136c7a` and removed the next day in
+`cd46e4a`, a rewrite of the same file that did not touch the README line
+documenting it. So the figures are attributable — §20's actual requirement —
+and the flag they were taken with has not existed since 2026-12-03. The first
+amd64 Linux build is what surfaced it: the documented command was the first
+thing tried there, and `probe.rs` read `--bench` as the index directory and
+tried to open `--bench/vectors`. The README no longer offers a throughput
+command, because the honest options were to restore a harness that should not
+be restored or to stop advertising one.
+
+That harness is the part worth keeping a record of. It built its input by
+repeating seven reduced passages `count` times with an index appended, and one
+of the seven is `ls(1) — NAME: ls — list directory contents`. Short, uniform,
+and nothing like the corpus: §31 measured that 56.6% of the encoder's work on
+the real distribution is padding, and token length is what decides batch cost.
+So the `Passages/s` column is an upper bound on a synthetic workload, the
+`300,000 passages` column inherits that optimism, and neither is a claim about
+indexing this host. A replacement harness should walk the real corpus, which
+will report a lower number that is **not** comparable to this table — the
+right move is a new table, not a new row in this one.
 
 **`metal`, `wgpu` and `vulkan` are the same backend.** In Burn's feature graph
 `metal`, `vulkan` and `webgpu` are each supersets of `wgpu`: one wgpu runtime,
@@ -1993,6 +2015,29 @@ CPU has Apple's own BLAS behind it. Each platform then has a faster native
 sibling — `metal` here, `vulkan` on Linux and Windows, `cuda` on NVIDIA — and
 since the scores are identical, moving between them is a build flag and
 nothing else.
+
+**`vulkan` compiles on amd64 Linux, and until #17 nothing had checked.** The
+resolver had always said the feature was satisfiable for
+`x86_64-unknown-linux-gnu`, which is a different claim from compiling, and the
+two had never been separated because CI built the default `flex` and stopped.
+They are separated now: `cargo build -p man-mcp-server --features vulkan` on
+`ubuntu-latest` at Rust 1.95.0, `VULKAN_SDK` unset and no GPU present, 5m27s
+cold; `--features wgpu` the same way, 4m19s. Both at `1f5cf2c`, Actions run
+47569117101, and the `gpu-backends` job keeps it that way.
+
+That establishes one thing and not another. `ash` loads `libvulkan.so.1` with
+`dlopen` and shaders are compiled at run time, so a driverless runner is a
+complete test of the build and no test whatsoever of the backend — which is
+why the `Passages/s` column above is still `—` for `vulkan`. That number wants
+hardware. The machine to get it on is an Intel Arc or Xe under Mesa, and the
+thing to check first is `cubecl-wgpu`'s `has_required_features`: the SPIR-V
+path wants `vulkanMemoryModel` with device scope, `bufferDeviceAddress`, and
+SPIR-V 1.3 or `VK_KHR_storage_buffer_storage_class`. ANV is expected to carry
+all three on those parts, but that is a reading of the requirement and not a
+measurement — nobody here has put it to a device. The failure mode is mild
+either way: where a device falls short, cubecl returns `None` and the WGSL
+path takes over instead of erroring, so a `vulkan` build that finds nothing to
+its liking degrades to `wgpu` speed rather than refusing to run.
 
 `flex` stays the default: it needs no GPU, no SDK and no feature flag, so a
 checkout builds and tests anywhere. A first full build should pass the host's

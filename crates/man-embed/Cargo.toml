@@ -39,7 +39,9 @@ accelerate = ["burn/ndarray", "burn/accelerate"]
 # GPU.
 wgpu = ["burn/wgpu"]
 metal = ["burn/metal"]
-# Needs the Vulkan SDK on macOS; native on Linux and Windows. Untested here.
+# Needs the Vulkan SDK on macOS; native on Linux and Windows. Compiled on
+# amd64 Linux by CI's `gpu-backends` job, never run on a device: see
+# DESIGN.md §9.4 for what that does and does not establish.
 vulkan = ["burn/vulkan"]
 # Untested here, no NVIDIA hardware.
 cuda = ["burn/cuda"]

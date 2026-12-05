@@ -23,6 +23,10 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 # Mirrors `man-embed`'s backend choice, which is the only thing it changes:
 # every backend produces the same scores (DESIGN.md §9.4). The default is the
 # portable CPU one so that `cargo build` needs nothing installed.
+#
+# This is the package CI's `gpu-backends` job builds, with `wgpu` and with
+# `vulkan`, on amd64 Linux: those two are known to compile and link there and
+# are not known to initialize on any device. DESIGN.md §9.4.
 default = ["flex"]
 flex = ["man-embed/flex"]
 ndarray = ["man-embed/ndarray"]

@@ -139,10 +139,13 @@ cargo run --release -p man-embed --example index --features metal -- /tmp/man-ra
 
 # Rank passages against queries the lexical index gets wrong.
 cargo run --release -p man-embed --example probe --features man-embed/metal
-
-# Measure throughput before committing to a backend.
-cargo run --release -p man-embed --example probe --features man-embed/metal -- --bench 256
 ```
+
+There is deliberately no throughput command in that list any more. One used
+to be documented here — `--bench 256` — and `probe.rs` stopped parsing it in
+`cd46e4a` while this line stayed, so the table below is not reproducible by
+anything in the tree. DESIGN.md §9.4 says where the figures came from and why
+a replacement harness should not copy the old one.
 
 Backends are a build flag and change only how long the first build takes —
 every one of them produces identical scores to four decimal places:
