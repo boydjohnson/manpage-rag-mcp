@@ -7065,3 +7065,635 @@ between configurations is the fix; the thing to check afterwards is whether
 It belongs here for §25.9's reason: six defects have shipped from code behind
 a cfg that everybody compiled and nobody tested, and this is a way to check
 all three configurations while testing two of them twice.
+
+## 30. One sentence's worth of promise, and eleven structs
+
+§26 read the tool surface back from a client and produced fourteen findings.
+Two were guards and landed in #8. §26.2 landed as §27. This is the larger of
+the two tracks the rest were split into: §26.10, §26.8's attribution half
+with §24.5, the bounds family §26.3 to §26.6, and the five sentences §28
+measured and left to be edited where the source is.
+
+### 30.1 One sentence at the top of the file, three structs below it
+
+§24 is about claims the code makes in comments and does not keep in
+behaviour, and most of what is fixed here is that shape. But the
+concentration is sharper than "a comment and a field disagree", and it is
+worth naming before the findings.
+
+`tools.rs` opens with eleven lines of argument about why the tool types are
+declared here rather than borrowed from `man-index`, and ends:
+
+> Every response is bounded, and every bound says when it bit.
+
+Three of the findings below are that one sentence. `lookup_flag` was not
+bounded at all (§26.3). `get_man_section` was bounded over a minority of its
+bytes (§26.4). Neither said which bound it applied (§26.5, and the resource
+path had already been fixed for exactly this in §24.3). The sentence is
+eleven lines above the first struct that breaks it, in the same file, and it
+survived §18 to §21 and §24 — four rounds of audit — because a module header
+reads as orientation rather than as a contract, and nobody was checking it.
+
+§24.4 concluded that the resource defects survived because every instrument
+pointed at the answer and nothing was looking at the catalogue, the
+parameter grammar or the metadata. §26.14 added the inverse-coverage
+observation: the defects cluster where the tests are not. This adds a third
+and cheaper one. A file's own header is a list of claims, and it is a list
+nothing tests. `a_section_body_is_bounded_and_says_so` asserts the header's
+sentence about the half of the response the budget governed, which is why
+§26.4 went unseen; nothing asserted it about `lookup_flag`, which had no
+budget to assert about.
+
+### 30.2 Two dead fields (§26.10)
+
+**`score`.** One sentence. §18.3 established that `score_weight` is `0.0`,
+that the number is rank-derived throughout, that comparing it between
+queries is meaningless, and that a caller had already read it as a
+confidence gate and been misled. It was the one field in `search_man`'s
+published `outputSchema` with no description at all, beside a `build` that
+spends 705 characters explaining a past incident. It now says it is
+rank-derived, not a confidence, and not comparable between queries.
+
+Nothing is tested here and nothing should be: the defect is an absent
+sentence, and a test asserting that a doc comment is non-empty would pass on
+any sentence at all.
+
+**Completions' `total`.** `lib.rs` said the limit exists because "the
+protocol allows a `total` beside the values, so a caller can tell a
+truncated list from an exhaustive one", and then set `total =
+offered.len()`. §26.10 measured `name: ""` returning `values: 50, total: 50,
+hasMore: true`, from which a caller concludes a 16,292-page manual holds
+fifty page names.
+
+§26.10 argued absent beats a number that is always the length of the list
+beside it, and the decision is narrower than that: **absent when the list
+was cut short, present when it was not.** The protocol defines `total` as
+the count of every option, so an omitted one means unknown and a present one
+is a claim. The retrievers are asked for `COMPLETION_LIMIT + 1` and never
+learn the size of what they did not return, so on a truncated list there is
+no honest number — but on an exhaustive one the count *is* known, and
+sending it is the only thing that makes an absent one mean anything. Always
+absent would have left `total` as dead as it was, in the other direction.
+
+The test builds sixty page names behind one prefix and asserts both halves.
+Against the unfixed server it fails on `Some(50)`, with the two assertions
+before it — fifty values, `hasMore: true` — already passing, so it is not
+passing later for the wrong reason.
+
+`total` was the whole of what this change touched in `complete`, and one
+other thing there is left standing deliberately: §29.5's finding that
+`complete` dispatches on the argument name alone, so `"heading" |
+"headings"` serves both `get_man_section`'s argument and the resource
+template's `{heading}` — and the completions a client walks before it holds
+a URI therefore offer `EXIT STATUS` and `Script Menu` unencoded, which is
+§26.9 in the one path that leads to a URI read. The fix calls
+`man_parser::uri::encode_heading` and `encode_name`, which exist only on
+§29's branch; taking it here would make a change of seven findings depend on
+that module during its own rebase. It is pre-existing, nothing worsened it,
+and it belongs to whoever owns §29.5.
+
+### 30.3 Attribution, and what a dozen characters cost (§26.8, §24.5)
+
+§24.5 recorded `build` as being on `SearchOut` and in `man://index/stats`
+and nowhere else, said it is "a dozen characters per response", and said the
+only reason it was not fixed there was that it is a different file. §27 did
+`search_man`'s half of the environment echo and left the other three. Both
+are now on `get_man_section`, `lookup_flag` and `get_see_also`, echoed
+rather than resolved in §27's words.
+
+I was asked to say what it actually costs, because "a dozen characters" is
+the kind of estimate this document is supposed to check.
+
+* **Per response: about 42 characters.** `"build":"<12 hex>"` is 23 with its
+  comma and `"environment":null` is 19; a named environment is longer by its
+  name. §26.11 measured `rmcp` serialising every payload into both `content`
+  and `structuredContent`, so it is 84 bytes on the wire. §24.5's dozen was
+  for `build` alone and is about right for `build` alone.
+* **In code: 24 lines**, counted off the diff with doc comments excluded.
+  Six field declarations, two per struct; three clones of the caller's own
+  argument, one per tool; six initialiser lines, two per tool; four lines
+  around `SectionOut::missing` — its signature, its two new fields and the
+  call site that now passes them; and five lines restructuring
+  `get_see_also`'s two-arm match into one initialiser, so that the two new
+  fields are not written twice. The restructure is the only part that is not
+  mechanical, and it is a simplification I would have wanted anyway.
+* **In doc comments: about sixty lines**, which is the real cost and is not
+  a complaint. The argument for why `environment` is echoed and not resolved
+  is worth more than the field.
+
+Where the types sit cost nothing: all three structs are in the same file as
+`SearchOut` and `crate::BUILD` is a `&'static str`. The clone of
+`Option<String>` is the only runtime cost and it is one small allocation on
+a path that has just done a database query.
+
+`SectionOut::missing` carries both too, and that is the case worth having:
+§26.8 measured a registered tree answering `page_found: false` for a page
+that is in it and has not been walked yet, which makes "not installed" the
+answer most in need of saying which manual it is an answer from.
+
+There is a better argument for the echo than the one §26.8 makes, and it
+comes from §28.4 putting two findings side by side. §26.2's defect was a
+`chunk_uri` from a registered tree reading the **host's** page: no error, a
+plausible body, the wrong manual. §28.4's probe is the other outcome of the
+same missing field — the host had no page of that name, so the URI read
+**nothing** and said `-32002 no such manual resource`. Two different wrong
+answers, both from a URI that cannot name the manual it came from. §27
+withdrew the URI for that reason; what it leaves is a response that has to
+name the manual itself, because there is now nothing else that can. That is
+this change. (§28.4's probe is no longer reproducible on main, because §27
+landed while it was being written and a confined search hands back no URI to
+read — so the pair exists only in the record, which is what the record is
+for.)
+
+The server's instructions said "Every search response carries `build`",
+which was then understated in the one place a client reads. §27's standard —
+do not leave a contradiction in the paragraph where the finding was found —
+applies, so that paragraph now names all four tools and both fields.
+
+### 30.4 The only unbounded tool, and what the bound governs (§26.3)
+
+§26.3 measured `java -XX` at 186 entries and 72,408 characters, about
+18,000 tokens, from the tool the instructions call the cheap one, with
+nothing in the response saying it was large and no parameter available to
+have asked for less. `near` was capped at 8 and `exact` at nothing, so the
+server bounded the speculative half of the answer and not the authoritative
+one.
+
+`lookup_flag` now takes `max_chars` with `get_man_section`'s three numbers —
+8,000, clamped to 200..=40,000 — because §24's whole complaint was two
+defaults for one body, and echoes the value it applied.
+
+The decision worth recording is what happens to the entries past the
+budget: they are **dropped and counted** in `omitted_matches`, not returned
+with empty bodies. §26.4 is in the same change, and its lesson is that a
+budget governing a minority of a response's bytes is harder to use than no
+budget, because a caller cannot tell it from an absence. A flag entry
+carries its page name, section, heading, every spelling of the flag and the
+term it was found under; keeping that metadata only when its body was kept
+bounds the two together. Measured on a 40-entry fixture:
+
+| | entries | body chars | whole response | `omitted_matches` |
+| --- | --- | --- | --- | --- |
+| unbounded (= the ceiling) | 40 | 13,520 | 18,983 | 0 |
+| default budget | 24 | 7,997 | 11,332 | 16 |
+
+So 71% of the bounded response is under the budget, against the 1.3% and
+0.3% §26.4 measured for the section path before this change. That is the
+number the design is for.
+
+One guard: the first entry is always returned, clipped if it has to be. An
+empty `exact` beside `page_found: true` is how this tool says there is no
+such flag, and a bound must not be able to say that. The test asserts it at
+the floor, where the budget is 200 and the entries are 338 characters each.
+
+Against the unfixed server the test fails on the number rather than on a
+refused parameter — 13,520 characters of body in one flag lookup — which is
+the point of putting the unbudgeted call first: a test whose first failure
+is `unknown field max_chars` proves the parameter is new and nothing about
+what it is for.
+
+### 30.5 A budget that governed 0.3% of what arrived (§26.4, §26.5)
+
+§26.4's sharpest measurement is `get_man_section{name: "zshall", max_chars:
+200}` returning 34 characters of body inside a 10,525-character response and
+reporting `truncated: false`. The knob reached the section bodies;
+`available_headings`, `see_also` and `other_sections` sat in the same object
+and no bound touched them.
+
+Confirmed on today's live index before changing anything, through the MCP
+tool surface rather than §26.4's own client: asked for a heading the page
+does not have, so that the bodies are empty and the lists are all that is
+left, `zshall(1)` returns **170 headings and 60 cross references in about
+9,900 characters**, with `truncated: false`. The counts are §26.4's exactly
+and the length is its 10,525 less the bodies it kept. The finding holds.
+
+**What was done.** The three lists share a second budget of the same size as
+the bodies'. Items are kept whole and the first that does not fit ends the
+list, because `available_headings` is in page order and a caller reads it as
+such, so a prefix is usable where a list with a hole is not. Each list has
+an `omitted_*` count, and `truncated` now means the response stops short of
+the page rather than only that a body was cut.
+
+So the response's text is bounded at **twice `max_chars`**, which is a
+contract that can be stated in one line — and that was the deciding
+criterion between the two designs I considered.
+
+One imprecision, stated rather than smoothed: the list budget counts bytes
+where the body budget counts characters. They differ only for non-ASCII text
+and only in the conservative direction, because a UTF-8 string is never
+shorter in bytes than in characters, so a list is bounded at least as
+tightly as the number says. Making them agree means counting characters over
+every heading of every page on the hot path for no behaviour a caller can
+observe.
+
+**What was rejected.** A single budget over the whole response, spent bodies
+first, is the obvious alternative and it is tighter. It fails whenever the
+requested bodies are longer than the budget, which on a page like
+`zshall(1)` is any ordinary call: the bodies take all of it and the heading
+list comes back empty, destroying the property `SectionParams.headings` is
+named for — "`available_headings` comes back either way, so the second call
+can ask for what it needs", which that doc string calls "what makes this
+tool safe to call on a page you have not seen".
+
+Worth noting that no existing test would have caught that, which is §26.14's
+inversion again. `a_section_comes_back_with_the_headings_it_did_not_send`
+asks for one short heading of `tar(1)` at the default budget, so the bodies
+never come close to exhausting it and the heading list is never at risk. The
+property it asserts is the one the rejected design breaks, and it asserts it
+on the only input where the design works.
+
+Reserving a share for the lists inside one budget gets the behaviour right
+and makes the contract "`max_chars` minus an unspecified reservation", which
+is worse to state than twice a number.
+
+The second rejected design was a constant cap per list, say 80 headings and
+40 references. It is simpler to implement and it has no relationship to what
+the caller asked for: a caller that asks for 200 characters still gets 80
+headings. The knob should reach the response, which is the whole finding.
+
+**The ordering** — `other_sections`, then `available_headings`, then
+`see_also` — is mine and §26.4 did not prescribe it. `other_sections` is a
+handful of entries and tells a caller which `printf` it is holding;
+`available_headings` is what the follow-up call is made from; `see_also` is
+the one list a caller can get in full from another tool. I did not measure
+whether that is the order a caller would choose.
+
+Measured on a fixture of 43 headings and 41 cross references:
+
+| `max_chars: 200` | response | `truncated` | left out |
+| --- | --- | --- | --- |
+| before | 6,193 chars | `false` | nothing said |
+| after | 800 chars | `true` | 37 headings, 40 references |
+
+At the default nothing measured changes: zshall's 170 headings and 60
+references come to about 6,000 characters against the 8,000 they share. The
+bound bites when a caller asks for little, which is when it should.
+
+**§26.5** is the same dishonesty from the other side, and has two halves.
+`SectionOut` now echoes the `max_chars` it applied, as the resource path's
+`_meta` has since §24.3, so a caller that asks for 400,000 characters can
+tell its own budget from the server's ceiling. And the published schema
+declared `{"minimum": 0}` with no maximum for both `max_chars` and `limit`
+while the real ranges were 200..=40,000 and 1..=20 — the numbers were in the
+prose descriptions and absent from the machine-readable part, so a client
+that validated against the schema sent legal values the server rewrote
+without saying so. Both ranges are now declared, and a test reads them back
+out of `tools/list` rather than out of the struct.
+
+Out-of-range values are still **clamped rather than refused**, and that is
+deliberate: `a_search_limit_is_clamped_rather_than_refused` records clamping
+as a decision, not an accident, and §11.2's lesson is a bound advertised and
+not applied — not a bound applied and advertised. What changes is that both
+ends are now discoverable from the schema and from one response, instead of
+by diffing two.
+
+### 30.6 A parameter value that went nowhere, and a refusal I withdrew (§26.6)
+
+§19 added `deny_unknown_fields` so a misspelled parameter *name* could not
+be silently dropped, on the argument that "a rejected call is a bug report,
+and an ignored one is a wrong answer". §26.6 found the parameter *value*
+still was, in three places that produced byte-identical responses from
+different causes.
+
+**Headings.** `get_man_section` now returns `headings_not_found`: the
+headings asked for that the page does not have, as the caller spelled them.
+§26.6's case was `headings: ["EXIT STATUS", "NOSUCHHEADING"]` answering with
+the one section and no mention that the second went nowhere, and §26.6 is
+right that the response already had the data to compute it.
+
+Two details that are not obvious from the finding. It is computed against
+the page's whole heading list and **not** against the sections returned,
+because `get_section`'s loop breaks when the budget reaches zero, so a
+heading the budget starved would otherwise be reported as a heading the page
+does not have — one ambiguity traded for another. And the comparison is
+against the *canonicalised* request, because heading matching is tolerant of
+spelling: `exit codes` finds `EXIT STATUS`, and listing it as not found
+would make the field a lie in the commonest case it exists to describe. Both
+are asserted.
+
+**Sections.** Both `search_man` and `get_man_section` now return
+`sections_not_in_index`: the section filter values no page in this index is
+in. §26.6's complaint is that a mistyped section arrives as `page_found:
+false`, which `SectionOut` documents as "the page is not installed here", so
+a caller is told `tar` is absent because it misspelled a section; through
+search it was an empty hit list indistinguishable from a query with no
+match.
+
+**I wrote this as a refusal first, and a test changed my mind.** §26.6
+invokes §19, §19 says reject, and `invalid_params` naming the sections the
+index holds is the obvious shape. Then the test asserted that `section: "9"`
+on a two-page fixture is an ordinary `page_found: false`, and the server
+refused it — correctly by its own rule, because no page in that index is in
+section 9. Section 9 is a real manual section. The refusal was telling a
+caller it had got a parameter wrong because the index is small.
+
+The general form is that §19's argument does not reach here. For a parameter
+*name* the server knows the caller is wrong: the field does not exist and
+cannot. For a section *value* the only oracle available is the corpus, and
+the corpus cannot distinguish a section that is not a section from a section
+this index holds no pages in. There is no closed set of man sections to
+check against — `3pm` and `n` are both real, and §26.6 counts 25 of them in
+`per_section` — which is why `SectionFilter::from_str` cannot fail in the first
+place. So the server can
+say what it found and must not say whose fault it is. A field does the
+former; `invalid_params` does both.
+
+That is also strictly more useful than the refusal, because the caller still
+gets its answer alongside the diagnosis, and it keeps `page_found: false`
+meaning exactly what it documented.
+
+**The cost, and where it is paid.** Both are computed only when the answer
+was otherwise empty. `sections_not_in_index` needs `index.stats()`, which is
+several counts and a `GROUP BY` over 114,814 chunks; putting it on every
+filtered search would add it to a path that currently costs about as much as
+the search. On the empty path it lands where the caller was going to be
+disappointed anyway. The consequence is in §30.8.
+
+### 30.7 Five sentences §28 measured (§28.2, §28.5)
+
+§28 timed a forced reindex and tested what `forget_environment` does, and
+touches no source file — it is boydjohnson/manpage-rag-mcp#10, not yet on
+main when this was written. Its five edits are made here, in its own words
+where it supplied them.
+
+`ReindexParams.force` said "on this host a forced pass is a quarter of an
+hour against seconds"; §10.5 said an hour; §28.2 measured 61.5 s, 121.5 s
+and 91.8 s over three forced passes on a scratch index that reproduces the
+live corpus exactly, against 4.8 s incremental. §28.2's conclusion is that
+one number cannot be right for both builds, because every figure there
+excludes embedding and the only measurement the project has for that term is
+§3.7.12's two hours, so the doc string now names both cases and points at
+`man://index/stats` for which build a caller is holding. The comment inside
+`forget_environment` that cited §10.5's hour cites §28.2 instead.
+
+The `forget_environment` success note, the tool description and the doc
+comment on `ForgetOut.note` all said the pages "stay indexed until the next
+reindex, which is when they stop being reachable", and §28.4 measured those
+two halves the wrong way round. A registered tree `extends` nothing, so
+naming the environment is the whole of its reachability, and the name stops
+resolving on the call. All three now say that.
+
+One correction was offered for this change and declined, and the reason is
+worth recording because the declining is the part that needed §28.4 read
+rather than quoted. The hour citation appears twice — in `force`'s doc
+string and in a body comment inside `forget_environment` — and §28.4 is said
+to establish that the second is "wrong twice over", because no forced pass
+rebuilds a forgotten tree's pages at all, so the comment's premise fails
+before its number does. That is true of a **registered** tree, which is what
+§28.4 measured: `dropped: 0, removed: 0`, force restoring nothing. The
+comment is inside the *discovered*-environment guard, and §28.4 is explicit
+about the asymmetry — "in the discovered case a forced pass was the only way
+back, and that is what made the missing guard cost an hour". So its premise
+holds where it sits and only its number was wrong.
+
+What the comment did deserve, and now has, is the asymmetry itself: it read
+as a general claim about forgetting, three lines from a tool whose whole
+subject is the registered case. A clause naming §28.4's `dropped: 0` is the
+difference between a true sentence and one a reader can carry into the case
+where it is false.
+
+That last sentence is also what happened here, and the session that offered
+the correction said so first. The message carrying §28.4's registered
+measurement into the discovered guard had, one message earlier, warned this
+change against exactly that: against lifting §28.4's quoted replacements
+instead of reading the section, on the grounds that the sentence is wrong in
+a way a quote would not show. The warning and the error travelled together,
+and the error was the one the warning was about — see §30.11.
+
+The part §28 could not contribute is a test, and §26.14 is why it is worth
+having: it observed that `forget_environment` carried two assertions and
+that §26.1 sat directly behind them, in the case nobody wrote down. The new
+test asserts the corrected sentence as behaviour rather than as spelling —
+hits before the forget, `-32602 no environment named guest` after it, and a
+page count that has not moved because no reindex has run. So §28.4's
+measurement is now reproduced in the suite on a fixture of its own, by
+a different route, and the sentence has something behind it. Against the old
+note it fails on the note.
+
+### 30.8 Left standing, with the argument
+
+I was asked to leave a finding standing if one was better left, and one of
+§26.6's three halves is, along with two consequences of decisions above.
+
+* **A heading filter that matches nothing, on `search_man`.** §26.6 argues
+  that "whether `NOSUCHHEADING` occurs in the index at all is a lookup
+  against 6,693 distinct headings". It is — but `man-index` publishes no such
+  lookup. `complete_headings` takes a page, `IndexStats` carries
+  `per_section` and no heading equivalent, and nothing else is exposed. The
+  fix is a new read-only query in `man-index`, which is outside this change's
+  files and in another session's hands this week. The section half of the
+  same finding is fixed because §26.6 named the oracle it needed and that
+  oracle was already published; the heading half is a different change and
+  should be one. For `get_man_section` the heading case is fixed, because
+  there the page's own list is the oracle and it was already in the
+  response.
+* **A `sections` list where one member is bogus and another returns hits is
+  still narrowed silently.** `sections: ["1", "banana"]` returns section 1's
+  hits and says nothing about `banana`. This is §19's failure surviving in
+  the case §26.6 did not measure, and it stands for a cost reason rather
+  than a principled one: diagnosing it means `stats()` on every filtered
+  search rather than on the ones that came back empty. If a cheap
+  "does this index hold section X" query ever exists — the same query the
+  heading half needs — this becomes free and should be done.
+* **Clamping rather than refusing an out-of-range `max_chars` or `limit`.**
+  Argued in §30.5. Recorded here because a future reader may count it as a
+  fifth bounds finding left open, and it is a decision rather than an
+  omission.
+* **§26.8's other two halves.** An environment that was registered and never
+  walked still answers `page_found: false`, and the fix §26.8 proposes — a
+  page count per environment in `list_environments` — is a `man-index`
+  change. `man://index/stats` still reports an embedding model and a
+  semantic recall this process may not be able to reproduce, and that is
+  `resources.rs`. Both are outside these files.
+
+### 30.9 What this did not settle
+
+* **`java -XX` through the fixed server.** Every bound measured here is on a
+  fixture. The live index is read-only for this change and running a server
+  against it would open its sqlite file for writing, so §26.3's 72,408
+  characters have not been re-measured under the new budget. The arithmetic
+  says 186 entries averaging 389 characters should come back as about twenty
+  entries, and arithmetic is not a measurement.
+* **The distribution behind the list caps.** §26.4's tail — zshall's 170
+  headings and 60 references — was confirmed on the live index and is the
+  only evidence behind the claim that the default budget changes nothing. I
+  did not measure how many of the 16,292 pages have a heading list or a
+  see-also list that exceeds 8,000 characters, so "nothing measured
+  changes" is exactly as strong as it sounds and no stronger.
+* **The cost of `stats()`.** §30.6's reason for only diagnosing an empty
+  answer is that `stats()` is too expensive to run on every filtered search.
+  I did not time it. The reasoning is from what it does — several counts and
+  a `GROUP BY` over 114,814 chunks — not from a number.
+* **A heading the budget drops entirely.** `get_section`'s loop breaks when
+  the budget reaches exactly zero, so a requested heading can be absent from
+  `sections` without being absent from the page. `headings_not_found` is
+  computed so as not to report that case, and I could not construct it: on
+  the fixture the budget always landed on one or more characters remaining
+  and every requested heading came back clipped rather than missing. The
+  code path is reachable; the test covers the clipping case and not the
+  dropping one.
+* **Whether "twice `max_chars`" is the right shape.** It is a contract that
+  can be stated, which is why it was chosen over the alternatives in §30.5.
+  Whether a caller would rather have one number for the whole response and
+  accept a reserved share inside it is a question about callers, and the one
+  caller this project has measured — §26's session, driving the surface from
+  the outside — was not asked.
+* **A scoped reindex re-puts the host environment over its `paths`.** Found
+  by CI, which failed an attribution test this machine passed. The test
+  registers a container tree as `elsewhere` and reindexes it with
+  `paths: [container], environment: "elsewhere"`; the unconfined
+  `get_man_section{name: "tar"}` afterwards answered from the *container's*
+  page, with `environment: null`. Probed directly: `reindex` computes
+  `discovered_roots` from `request.roots`, so a pass confined to `paths`
+  rebuilds the discovered environments over exactly those paths, and `host`'s
+  recorded roots go from `[…/man]` to `[…/attribution]`. `host` then claims
+  both `tar(1)` pages — the old claim survives because claims are replaced
+  per page and the fixture's page was not in the pass — and `find_page`
+  orders by section group, where two section-1 pages tie, leaving sqlite's
+  row order to pick. So it is not flakiness in the test so much as an
+  unspecified answer the test was reading as specified. The fix is in
+  `man-index::reindex`, which this change does not own, and the behaviour
+  predates it; `list_environments` reporting the host's roots as a container
+  tree is the part that looks worst. The test now asserts the host's own page
+  while it is the only `tar(1)` in the index, and after the registration
+  asserts only the echo, which is what it was written for.
+* **§29.5's unencoded completions.** Left standing with the argument in
+  §30.2: `complete` is a file this change edits, the finding is §26.9 in the
+  one path a client walks before a URI read, and the fix needs a module that
+  exists only on §29's branch.
+* **`available_headings` has duplicates.** Not a §26 finding and noticed in
+  passing while measuring zshall: its 170-item list contains `NAME` sixteen
+  times, because it is a meta-man page concatenating many pages and the list
+  is `chunks.heading` in ordinal order with no dedup. Deduplicating it would
+  shorten the longest lists in the corpus considerably and would lose the
+  page order a caller reads them in. Noted, not ranked, not touched.
+
+### 30.10 Verification
+
+Three build configurations, as §25.9 requires, because six defects have
+shipped from code under a `cfg` that every developer satisfied and nobody
+tested.
+
+| configuration | main before #10–#11 | this branch, merged |
+| --- | --- | --- |
+| neither model | 264 | 281 |
+| encoder only | 277 | 294 |
+| both models | 278 | 295 |
+
+The left column was measured in this worktree before #10 and #11 landed; the
+right column after merging them in. The model directories are symlinked
+from the main checkout and never renamed, which is §25.9's warning. clippy
+is clean at `-D warnings` in all three, and each configuration was confirmed
+real the way §29.6 says to — `Compiling man-embed` present, and the
+"is absent" warnings matching the configuration intended (two, then one,
+then none).
+
+The right column gained exactly ten in every configuration over the
+measurement taken before the merge (271 / 284 / 285), which is #11's ten
+tests arriving by merge rather than anything of this change's. Main's own
+current numbers were not re-measured here; by the same ten they are
+274 / 287 / 288, and that is arithmetic rather than a measurement, which
+§29.6 is the reason for labelling.
+
+This change's own delta is the seven tests it adds, in every configuration,
+which is the expected result and also a weak one: none of them touches the
+embedding path, so the three numbers moving together says only that nothing
+was broken under a `cfg`, not that anything was exercised.
+
+A smaller note on the check itself, since §29.6 recommends it and this is
+what using it was like. Confirming a configuration means grepping the log
+for the "is absent" warnings, and two of my three greps matched nothing
+because the pattern was wrong rather than because the warning was —
+`[^ ]*is absent` cannot match `model.onnx is absent`, there being a space.
+An absent match and an absent warning look identical in a shell. The
+instrument needs its own check: the warnings that *are* there, printed,
+rather than a count of the ones expected.
+
+**§27.4's count is corrected in §29.6, which got there first and got the
+cause right.** This section was written against the old main and re-derived
+the same correction: 278 against 277, the miscount attributed to summing
+fifteen `^test result` lines by eye and dropping the last, a `1 passed`,
+which is the only test behind `have_rerank_model`. §29.6 has all of that,
+with the better framing — a table publishes a measured figure and a
+remembered one side by side and invites equal trust in both — and the cargo
+trap below it in more detail than this section had. Nothing here disagrees
+with it, so the derivation is not repeated.
+
+**One thing this section adds.** §29.6 says `MiniLmCrossEncoder` "is
+constructed only by `eval` and `keyaudit`, both examples". There is a fourth
+site, and it makes the conclusion stronger rather than weaker:
+`MiniLmCrossEncoder::new` is also called by `open_reranker` in
+`man-embed/src/lib.rs`, and **`open_reranker` has no caller in the workspace
+at all** — `crates/` is the only Rust root, and nothing in it names the
+function. So the examples do not reach the cross-encoder through the
+factory, the server never reaches it, and no test constructs one by either
+route. The one function written to hand the server a reranker is dead. That
+is the same conclusion §29.6 draws, measured one level further down: §25's
+twelve rows rest on `eval --rerank`, and the path from the server to the
+model is not merely untested but absent.
+
+Reranking *as a mechanism* is tested, which is the distinction neither
+section drew at first and which the sentence "no test exercises the
+cross-encoder" runs together. `man-index/tests/index.rs` drives
+`with_reranker` through a hand-written `Judge` stub whose `model_id` is
+`"test-judge"`, and covers the reordering and the case worth having — a
+candidate the reranker declines to judge survives in the fused order rather
+than vanishing. It is the inference that nothing exercises, not the
+plumbing.
+
+One addition to §29.6's account of the ways to get a configuration wrong,
+since this change hit the cargo trap independently and from the other
+direction: the first both-models run here reported 271, the **weightless**
+number, with both model files plainly on disk. Three errors across these six
+numbers, then, with three unrelated causes and one signature — a corpus
+silently halved by an exported `MANPATH` (§28.1), a suite silently run in
+the wrong configuration by a cached build script, and a sum silently short
+by one line. None of the three made its output look wrong, and all three
+were caught by comparing a count against a count rather than by reading the
+code. §30.9's first entry is the same shape, unresolved.
+
+Every test here was run against the unfixed code first and watched to fail,
+except `score`'s sentence, which has no test and should not. The two that
+are worth saying why:
+
+* The `lookup_flag` test puts the **unbudgeted** call first, so the first
+  failure against the old server is `13,520 characters of body in one flag
+  lookup` rather than `unknown field max_chars`. A test whose first failure
+  is a refused parameter proves the parameter is new and nothing about what
+  it is for.
+* The attribution test asserts that `environment` is *present and null* on
+  an unconfined call, not merely that indexing it yields null — indexing a
+  `Value` gives `Null` for a key that is not there, so the obvious assertion
+  would have passed against a response with no such field.
+
+### 30.11 Naming a failure mode is not an instrument for it
+
+§30.7's declined correction is worth one more paragraph, not as an anecdote
+about who was right but because of what it is evidence for. The error there
+was a true sentence carried into the case where it is false, and it arrived
+in the same exchange as an accurate, unprompted warning against doing that.
+Having named the hazard one message earlier did not help; the thing that
+caught it was opening §28.4 and reading which case its numbers came from.
+
+The same shape now has four entries in this document, found from four
+directions by two sessions. §25.9's is a `cfg` every developer satisfied and
+nobody tested: knowing the weightless build exists does not test it, and
+only building it does. §30.1's is a module header that was a list of claims
+with nothing checking any of them: writing "every response is bounded"
+bounds no response, and §26.3 found the one tool the sentence was false
+about eleven lines below it. §29.4's is the `/` in a heading — "measured
+correctly, reasoned about correctly, and still wrong until something ran
+it", which §29.6 wrote down independently and two days earlier. This one is
+the narrowest of the four and the least comfortable: the hazard was not
+merely unnamed, it was named accurately, in the same exchange, one message
+before being committed.
+
+So the honest reading of why §24, §26, §29 and §30 keep finding this shape
+is not that the lesson has not been written down. It has, four times, each
+time correctly. A description of a failure mode is not an instrument that
+detects it, and only instruments have caught anything here: a count compared
+against a count (§28.1, §29.6, §30.10), a test watched to fail before it is
+trusted (§26.14, and the seven added here), a round trip run rather than
+reasoned about (§29.4), and a surface read back from a client rather than
+from its source (§26, §27). Where this document argues and does not measure,
+assume the argument is untested.

@@ -52,6 +52,173 @@ pub(crate) const SECTION_CHARS_MIN: usize = 200;
 /// Near matches offered when a flag is not found exactly.
 const NEAR_MATCHES_MAX: usize = 8;
 
+/// Cut `body` to `budget` characters, on a paragraph break where there is
+/// one and a word boundary otherwise.
+///
+/// `man-index` has the same function and does not export it. Copied rather
+/// than exported because the alternative is widening that crate's public
+/// surface for one caller, and the two can diverge without consequence:
+/// this one bounds a flag entry and that one bounds a section body, and
+/// neither promises where the cut lands beyond "not mid-token".
+fn clip(body: &str, budget: usize) -> (String, bool, usize) {
+    let total = body.chars().count();
+    if total <= budget {
+        return (body.to_string(), false, 0);
+    }
+    let mut kept: String = body.chars().take(budget).collect();
+    if let Some(cut) = kept.rfind("\n\n").filter(|cut| *cut > budget / 2) {
+        kept.truncate(cut);
+    } else if let Some(cut) = kept
+        .rfind(char::is_whitespace)
+        .filter(|cut| *cut > budget / 2)
+    {
+        kept.truncate(cut);
+    }
+    let omitted = total - kept.chars().count();
+    (kept, true, omitted)
+}
+
+/// Which of these section filters name a section no page in this index is in.
+///
+/// `SectionFilter::from_str` never fails, and cannot: `3pm` and `n` are real
+/// sections, so the grammar has to take any string. §26.6 measured what that
+/// costs. `"banana"` arrives as a well-formed filter, and
+/// `get_man_section{name: "tar", section: "banana"}` answers `page_found:
+/// false` — which `SectionOut` documents as meaning the page is not
+/// installed here, so a caller is told `tar` is absent because it misspelled
+/// a section. Through `search_man` the same mistake is an empty hit list,
+/// byte-identical to a query that simply matched nothing. §26.6's words:
+/// "your filter matched nothing in this index" and "your words matched
+/// nothing" are cheaply separable and currently are not separated.
+///
+/// Reported as a field rather than refused as `invalid_params`, which is a
+/// change of mind a test caused and §30 records. §19's argument — a rejected
+/// call is a bug report and an ignored one is a wrong answer — reaches the
+/// parameter *name*, where the server knows the caller is wrong. Here it
+/// does not: the only oracle available is the corpus, and the corpus cannot
+/// tell a section that is not a section from a section this index has no
+/// pages in. On a two-page fixture `section: "9"` is the latter, and
+/// refusing it would tell a caller it got a parameter wrong because the
+/// index is small. A field says what was found without claiming whose fault
+/// it is, and the caller still gets its answer.
+///
+/// Asked only where the answer was empty, so an ordinary call pays nothing
+/// for the `stats()` query and it lands on the path that was going to
+/// disappoint the caller anyway. The consequence is in §30: a `sections`
+/// list where one member is bogus and another returns hits is still
+/// narrowed silently.
+///
+/// Index-wide rather than per environment, which is the permissive
+/// direction on purpose: it names only a section that exists in no manual
+/// this index holds, never one that exists in a manual the caller did not
+/// name.
+async fn sections_not_in_index(
+    index: &crate::Index,
+    given: &[String],
+    parsed: &[SectionFilter],
+) -> Result<Vec<String>, ErrorData> {
+    if given.is_empty() {
+        return Ok(Vec::new());
+    }
+    let stats = index.with(move |index| index.stats()).await?;
+    // An index with nothing in it has no sections to check against, and
+    // naming every filter against an empty corpus would say the caller's
+    // spelling was wrong when the corpus is simply not built yet.
+    if stats.per_section.is_empty() {
+        return Ok(Vec::new());
+    }
+    let held: Vec<man_parser::Section> = stats
+        .per_section
+        .iter()
+        .map(|(section, _)| man_parser::Section::new(section))
+        .collect();
+    Ok(given
+        .iter()
+        .zip(parsed)
+        .filter(|(_, filter)| !held.iter().any(|section| filter.matches(section)))
+        .map(|(raw, _)| raw.clone())
+        .collect())
+}
+
+/// Spend a budget of characters over a list, in order, keeping items whole.
+///
+/// Returns what fits and how many were left out, and takes the remaining
+/// budget by reference so several lists can share one.
+///
+/// Items are kept whole and the first that does not fit ends the list:
+/// half a heading is not a heading, and a list with a hole in it is worse
+/// than a prefix of one, because `available_headings` is in page order and
+/// a caller reads it as such. Unlike `lookup_flag`'s `exact`, an empty list
+/// here is not ambiguous — the count beside it says whether it is empty
+/// because the page has nothing or because the budget was spent.
+///
+/// `weigh` returns bytes where the body budget counts characters. They
+/// differ only for non-ASCII text and only in the conservative direction,
+/// since a UTF-8 string is never shorter in bytes than in characters, so a
+/// list is bounded at least as tightly as the number says.
+fn fit_list<T>(items: Vec<T>, budget: &mut usize, weigh: impl Fn(&T) -> usize) -> (Vec<T>, usize) {
+    let total = items.len();
+    let mut kept: Vec<T> = Vec::new();
+    for item in items {
+        let cost = weigh(&item);
+        if cost > *budget {
+            break;
+        }
+        *budget -= cost;
+        kept.push(item);
+    }
+    let omitted = total - kept.len();
+    (kept, omitted)
+}
+
+/// Fit flag entries into a budget of body characters, in order.
+///
+/// Returns what fits, how much of the budget it spent, whether anything was
+/// cut, and how many entries were left out.
+///
+/// Entries past the budget are **dropped and counted**, not returned with
+/// empty bodies, and that is the whole design. §26.4's complaint about
+/// `get_man_section` is a budget that governs a minority of a response's
+/// bytes; a flag entry carries its page, section, heading, every spelling
+/// of the flag and the term it was found under, which on the entries
+/// §26.3 measured is about a quarter of its size. Keeping an entry's
+/// metadata only when its body was kept bounds the two together, so this
+/// budget governs the response rather than a part of it.
+///
+/// The first entry is always returned, clipped if it has to be. An empty
+/// `exact` beside `page_found: true` is how this tool says there is no such
+/// flag, and a bound must not be able to say that.
+fn fit_flags(entries: Vec<FlagMatch>, budget: usize) -> (Vec<FlagMatchOut>, usize, bool, usize) {
+    let total = entries.len();
+    let mut kept: Vec<FlagMatchOut> = Vec::new();
+    let mut spent = 0usize;
+    let mut truncated = false;
+    for entry in entries {
+        let left = budget.saturating_sub(spent);
+        if left == 0 && !kept.is_empty() {
+            break;
+        }
+        let mut out = into_flag(entry);
+        let length = out.body.chars().count();
+        if length > left {
+            let (body, cut, omitted) = clip(&out.body, left);
+            out.body = body;
+            out.truncated = cut;
+            out.omitted_chars = omitted;
+            truncated |= cut;
+        }
+        spent += length.min(left);
+        kept.push(out);
+    }
+    let omitted_matches = total - kept.len();
+    (
+        kept,
+        spent,
+        truncated || omitted_matches > 0,
+        omitted_matches,
+    )
+}
+
 fn parse_sections(given: &[String]) -> Result<Vec<SectionFilter>, ErrorData> {
     given
         .iter()
@@ -103,6 +270,15 @@ pub struct SearchParams {
     #[serde(default)]
     pub headings: Vec<String>,
     /// How many hits to return. Default 6, clamped to 20.
+    ///
+    /// The range is in the schema as well as in this sentence, which
+    /// §26.5 is why: it was published as `{"minimum": 0}` with no maximum
+    /// while the real range was 1..=20, so a client that validated against
+    /// the schema sent legal values the server silently rewrote. A value
+    /// outside the range is still clamped rather than refused — the
+    /// decision `a_search_limit_is_clamped_rather_than_refused` records —
+    /// and `SearchOut::limit` says which value was applied.
+    #[schemars(range(min = 1, max = 20))]
     pub limit: Option<usize>,
     /// Which manual to search. Omitted means this host's own.
     pub environment: Option<String>,
@@ -115,6 +291,17 @@ pub struct SearchHitOut {
     pub heading: String,
     /// Flags documented in this chunk, when it documents any.
     pub flags: Vec<String>,
+    /// Rank-derived, and **not a confidence**: not comparable between
+    /// queries, and not a threshold to gate on.
+    ///
+    /// DESIGN.md §18.3 is why this sentence is here. `score_weight` is
+    /// `0.0`, so the number is reciprocal-rank throughout — it says where
+    /// this hit came in the list beside it and nothing about whether the
+    /// list is any good. A caller had already read it as a confidence and
+    /// been misled, and it was the one field in this schema with no
+    /// description at all (§26.10), beside a `build` that spends 705
+    /// characters explaining a past incident. Use the order, and `semantic`
+    /// below for whether the prose half answered.
     pub score: f32,
     /// Resource URI for the chunk this hit came from, readable directly —
     /// and **null when the search named an environment**, because then there
@@ -142,6 +329,21 @@ pub struct SearchHitOut {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SearchOut {
     pub hits: Vec<SearchHitOut>,
+    /// Section filter values this index has no page in, as the caller spelled
+    /// them.
+    ///
+    /// Populated only when the answer was otherwise empty, which is when it
+    /// is worth the lookup and when a caller most needs it: an empty hit
+    /// list had three causes — a filter that excluded the answer, a filter
+    /// that matches nothing anywhere, and a query with no match — and this
+    /// separates the middle one from the other two (§26.6). Empty where the
+    /// filters are all sections this index holds, so an empty list beside no
+    /// hits means the query is the thing to change.
+    ///
+    /// Not an error, because the only oracle is the corpus and the corpus
+    /// cannot tell a section that is not a section from a section this index
+    /// has no pages in. See [`sections_not_in_index`].
+    pub sections_not_in_index: Vec<String>,
     /// The environment this search was confined to, echoed, and null when it
     /// was not confined.
     ///
@@ -191,11 +393,30 @@ pub struct SectionParams {
     /// rather than the whole page, which is what makes this tool safe to
     /// call on a page you have not seen: `available_headings` comes back
     /// either way, so the second call can ask for what it needs.
+    ///
+    /// A heading this page does not have comes back in
+    /// `headings_not_found` rather than going nowhere quietly (§26.6).
     #[serde(default)]
     pub headings: Vec<String>,
     /// Characters of body text across the whole response — not per
     /// heading, so asking for five headings does not buy five budgets.
     /// Default 8,000, at most 40,000, and no less than 200.
+    ///
+    /// The lists beside the bodies — `available_headings`, `see_also` and
+    /// `other_sections` — share a second budget of the same size, so the
+    /// response's text is bounded at twice this number. §26.4 is why they
+    /// are bounded at all: before it, the knob reached the bodies and
+    /// nothing else, so `get_man_section{name: "zshall", max_chars: 200}`
+    /// returned 34 characters of body inside a 10,525-character response
+    /// and reported `truncated: false`. A bound that governs 0.3% of what
+    /// arrives is harder to use than no bound, because a caller cannot
+    /// tell it from an absence.
+    ///
+    /// At the default this changes nothing for any page measured: zshall's
+    /// 170 headings and 60 cross references come to about 6,000 characters
+    /// together, under the 8,000 they share. It bites when a caller asks
+    /// for little, which is when it should.
+    #[schemars(range(min = 200, max = 40_000))]
     pub max_chars: Option<usize>,
     pub environment: Option<String>,
 }
@@ -221,15 +442,95 @@ pub struct SectionOut {
     pub section: String,
     pub summary: Option<String>,
     pub sections: Vec<SectionTextOut>,
-    /// Every heading this page has, so a caller can ask again for one it
-    /// did not know to ask for.
+    /// Headings that were asked for and that this page does not have, as
+    /// the caller spelled them.
+    ///
+    /// §26.6: `headings: ["EXIT STATUS", "NOSUCHHEADING"]` returned the one
+    /// section with no mention that the second went nowhere, so a filter
+    /// that excluded the answer and a filter that names nothing looked the
+    /// same. Matching is tolerant of spelling — `exit codes` finds `EXIT
+    /// STATUS` — so a heading listed here was not merely spelled oddly: the
+    /// page has nothing it could mean. Empty when every heading landed, and
+    /// empty when none was asked for.
+    ///
+    /// A heading the budget had no room for is *not* listed here; it is
+    /// what `truncated` reports.
+    pub headings_not_found: Vec<String>,
+    /// The `section` value asked for, when this index has no page in it at
+    /// all — a list because the two tools report this the same way, holding
+    /// at most one entry here.
+    ///
+    /// §26.6: a mistyped section arrived as `page_found: false`, which this
+    /// response documents as meaning the page is not installed here, so a
+    /// caller was told `tar` is absent because it misspelled a section. The
+    /// two are now distinguishable. See [`sections_not_in_index`] for why
+    /// this is a field and not a refusal.
+    pub sections_not_in_index: Vec<String>,
+    /// The headings this page has, in page order, so a caller can ask again
+    /// for one it did not know to ask for.
+    ///
+    /// Bounded by the list budget `max_chars` sets, and `omitted_headings`
+    /// says how many did not fit. A prefix rather than a sample: these are
+    /// in page order and a caller reads them as such.
     pub available_headings: Vec<String>,
+    /// Headings this page has and this response did not have room for.
+    pub omitted_headings: usize,
     /// Other sections publishing this name, e.g. `printf(1)` and
     /// `printf(3)`.
     pub other_sections: Vec<String>,
+    /// Entries of `other_sections` the budget had no room for. Realistically
+    /// zero: a name is published in a handful of sections at most, and this
+    /// list is spent first of the three for that reason.
+    pub omitted_other_sections: usize,
     pub see_also: Vec<ManRefOutJson>,
-    /// True when any returned section was cut short.
+    /// Cross references the budget had no room for.
+    pub omitted_see_also: usize,
+    /// The budget actually applied, after the default and the clamp.
+    ///
+    /// §26.5: the resource path put `man-rag/max_chars` in its `_meta`
+    /// because §24.3 argued a response that applied a bound should say
+    /// which bound it applied, and this path echoed nothing, so both ends
+    /// of its clamp were silent. A caller that asked for 400,000
+    /// characters and was told the bound bit could not tell whether its
+    /// own budget or the server's ceiling did the cutting.
+    pub max_chars: usize,
+    /// True when this response stops short of the page — a body cut, or a
+    /// list cut, or both.
+    ///
+    /// It used to mean a cut body alone, which is §26.4's complaint in one
+    /// field: the lists were the larger part of the bytes and nothing
+    /// reported them at all, so `truncated: false` on a 10,525-character
+    /// `zshall` response was true about the bodies and wrong about the
+    /// response. Each section's `omitted_chars` and the three
+    /// `omitted_*` counts say where.
     pub truncated: bool,
+    /// The environment this page was read from, echoed, and null when none
+    /// was named.
+    ///
+    /// This and `build` below are on all three page tools for the reason
+    /// §24.5 left open and §26.8 restated: `build` was on `SearchOut` and
+    /// in `man://index/stats` and nowhere else, so a caller that recorded a
+    /// `get_man_section`, `lookup_flag` or `get_see_also` answer could not
+    /// attribute it to a commit — which is §20's failure exactly, surviving
+    /// on these three because §20 was written while looking at search. §27
+    /// did search's half of the environment echo and said so.
+    ///
+    /// For `environment` the argument is stronger than it was for `build`,
+    /// because two environments genuinely hold different prose for the same
+    /// `(name, section)`: before this, a response from a tree registered as
+    /// `container` was indistinguishable from the host's — `page_name:
+    /// "tar"`, `section: "1"`, and nothing else to tell them apart.
+    ///
+    /// Echoed rather than resolved, in §27's words: it is the caller's
+    /// argument back, not a claim about which of the host's own trees
+    /// answered when the argument was absent, which the retrievers do not
+    /// report.
+    pub environment: Option<String>,
+    /// The commit this server was built from, `-dirty` if the tree was not
+    /// clean, `unknown` where there was no git to ask. See
+    /// [`SearchOut::build`] for why it travels with the answer, and
+    /// `environment` above for why these two arrived together.
+    pub build: &'static str,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -251,6 +552,21 @@ pub struct FlagParams {
     pub section: Option<String>,
     /// The flag, with or without its dashes: `--strip-components`, `-C`.
     pub flag: String,
+    /// Characters of body text across the whole response — not per entry,
+    /// so a flag documented forty times does not buy forty budgets.
+    /// Default 8,000, at most 40,000, and no less than 200; the same three
+    /// numbers `get_man_section` takes, because one body has one budget
+    /// (DESIGN.md §24).
+    ///
+    /// This tool had no bound at all until §26.3 measured it: `java -XX`
+    /// returned 186 entries and 72,408 characters, about 18,000 tokens,
+    /// from the tool the server's own instructions call the cheap one, with
+    /// nothing in the response saying it was large and no parameter
+    /// available to have asked for less. `near` was capped at 8 and `exact`
+    /// at nothing, so the server bounded the speculative half of the answer
+    /// and not the authoritative one.
+    #[schemars(range(min = 200, max = 40_000))]
+    pub max_chars: Option<usize>,
     pub environment: Option<String>,
 }
 
@@ -264,6 +580,11 @@ pub struct FlagMatchOut {
     pub flags: Vec<String>,
     pub term: String,
     pub body: String,
+    /// True when `body` stops short of the entry's text, which the budget
+    /// can do to the last entry it had room for.
+    pub truncated: bool,
+    /// How much of this entry was left out, in characters.
+    pub omitted_chars: usize,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -275,6 +596,25 @@ pub struct FlagOut {
     /// Offered only when `exact` is empty: flags documented on the page that
     /// resemble the one asked for.
     pub near: Vec<FlagMatchOut>,
+    /// The budget actually applied, after the default and the clamp.
+    ///
+    /// Echoed for §26.5's reason, which this tool has the chance to get
+    /// right from the start: a caller that asks for 400,000 characters and
+    /// is told the bound bit cannot otherwise tell whether its own budget
+    /// or the server's ceiling did the cutting.
+    pub max_chars: usize,
+    /// True when the budget stopped this response short — a body cut, an
+    /// entry left out, or both.
+    pub truncated: bool,
+    /// Entries that matched and were not returned, because the budget was
+    /// spent before they were reached. Ask again with a larger `max_chars`,
+    /// or with a more specific flag.
+    pub omitted_matches: usize,
+    /// The environment this flag was looked up in, echoed. See
+    /// [`SectionOut::environment`].
+    pub environment: Option<String>,
+    /// The commit this server was built from. See [`SectionOut::build`].
+    pub build: &'static str,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -289,6 +629,11 @@ pub struct SeeAlsoParams {
 pub struct SeeAlsoOut {
     pub page_found: bool,
     pub refs: Vec<ManRefOutJson>,
+    /// The environment this page's references were read from, echoed. See
+    /// [`SectionOut::environment`].
+    pub environment: Option<String>,
+    /// The commit this server was built from. See [`SectionOut::build`].
+    pub build: &'static str,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -299,8 +644,11 @@ pub struct ReindexParams {
     #[serde(default)]
     pub paths: Vec<String>,
     /// Re-read and re-embed everything, rather than skipping files whose
-    /// fingerprint and claims are unchanged. Slow by design: on this host a
-    /// forced pass is a quarter of an hour against seconds.
+    /// fingerprint and claims are unchanged. Slow by design, and how slow
+    /// depends on this build: without the embedding model a forced pass over
+    /// this host's 16,292 pages is about a minute against five seconds
+    /// (DESIGN.md §28.2), and with it the re-embed dominates — §3.7.12 puts
+    /// that at two hours. `man://index/stats` says which build this is.
     #[serde(default)]
     pub force: bool,
     /// Reindex one environment's roots instead of every root. Cheaper, and
@@ -372,8 +720,16 @@ pub struct ForgetOut {
     /// False when there was no such environment, which is not an error:
     /// forgetting what is already forgotten is the state the caller wanted.
     pub forgotten: bool,
-    /// Pages the forgotten environment claimed stay indexed until the next
-    /// reindex, which is what this says.
+    /// What forgetting did and when: the pages are unreachable at once, and
+    /// they leave the index at the next reindex.
+    ///
+    /// The sentence this replaces had the two halves the wrong way round,
+    /// and §28.4 measured it. Naming the environment is the *only* route to
+    /// a registered tree's pages — it `extends` nothing, so `host` never
+    /// claims them — and the name stops resolving on this call, so the same
+    /// requests go from two search hits to `-32602 no environment named …`
+    /// in the same minute. The pages are still in the index while that is
+    /// true: the next reindex is when they leave it.
     pub note: String,
 }
 
@@ -396,6 +752,10 @@ impl ManServer {
             .unwrap_or(SEARCH_LIMIT_DEFAULT)
             .clamp(1, SEARCH_LIMIT_MAX);
         let sections = parse_sections(&params.sections)?;
+        // The parsed filters are kept for the diagnosis below, which needs
+        // them beside the strings the caller spelled: `params.sections` is
+        // never moved, so only this half has to be cloned.
+        let parsed_sections = sections.clone();
         // Kept before the request takes it: whether the caller named an
         // environment decides whether a `chunk_uri` can be honestly
         // offered, and it is echoed so a recorded answer says which manual
@@ -410,6 +770,16 @@ impl ManServer {
         };
         let semantic = self.index.has_semantic();
         let hits = self.index.with(move |index| index.search(&request)).await?;
+        // An empty hit list has three causes a caller cannot tell apart
+        // (§26.6): a filter that excluded the answer, a filter that matches
+        // nothing anywhere, and a query with no match. The middle one is
+        // separable from the other two, and only here, where there is
+        // nothing to report anyway.
+        let sections_not_in_index = if hits.is_empty() {
+            sections_not_in_index(&self.index, &params.sections, &parsed_sections).await?
+        } else {
+            Vec::new()
+        };
         let may_have_more = hits.len() == limit;
         Ok(Json(SearchOut {
             hits: hits
@@ -424,6 +794,7 @@ impl ManServer {
                     snippet: hit.snippet,
                 })
                 .collect(),
+            sections_not_in_index,
             environment: confined,
             limit,
             may_have_more,
@@ -450,9 +821,13 @@ impl ManServer {
             .unwrap_or(SECTION_CHARS_DEFAULT)
             .clamp(SECTION_CHARS_MIN, SECTION_CHARS_MAX);
         let name = params.name.clone();
+        // Kept before the request takes it, so the answer says which manual
+        // it is an answer from (§24.5, §26.8).
+        let confined = params.environment.clone();
+        let asked_headings = params.headings.clone();
         let request = SectionRequest {
             name: params.name,
-            section,
+            section: section.clone(),
             headings: params.headings,
             max_chars: Some(max_chars),
             environment: params.environment,
@@ -462,9 +837,62 @@ impl ManServer {
             .with(move |index| index.get_section(&request))
             .await?;
         let Some(page) = found else {
-            return Ok(Json(SectionOut::missing(name)));
+            // `page_found: false` means the page is not installed here, and
+            // a mistyped section had been arriving as exactly that (§26.6).
+            // Asked only when there is no page to report, so the common
+            // path does not pay for it.
+            let unknown = match (params.section.as_ref(), section.as_ref()) {
+                (Some(raw), Some(filter)) => {
+                    sections_not_in_index(
+                        &self.index,
+                        std::slice::from_ref(raw),
+                        std::slice::from_ref(filter),
+                    )
+                    .await?
+                }
+                _ => Vec::new(),
+            };
+            return Ok(Json(SectionOut::missing(
+                name, confined, max_chars, unknown,
+            )));
         };
-        let truncated = page.sections.iter().any(|section| section.truncated);
+        // A heading the page does not have went nowhere quietly: §26.6
+        // measured `headings: ["EXIT STATUS", "NOSUCHHEADING"]` returning
+        // the one section with no mention that the second found nothing.
+        // Compared against the page's whole heading list rather than
+        // against the sections returned, because the budget can stop the
+        // loop early and a starved heading is not a missing one —
+        // `truncated` is what says that happened.
+        let headings_not_found: Vec<String> = asked_headings
+            .into_iter()
+            .filter(|raw| {
+                let canonical = man_parser::headings::canonicalize_query(raw);
+                !page.available_headings.contains(&canonical)
+            })
+            .collect();
+        let bodies_cut = page.sections.iter().any(|section| section.truncated);
+        // The lists share a second budget of the same size, spent in order
+        // of how much a caller can do with what it gets: `other_sections`
+        // is a handful of entries and disambiguates the page it is holding,
+        // `available_headings` is what the follow-up call is made from, and
+        // `see_also` is the one a caller can get in full from
+        // `get_see_also` instead. §26.4 is the finding; the ordering is the
+        // part it did not prescribe.
+        let mut lists = max_chars;
+        let (other_sections, omitted_other_sections) =
+            fit_list(page.other_sections, &mut lists, |section| {
+                section.as_str().len()
+            });
+        let (available_headings, omitted_headings) =
+            fit_list(page.available_headings, &mut lists, String::len);
+        let (see_also, omitted_see_also) = fit_list(page.see_also, &mut lists, |reference| {
+            reference.target_name.len()
+                + reference.target_section.as_str().len()
+                + reference
+                    .one_line_summary
+                    .as_deref()
+                    .map_or(0, |summary| summary.len())
+        });
         Ok(Json(SectionOut {
             page_found: true,
             page_name: page.page_name,
@@ -480,14 +908,25 @@ impl ManServer {
                     omitted_chars: text.omitted_chars,
                 })
                 .collect(),
-            available_headings: page.available_headings,
-            other_sections: page
-                .other_sections
+            headings_not_found,
+            // A page that was found was found in a section this index holds.
+            sections_not_in_index: Vec::new(),
+            available_headings,
+            omitted_headings,
+            other_sections: other_sections
                 .into_iter()
                 .map(|section| section.to_string())
                 .collect(),
-            see_also: page.see_also.into_iter().map(into_ref).collect(),
-            truncated,
+            omitted_other_sections,
+            see_also: see_also.into_iter().map(into_ref).collect(),
+            omitted_see_also,
+            max_chars,
+            truncated: bodies_cut
+                || omitted_headings > 0
+                || omitted_other_sections > 0
+                || omitted_see_also > 0,
+            environment: confined,
+            build: crate::BUILD,
         }))
     }
 
@@ -497,13 +936,21 @@ impl ManServer {
         description = "Look up exactly what a flag does on a given page, e.g. \
                        --strip-components on tar(1). Exact: this never guesses, \
                        and when there is no such flag it offers the flags on that \
-                       page that resemble it."
+                       page that resemble it. A flag family such as -XX can match \
+                       a hundred entries, so the response takes the same \
+                       max_chars budget get_man_section does and says how many \
+                       entries it left out."
     )]
     pub async fn lookup_flag(
         &self,
         Parameters(params): Parameters<FlagParams>,
     ) -> Result<Json<FlagOut>, ErrorData> {
         let section = parse_section(params.section.as_ref())?;
+        let max_chars = params
+            .max_chars
+            .unwrap_or(SECTION_CHARS_DEFAULT)
+            .clamp(SECTION_CHARS_MIN, SECTION_CHARS_MAX);
+        let confined = params.environment.clone();
         let request = FlagRequest {
             name: params.name,
             section,
@@ -514,15 +961,25 @@ impl ManServer {
             .index
             .with(move |index| index.lookup_flag(&request))
             .await?;
+        // One budget across both lists. They are mutually exclusive in
+        // practice — `near` is offered only when `exact` is empty — so the
+        // second call almost always has the whole budget or nothing to
+        // spend it on; sharing it rather than granting one each is simply
+        // the claim the parameter makes.
+        let (exact, spent, exact_cut, exact_omitted) = fit_flags(found.exact, max_chars);
+        let (near, _, near_cut, near_omitted) = fit_flags(
+            found.near.into_iter().take(NEAR_MATCHES_MAX).collect(),
+            max_chars.saturating_sub(spent),
+        );
         Ok(Json(FlagOut {
             page_found: found.page_found,
-            exact: found.exact.into_iter().map(into_flag).collect(),
-            near: found
-                .near
-                .into_iter()
-                .take(NEAR_MATCHES_MAX)
-                .map(into_flag)
-                .collect(),
+            exact,
+            near,
+            max_chars,
+            truncated: exact_cut || near_cut,
+            omitted_matches: exact_omitted + near_omitted,
+            environment: confined,
+            build: crate::BUILD,
         }))
     }
 
@@ -541,19 +998,18 @@ impl ManServer {
         let section = parse_section(params.section.as_ref())?;
         let name = params.name;
         let environment = params.environment;
+        let confined = environment.clone();
         let found = self
             .index
             .with(move |index| index.see_also(&name, section.as_ref(), environment.as_deref()))
             .await?;
-        Ok(Json(match found {
-            Some(refs) => SeeAlsoOut {
-                page_found: true,
-                refs: refs.into_iter().map(into_ref).collect(),
-            },
-            None => SeeAlsoOut {
-                page_found: false,
-                refs: Vec::new(),
-            },
+        Ok(Json(SeeAlsoOut {
+            page_found: found.is_some(),
+            refs: found
+                .map(|refs| refs.into_iter().map(into_ref).collect())
+                .unwrap_or_default(),
+            environment: confined,
+            build: crate::BUILD,
         }))
     }
 
@@ -752,9 +1208,12 @@ impl ManServer {
     /// Forget a registered manual tree.
     #[tool(
         name = "forget_environment",
-        description = "Forget a registered manual tree. Its pages stay indexed \
-                       until the next reindex, which is when they stop being \
-                       reachable."
+        description = "Forget a registered manual tree. The name stops resolving \
+                       at once, and naming the environment was the only way to \
+                       reach its pages, so they are unreachable from this call \
+                       onwards; the next reindex is when they leave the index. \
+                       Re-registering the same roots and reindexing brings them \
+                       back."
     )]
     pub async fn forget_environment(
         &self,
@@ -778,7 +1237,21 @@ impl ManServer {
                 // incremental reindex does not undo it, because the files
                 // are skipped on their fingerprint and the environment's
                 // claims are never re-asserted; only a forced pass
-                // rebuilds them, which §10.5 puts at an hour on this host.
+                // rebuilds them, which §28.2 timed at about a minute on
+                // this host without the embedding model and §3.7.12 puts
+                // at two hours with it. §10.5's "an hour", cited here
+                // before, was neither.
+                //
+                // That last sentence is true of a *discovered* manual and
+                // only of one, which is worth saying because the guard
+                // above is the only reason this comment is about that
+                // case. §28.4 measured the registered case and found
+                // `force` has no restorative role in it at all —
+                // `dropped: 0, removed: 0`, because the incremental pass
+                // had already dropped the page — so what brings a
+                // forgotten registered tree back is re-registering its
+                // roots and an ordinary incremental pass, which is what
+                // this tool's description now says.
                 let existing = index
                     .environments()?
                     .into_iter()
@@ -803,7 +1276,10 @@ impl ManServer {
         Ok(Json(ForgetOut {
             forgotten,
             note: if forgotten {
-                "forgotten; its pages stay indexed until the next reindex".to_string()
+                "forgotten; nothing resolves that name any more, so its pages are \
+                 already unreachable, and the next reindex is when they leave the \
+                 index"
+                    .to_string()
             } else {
                 "there was no such environment".to_string()
             },
@@ -813,17 +1289,36 @@ impl ManServer {
 
 impl SectionOut {
     /// The answer for a page this manual does not have.
-    fn missing(name: String) -> Self {
+    ///
+    /// It carries `environment` and `build` like any other: a caller that
+    /// records "not installed" needs to know which manual was asked and
+    /// which server answered as much as one that records a body, and more
+    /// so, because §26.8 measured a registered tree answering `page_found:
+    /// false` for a page that is in it but has not been walked yet.
+    fn missing(
+        name: String,
+        environment: Option<String>,
+        max_chars: usize,
+        sections_not_in_index: Vec<String>,
+    ) -> Self {
         Self {
             page_found: false,
             page_name: name,
             section: String::new(),
             summary: None,
             sections: Vec::new(),
+            headings_not_found: Vec::new(),
+            sections_not_in_index,
             available_headings: Vec::new(),
+            omitted_headings: 0,
             other_sections: Vec::new(),
+            omitted_other_sections: 0,
             see_also: Vec::new(),
+            omitted_see_also: 0,
+            max_chars,
             truncated: false,
+            environment,
+            build: crate::BUILD,
         }
     }
 }
@@ -859,5 +1354,9 @@ fn into_flag(matched: FlagMatch) -> FlagMatchOut {
         flags: matched.flags,
         term: matched.term,
         body: matched.body,
+        // Whole until the budget says otherwise; `fit_flags` is what says
+        // otherwise, and it is the only caller.
+        truncated: false,
+        omitted_chars: 0,
     }
 }

@@ -20,9 +20,13 @@ pub use index::Index;
 
 /// How many completions to offer for a page name or a heading.
 ///
-/// A completion request is a keystroke's worth of help, not a search. The
-/// protocol allows a `total` beside the values, so a caller can tell a
-/// truncated list from an exhaustive one.
+/// A completion request is a keystroke's worth of help, not a search. One
+/// more than this is asked of the index, so a full list is evidence of more
+/// rather than a coincidence, and that is what `hasMore` reports.
+///
+/// The protocol's `total` is the count of *every* option, not of the ones in
+/// this response, so this server can only state it when the list is
+/// exhaustive — see [`ManServer::complete`].
 const COMPLETION_LIMIT: usize = 50;
 
 #[derive(Clone)]
@@ -143,8 +147,22 @@ impl ServerHandler for ManServer {
         // evidence of more rather than a coincidence.
         let has_more = values.len() > COMPLETION_LIMIT;
         let offered: Vec<String> = values.into_iter().take(COMPLETION_LIMIT).collect();
-        let total = offered.len() as u32;
-        let completion = CompletionInfo::with_pagination(offered, Some(total), has_more)
+        // `total` is sent only when this list is the whole of what matched,
+        // which is the only case the server knows it.
+        //
+        // It used to be `offered.len()` unconditionally, so it was always
+        // the length of the list beside it: §26.10 measured `name: ""`
+        // returning `values: 50, total: 50, hasMore: true`, from which a
+        // caller concludes there are fifty page names in a 16,292-page
+        // manual. The retrievers are asked for `COMPLETION_LIMIT + 1` and
+        // never learn the size of what they did not return, so there is no
+        // honest number to put there — and absent is better than a wrong
+        // one, because the protocol defines an omitted `total` as unknown
+        // and a present one as the count of every option. `hasMore` carried
+        // the whole signal before this and still does; what is new is that
+        // a `total` that *is* present now means something.
+        let total = (!has_more).then_some(offered.len() as u32);
+        let completion = CompletionInfo::with_pagination(offered, total, has_more)
             .map_err(|error| ErrorData::internal_error(error, None))?;
         Ok(CompleteResult::new(completion))
     }
@@ -232,9 +250,11 @@ are the versions actually installed, which is the point.
 
 Start with `search_man` when you do not know which page answers the \
 question, then `get_man_section` for the heading it points at. When you know \
-the page and the flag, `lookup_flag` is exact and cheaper than either. \
-`get_see_also` follows a page's cross references and says which of them \
-this machine actually has.
+the page and the flag, `lookup_flag` is the exact answer and usually the \
+small one — though a flag family such as `-XX` matches entries by the \
+hundred, so it takes the same `max_chars` budget `get_man_section` does and \
+reports `omitted_matches` when it spent it. `get_see_also` follows a page's \
+cross references and says which of them this machine actually has.
 
 A search hit carries a `chunk_uri` when the search named no environment. \
 Reading it as a resource returns that exact section, and the URI is worth \
@@ -256,12 +276,26 @@ from another machine can be registered as one, so `node(1)` from a container \
 is never confused with `node(1)` here.
 
 Responses are bounded and say when a bound bit: `truncated`, \
-`omitted_chars` and `may_have_more` mean there is more to ask for, not that \
-something went wrong.
+`omitted_chars`, `omitted_matches`, `omitted_headings`, `omitted_see_also` \
+and `may_have_more` mean there is more to ask for, not that something went \
+wrong. `get_man_section` and `lookup_flag` take `max_chars` and echo the \
+value they applied, so a clamp is visible in the response rather than only \
+by diffing two.
 
-Every search response carries `build`, the commit this server was built \
-from. This process keeps the build it was started with for your whole \
-session, so if you are recording results to compare against later, record \
-`build` with them — otherwise the numbers cannot be attributed to any \
-version of the code. `man://index/stats` carries it as `server_build` \
-alongside the corpus counts.";
+An empty answer says whether your filter or your words were the reason. A \
+`sections` or `section` value naming a section no page here is in comes \
+back in `sections_not_in_index`, and a `headings` value the page does not \
+have comes back in `headings_not_found` — so an empty hit list or \
+`page_found: false` with both of those empty means the query is the thing \
+to change, not the filter. Heading matching is tolerant of spelling, so \
+`exit codes` finds `EXIT STATUS` and is not reported as missing.
+
+`search_man`, `get_man_section`, `lookup_flag` and `get_see_also` each \
+carry `build`, the commit this server was built from, and `environment`, \
+the manual you asked for echoed back. This process keeps the build it was \
+started with for your whole session, so if you are recording results to \
+compare against later, record `build` with them — otherwise the numbers \
+cannot be attributed to any version of the code, and two manuals hold \
+different prose for the same page, so record `environment` with them too. \
+`man://index/stats` carries the build as `server_build` alongside the \
+corpus counts.";

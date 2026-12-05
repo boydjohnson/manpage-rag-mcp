@@ -1496,6 +1496,753 @@ async fn reindexing_through_the_tool_reports_what_it_did() -> anyhow::Result<()>
     Ok(())
 }
 
+/// A fixture page under a given name, for the tests that need many of them.
+///
+/// `.Dd` and `.Os` are not decoration: without them the parser does not take
+/// the page, which the `CONTAINER_TAR` comment above records costing a
+/// failing run to learn.
+fn fixture_page(name: &str) -> String {
+    format!(
+        ".Dd January 1, 2024\n.Dt {upper} 1\n.Os\n.Sh NAME\n.Nm {name}\n\
+         .Nd a fixture page\n.Sh DESCRIPTION\nNothing to see here.\n",
+        upper = name.to_uppercase(),
+    )
+}
+
+#[tokio::test]
+async fn a_completion_list_that_was_cut_short_states_no_total() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    // Sixty page names sharing a prefix, so one keystroke's worth of help
+    // has more candidates than a completion response may carry. Fifty is
+    // the server's limit and it asks the index for fifty-one, so sixty is
+    // comfortably past the edge rather than on it.
+    for n in 0..60 {
+        let name = format!("widget{n:02}");
+        std::fs::write(
+            served.root.join(format!("man1/{name}.1")),
+            fixture_page(&name),
+        )?;
+    }
+    let root = served.root.to_string_lossy().into_owned();
+    served
+        .ok("reindex_man_pages", json!({ "paths": [root] }))
+        .await?;
+
+    let cut = served
+        .client
+        .complete_resource_argument("man://{section}/{name}", "name", "widget", None)
+        .await?;
+    assert_eq!(cut.values.len(), 50, "the limit was not applied: {cut:?}");
+    assert_eq!(cut.has_more, Some(true), "{cut:?}");
+    // The protocol's `total` is the count of every option, not of the ones
+    // in this response. The server does not know it here — it asked for
+    // fifty-one and got fifty-one — so it must not state one. It used to
+    // state `offered.len()`, which told a caller there were exactly fifty
+    // pages beginning with `widget` when there are sixty (DESIGN.md §26.10).
+    assert_eq!(
+        cut.total, None,
+        "a truncated list claimed a total of {:?}",
+        cut.total
+    );
+
+    // And where the list *is* exhaustive the count is known, so it is sent:
+    // an absent `total` has to mean "unknown" for a present one to mean
+    // anything.
+    let whole = served
+        .client
+        .complete_resource_argument("man://{section}/{name}", "name", "ta", None)
+        .await?;
+    assert_eq!(whole.values, vec!["tar".to_string()], "{whole:?}");
+    assert_eq!(whole.has_more, Some(false), "{whole:?}");
+    assert_eq!(whole.total, Some(1), "{whole:?}");
+    Ok(())
+}
+
+/// The three page tools say which manual and which build answered.
+///
+/// §20 put `build` on `SearchOut` while looking at search; §24.5 recorded
+/// that the other three were left out and that a caller recording their
+/// output could not attribute it to a commit; §27 did search's half of the
+/// environment echo and left these. The assertion worth having is the
+/// second half: a response from a registered tree and one from the host are
+/// otherwise identical in every content-free field, so without the echo a
+/// recorded answer cannot be told from the wrong machine's.
+#[tokio::test]
+async fn every_page_tool_names_the_manual_and_the_build_that_answered() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+
+    // Unconfined first: `environment` is null rather than a guess at which
+    // of the host's own trees answered, which is not something the
+    // retrievers report.
+    for (tool, arguments) in [
+        ("get_man_section", json!({ "name": "tar" })),
+        ("lookup_flag", json!({ "name": "tar", "flag": "-z" })),
+        ("get_see_also", json!({ "name": "tar" })),
+    ] {
+        let answered = served.ok(tool, arguments).await?;
+        // Present and null, not absent: indexing a `Value` gives `Null` for
+        // a key that is not there, so a test that only compared against
+        // `Null` would pass on a response with no such field at all.
+        assert!(
+            answered
+                .as_object()
+                .is_some_and(|fields| fields.contains_key("environment")),
+            "{tool} has no environment field: {answered}"
+        );
+        assert_eq!(
+            answered["environment"],
+            Value::Null,
+            "{tool} claimed an environment nobody asked for: {answered}"
+        );
+        let build = answered["build"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{tool} does not say which build answered: {answered}"));
+        assert!(!build.is_empty(), "{tool} reported an empty build");
+    }
+
+    // Which page an unconfined call answers from, asserted here rather than
+    // after the registration below, because here the index holds exactly one
+    // `tar(1)` and the answer is therefore the host's by construction.
+    let host = served
+        .ok("get_man_section", json!({ "name": "tar" }))
+        .await?;
+    assert_eq!(
+        host["summary"],
+        json!("manipulate tape archives"),
+        "the host's own page did not answer: {host}"
+    );
+
+    // And a tree registered under a name of its own, whose `tar(1)` is a
+    // different page from the host's.
+    let temp = served
+        .root
+        .parent()
+        .expect("the fixture root has a parent")
+        .to_path_buf();
+    let container = temp.join("attribution");
+    std::fs::create_dir_all(container.join("man1"))?;
+    std::fs::write(container.join("man1/tar.1"), CONTAINER_TAR)?;
+    let container = container.to_string_lossy().into_owned();
+    served
+        .ok(
+            "register_environment",
+            json!({ "name": "elsewhere", "roots": [container.clone()] }),
+        )
+        .await?;
+    served
+        .ok(
+            "reindex_man_pages",
+            json!({ "paths": [container], "environment": "elsewhere" }),
+        )
+        .await?;
+
+    let foreign = served
+        .ok(
+            "get_man_section",
+            json!({ "name": "tar", "environment": "elsewhere" }),
+        )
+        .await?;
+    assert_eq!(foreign["environment"], json!("elsewhere"), "{foreign}");
+    assert_eq!(
+        foreign["summary"],
+        json!("FOREIGN tar from a container"),
+        "the registered tree's own page did not answer: {foreign}"
+    );
+    // The unconfined call still claims no environment, which is the whole of
+    // what this test is for. Which of the two `tar(1)` pages it answers from
+    // is deliberately not asserted: a pass confined to `paths` and scoped to
+    // a registered environment re-puts every *discovered* environment over
+    // those paths, so `host`'s roots become the container's and `host` ends
+    // up claiming both pages. `find_page` orders by section group and these
+    // two tie, leaving the winner to sqlite's row order — this assertion
+    // held here and failed on CI. See §30.9.
+    let unconfined = served
+        .ok("get_man_section", json!({ "name": "tar" }))
+        .await?;
+    assert_eq!(unconfined["environment"], Value::Null, "{unconfined}");
+    assert_eq!(unconfined["page_found"], json!(true), "{unconfined}");
+
+    // A page the named manual does not have is still attributed. §26.8
+    // measured this case answering `page_found: false` for a page that is
+    // in the tree but unwalked, so it is the answer most in need of saying
+    // which manual it is an answer from.
+    let absent = served
+        .ok(
+            "get_man_section",
+            json!({ "name": "gzip", "environment": "elsewhere" }),
+        )
+        .await?;
+    assert_eq!(absent["page_found"], json!(false), "{absent}");
+    assert_eq!(absent["environment"], json!("elsewhere"), "{absent}");
+    assert!(absent["build"].is_string(), "{absent}");
+
+    for tool in ["lookup_flag", "get_see_also"] {
+        let mut arguments = json!({ "name": "tar", "environment": "elsewhere" });
+        if tool == "lookup_flag" {
+            arguments["flag"] = json!("-z");
+        }
+        let answered = served.ok(tool, arguments).await?;
+        assert_eq!(
+            answered["environment"],
+            json!("elsewhere"),
+            "{tool} does not say which manual answered: {answered}"
+        );
+        assert!(answered["build"].is_string(), "{tool}: {answered}");
+    }
+    Ok(())
+}
+
+/// A page documenting one flag forty times over, each with a paragraph of
+/// body.
+///
+/// This is `java -XX` in miniature: §26.3 measured 186 entries and 72,408
+/// characters for that one call, because the index stores one flag string
+/// per entry and a flag family has an entry each. Forty entries of about
+/// 420 characters is enough to spend the 8,000-character default twice over
+/// while staying a fixture rather than a corpus.
+fn many_entries_page() -> String {
+    let mut page = String::from(
+        ".Dd January 1, 2024\n.Dt WIDGETCTL 1\n.Os\n.Sh NAME\n.Nm widgetctl\n\
+         .Nd control widgets\n.Sh SYNOPSIS\n.Nm\n.Op Fl z\n.Sh OPTIONS\n\
+         .Bl -tag -width indent\n",
+    );
+    for n in 0..40 {
+        page.push_str(".It Fl z\n");
+        page.push_str(&format!(
+            "Variant {n:02} of the compression behaviour. {}\n",
+            "This sentence is here to give the entry a body long enough to \
+             matter against a character budget, and it is repeated so the \
+             entry is not a one-liner. "
+                .repeat(2),
+        ));
+    }
+    page.push_str(".El\n");
+    page
+}
+
+#[tokio::test]
+async fn a_flag_lookup_is_bounded_and_says_what_it_left_out() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    std::fs::write(served.root.join("man1/widgetctl.1"), many_entries_page())?;
+    let root = served.root.to_string_lossy().into_owned();
+    served
+        .ok("reindex_man_pages", json!({ "paths": [root] }))
+        .await?;
+
+    /// Entries returned, characters of body across all of them.
+    fn weigh(answered: &Value) -> (usize, usize) {
+        let entries = answered["exact"].as_array().expect("exact is an array");
+        let chars = entries
+            .iter()
+            .map(|entry| entry["body"].as_str().unwrap_or_default().chars().count())
+            .sum();
+        (entries.len(), chars)
+    }
+
+    // The call a caller that says nothing makes, first and deliberately:
+    // it is the one the unbounded server also answers, so this assertion
+    // is the one that reports the defect as a number rather than as a
+    // refused parameter.
+    let defaulted = served
+        .ok("lookup_flag", json!({ "name": "widgetctl", "flag": "-z" }))
+        .await?;
+    let (_, default_chars) = weigh(&defaulted);
+    assert!(
+        default_chars <= 8_000,
+        "the default budget was exceeded: {default_chars} chars of body in one \
+         flag lookup"
+    );
+    assert_eq!(defaulted["max_chars"], json!(8_000), "{defaulted}");
+    assert_eq!(defaulted["truncated"], json!(true), "{defaulted}");
+    assert!(
+        defaulted["omitted_matches"].as_u64().unwrap_or(0) > 0,
+        "entries were dropped and not counted: {defaulted}"
+    );
+
+    // The ceiling, to establish there was something here to bound.
+    let whole = served
+        .ok(
+            "lookup_flag",
+            json!({ "name": "widgetctl", "flag": "-z", "max_chars": 40_000 }),
+        )
+        .await?;
+    let (all_entries, all_chars) = weigh(&whole);
+    assert!(
+        all_entries >= 20 && all_chars > 8_000,
+        "the fixture does not exceed the default budget: {all_entries} entries, {all_chars} chars"
+    );
+    assert_eq!(whole["omitted_matches"], json!(0), "{whole}");
+    assert_eq!(whole["truncated"], json!(false), "{whole}");
+    assert_eq!(whole["max_chars"], json!(40_000), "{whole}");
+
+    // Asked for less than the floor. The clamp applies and is reported, so
+    // a caller can tell its own budget from the server's (§26.5).
+    let floored = served
+        .ok(
+            "lookup_flag",
+            json!({ "name": "widgetctl", "flag": "-z", "max_chars": 1 }),
+        )
+        .await?;
+    assert_eq!(floored["max_chars"], json!(200), "{floored}");
+    let (floored_entries, floored_chars) = weigh(&floored);
+    assert!(
+        floored_chars <= 200,
+        "the floor was exceeded: {floored_chars} chars"
+    );
+    // And the one entry it had room for is still there. An empty `exact`
+    // beside `page_found: true` is how this tool says there is no such
+    // flag, and no budget may be able to say that.
+    assert_eq!(floored["page_found"], json!(true), "{floored}");
+    assert_eq!(
+        floored_entries, 1,
+        "the floor returned {floored_entries} entries: {floored}"
+    );
+    assert_eq!(floored["exact"][0]["truncated"], json!(true), "{floored}");
+    assert!(
+        floored["exact"][0]["omitted_chars"].as_u64().unwrap_or(0) > 0,
+        "an entry was cut with nothing omitted: {floored}"
+    );
+    assert_eq!(
+        floored["omitted_matches"],
+        json!(all_entries - 1),
+        "{floored}"
+    );
+
+    // An ordinary one-entry lookup is untouched by any of this: whole body,
+    // nothing omitted, nothing claiming to have been cut.
+    let ordinary = served
+        .ok("lookup_flag", json!({ "name": "tar", "flag": "-C" }))
+        .await?;
+    assert_eq!(ordinary["truncated"], json!(false), "{ordinary}");
+    assert_eq!(ordinary["omitted_matches"], json!(0), "{ordinary}");
+    assert_eq!(
+        ordinary["exact"][0]["truncated"],
+        json!(false),
+        "{ordinary}"
+    );
+    assert!(
+        ordinary["exact"][0]["body"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Change to the given directory"),
+        "{ordinary}"
+    );
+    Ok(())
+}
+
+/// A page with more headings and cross references than a small budget can
+/// carry.
+///
+/// `zshall(1)` in miniature: §26.4 measured it returning 170 headings and
+/// 60 cross references — 10,525 characters — whatever `max_chars` was set
+/// to, and reporting `truncated: false`.
+fn many_headings_page() -> String {
+    let mut page = String::from(
+        ".Dd January 1, 2024\n.Dt SPRAWL 1\n.Os\n.Sh NAME\n.Nm sprawl\n\
+         .Nd a page with a great many headings\n.Sh SYNOPSIS\n.Nm\n",
+    );
+    for n in 0..40 {
+        page.push_str(&format!(
+            ".Sh SECTION NUMBER {n:02} OF THIS SPRAWLING PAGE\nA paragraph.\n"
+        ));
+    }
+    page.push_str(".Sh SEE ALSO\n");
+    for n in 0..40 {
+        page.push_str(&format!(".Xr neighbour{n:02} 1 ,\n"));
+    }
+    page.push_str(".Xr gzip 1\n");
+    page
+}
+
+#[tokio::test]
+async fn a_section_budget_reaches_the_lists_beside_the_bodies() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    std::fs::write(served.root.join("man1/sprawl.1"), many_headings_page())?;
+    let root = served.root.to_string_lossy().into_owned();
+    served
+        .ok("reindex_man_pages", json!({ "paths": [root] }))
+        .await?;
+
+    // A caller that asked for 200 characters. §26.4's measurement is that
+    // it used to get the whole heading list and the whole see-also list
+    // regardless, and `truncated: false` with it. The assertion is on the
+    // size of the response, because that is the thing the knob claims to
+    // govern and the thing a caller pays for.
+    let small = served
+        .ok(
+            "get_man_section",
+            json!({ "name": "sprawl", "max_chars": 200 }),
+        )
+        .await?;
+    let whole_response = serde_json::to_string(&small)?.chars().count();
+    // 800 characters as measured, against 6,193 from the unbounded server
+    // on the same fixture. The threshold has headroom because the point is
+    // that the knob reaches the response at all, not that it lands on one
+    // number.
+    assert!(
+        whole_response < 1_500,
+        "a 200-character budget produced a {whole_response}-character response: {small}"
+    );
+    assert_eq!(small["max_chars"], json!(200), "{small}");
+    assert_eq!(
+        small["truncated"],
+        json!(true),
+        "a response that dropped headings and references says it is whole: {small}"
+    );
+    assert!(
+        small["omitted_headings"].as_u64().unwrap_or(0) > 0,
+        "headings were dropped and not counted: {small}"
+    );
+    assert!(
+        small["omitted_see_also"].as_u64().unwrap_or(0) > 0,
+        "cross references were dropped and not counted: {small}"
+    );
+    // The lists share one budget of the same size as the bodies', so the
+    // response's text is bounded at twice what was asked for. Counted the
+    // way the server counts it.
+    let list_chars: usize = small["available_headings"]
+        .as_array()
+        .expect("available_headings is an array")
+        .iter()
+        .map(|heading| heading.as_str().unwrap_or_default().len())
+        .sum::<usize>()
+        + small["see_also"]
+            .as_array()
+            .expect("see_also is an array")
+            .iter()
+            .map(|reference| {
+                reference["target_name"].as_str().unwrap_or_default().len()
+                    + reference["target_section"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .len()
+                    + reference["one_line_summary"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .len()
+            })
+            .sum::<usize>()
+        + small["other_sections"]
+            .as_array()
+            .expect("other_sections is an array")
+            .iter()
+            .map(|section| section.as_str().unwrap_or_default().len())
+            .sum::<usize>();
+    assert!(
+        list_chars <= 200,
+        "the lists spent {list_chars} characters against a 200-character budget: {small}"
+    );
+
+    // At the ceiling the whole page comes back and nothing claims to have
+    // been left out, so the counts are not reporting a bound that bit
+    // every time.
+    let large = served
+        .ok(
+            "get_man_section",
+            json!({ "name": "sprawl", "max_chars": 40_000 }),
+        )
+        .await?;
+    assert_eq!(large["omitted_headings"], json!(0), "{large}");
+    assert_eq!(large["omitted_see_also"], json!(0), "{large}");
+    assert_eq!(large["omitted_other_sections"], json!(0), "{large}");
+    assert_eq!(large["truncated"], json!(false), "{large}");
+    assert!(
+        large["available_headings"].as_array().map(Vec::len) == Some(43),
+        "the page's headings did not all come back: {}",
+        large["available_headings"]
+    );
+
+    // Both ends of the clamp are now visible in one response rather than
+    // only by diffing two (§26.5).
+    for (asked, applied) in [(1_u64, 200_u64), (1_000_000_000, 40_000)] {
+        let clamped = served
+            .ok(
+                "get_man_section",
+                json!({ "name": "tar", "max_chars": asked }),
+            )
+            .await?;
+        assert_eq!(
+            clamped["max_chars"],
+            json!(applied),
+            "max_chars {asked} was applied as {} and not {applied}",
+            clamped["max_chars"]
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_published_schema_states_the_range_a_bound_is_clamped_to() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let tools = served.client.list_all_tools().await?;
+
+    // §26.5: these were `{"minimum": 0}` with no maximum while the real
+    // ranges were 200..=40,000 and 1..=20. The numbers were in the prose
+    // descriptions and absent from the machine-readable part, so a client
+    // that validated against the schema sent legal values the server
+    // rewrote without saying so.
+    for (tool, argument, minimum, maximum) in [
+        ("get_man_section", "max_chars", 200.0, 40_000.0),
+        ("lookup_flag", "max_chars", 200.0, 40_000.0),
+        ("search_man", "limit", 1.0, 20.0),
+    ] {
+        let found = tools
+            .iter()
+            .find(|listed| listed.name == tool)
+            .unwrap_or_else(|| panic!("{tool} is listed"));
+        let declared = found
+            .input_schema
+            .get("properties")
+            .and_then(|properties| properties.get(argument))
+            .unwrap_or_else(|| panic!("{tool} publishes no {argument}: {:?}", found.input_schema));
+        assert_eq!(
+            declared.get("minimum").and_then(Value::as_f64),
+            Some(minimum),
+            "{tool}.{argument} declares no floor: {declared}"
+        );
+        assert_eq!(
+            declared.get("maximum").and_then(Value::as_f64),
+            Some(maximum),
+            "{tool}.{argument} declares no ceiling: {declared}"
+        );
+    }
+    Ok(())
+}
+
+/// §19 closed the parameter *name*; §26.6 found the parameter *value* still
+/// going nowhere quietly. Three causes of an empty answer that a caller
+/// could not tell apart, two of which are now separated.
+#[tokio::test]
+async fn a_filter_value_that_matches_nothing_is_not_an_empty_answer() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+
+    // A mistyped section used to arrive as `page_found: false`, which this
+    // response documents as meaning the page is not installed here — so a
+    // caller was told `tar` is absent because it misspelled a section.
+    let mistyped = served
+        .ok(
+            "get_man_section",
+            json!({ "name": "tar", "section": "banana" }),
+        )
+        .await?;
+    assert_eq!(mistyped["page_found"], json!(false), "{mistyped}");
+    assert_eq!(
+        mistyped["sections_not_in_index"],
+        json!(["banana"]),
+        "a section this index has no page in went unreported: {mistyped}"
+    );
+
+    // And through search, where it was an empty hit list indistinguishable
+    // from a query that matched nothing.
+    let through_search = served
+        .ok(
+            "search_man",
+            json!({ "query": "compress a file", "sections": ["banana"] }),
+        )
+        .await?;
+    assert_eq!(
+        through_search["hits"].as_array().map(Vec::len),
+        Some(0),
+        "{through_search}"
+    );
+    assert_eq!(
+        through_search["sections_not_in_index"],
+        json!(["banana"]),
+        "{through_search}"
+    );
+
+    // A query that matched nothing against a filter this index does hold is
+    // the other case, and it has to look different: an empty list beside no
+    // hits is what tells a caller to change its words rather than its
+    // filter.
+    let no_words = served
+        .ok(
+            "search_man",
+            json!({ "query": "zzzzqqqxnothingatall", "sections": ["1"] }),
+        )
+        .await?;
+    assert_eq!(
+        no_words["hits"].as_array().map(Vec::len),
+        Some(0),
+        "{no_words}"
+    );
+    assert_eq!(
+        no_words["sections_not_in_index"],
+        json!([]),
+        "a section this index holds was reported as absent: {no_words}"
+    );
+
+    // And a search that found something reports nothing here, so the field
+    // is not a standing claim about the filter.
+    let found = served
+        .ok(
+            "search_man",
+            json!({ "query": "compress a file", "sections": ["1"] }),
+        )
+        .await?;
+    assert!(found["hits"].as_array().map(Vec::len) > Some(0), "{found}");
+    assert_eq!(found["sections_not_in_index"], json!([]), "{found}");
+
+    // A heading the page does not have comes back named. §26.6's case: one
+    // real heading and one that goes nowhere, answered with the section and
+    // no mention of the second.
+    let mixed = served
+        .ok(
+            "get_man_section",
+            json!({ "name": "tar", "headings": ["EXIT STATUS", "NOSUCHHEADING"] }),
+        )
+        .await?;
+    assert_eq!(
+        mixed["headings_not_found"],
+        json!(["NOSUCHHEADING"]),
+        "{mixed}"
+    );
+    assert_eq!(
+        mixed["sections"].as_array().map(Vec::len),
+        Some(1),
+        "the real heading did not come back: {mixed}"
+    );
+
+    // Tolerant spelling is not a miss: `exit codes` is how a caller may ask
+    // for `EXIT STATUS`, and listing it as not found would make this field
+    // a lie in the commonest case it exists to describe.
+    let tolerant = served
+        .ok(
+            "get_man_section",
+            json!({ "name": "tar", "headings": ["exit codes"] }),
+        )
+        .await?;
+    assert_eq!(
+        tolerant["headings_not_found"],
+        json!([]),
+        "a tolerated spelling was reported as missing: {tolerant}"
+    );
+    assert_eq!(
+        tolerant["sections"][0]["heading"],
+        json!("EXIT STATUS"),
+        "{tolerant}"
+    );
+
+    // A heading the budget cut short is not a heading that went nowhere.
+    // `headings_not_found` is computed against the page's whole heading
+    // list and not against the sections returned, so a budget can clip
+    // every body in the response without any of them being reported
+    // missing — conflating the two would replace one ambiguity with
+    // another. (`man-index` can also drop a heading entirely, when the
+    // budget lands on exactly zero before it; that case is reachable in
+    // the code and I did not manage to construct it, which §30 records.)
+    let starved = served
+        .ok(
+            "get_man_section",
+            json!({
+                "name": "tar",
+                "headings": ["OPTIONS", "DESCRIPTION", "EXIT STATUS", "SEE ALSO"],
+                "max_chars": 200,
+            }),
+        )
+        .await?;
+    assert!(
+        starved["sections"]
+            .as_array()
+            .expect("sections is an array")
+            .iter()
+            .all(|section| section["truncated"] == json!(true)),
+        "the budget did not actually cut anything: {starved}"
+    );
+    assert_eq!(
+        starved["headings_not_found"],
+        json!([]),
+        "a heading the budget cut short was reported as missing: {starved}"
+    );
+    assert_eq!(starved["truncated"], json!(true), "{starved}");
+    Ok(())
+}
+
+/// Forgetting a registered tree makes its pages unreachable at once, and
+/// the next reindex is when they leave the index.
+///
+/// The sentence the tool returns had those two halves the wrong way round
+/// and §28 measured it; §26.14 had already noted that `forget_environment`
+/// carried two assertions and that §26.1 sat directly behind them. This is
+/// the behaviour the corrected sentence claims, asserted rather than
+/// spelled: a doc fix nothing checks is the shape of defect §24 is about.
+#[tokio::test]
+async fn forgetting_a_registered_tree_unreaches_its_pages_before_it_unindexes_them()
+-> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let temp = served
+        .root
+        .parent()
+        .expect("the fixture root has a parent")
+        .to_path_buf();
+    let guest = temp.join("guest");
+    std::fs::create_dir_all(guest.join("man1"))?;
+    std::fs::write(guest.join("man1/tar.1"), CONTAINER_TAR)?;
+    let guest = guest.to_string_lossy().into_owned();
+
+    served
+        .ok(
+            "register_environment",
+            json!({ "name": "guest", "roots": [guest.clone()] }),
+        )
+        .await?;
+    served
+        .ok(
+            "reindex_man_pages",
+            json!({ "paths": [guest], "environment": "guest" }),
+        )
+        .await?;
+
+    // Reachable only by naming the environment, which is the fact neither
+    // half of the old sentence accounted for: a registered tree `extends`
+    // nothing, so the name is the whole of its reachability.
+    let before = served
+        .ok(
+            "search_man",
+            json!({ "query": "CONTAINERONLYMARKER", "environment": "guest" }),
+        )
+        .await?;
+    assert!(
+        before["hits"].as_array().map(Vec::len) > Some(0),
+        "the guest tree's own page was not reachable before the forget: {before}"
+    );
+    let indexed: Value = serde_json::from_str(&served.read("man://index/stats").await?)?;
+    let pages_before = indexed["pages"].as_u64().expect("a page count");
+
+    let forgotten = served
+        .ok("forget_environment", json!({ "name": "guest" }))
+        .await?;
+    assert_eq!(forgotten["forgotten"], json!(true), "{forgotten}");
+    let note = forgotten["note"].as_str().unwrap_or_default();
+    assert!(
+        note.contains("unreachable"),
+        "the note does not say what happened: {note:?}"
+    );
+
+    // Unreachable now, not at the next reindex. The same request that
+    // returned hits a moment ago is refused.
+    let refused = served
+        .refused(
+            "search_man",
+            json!({ "query": "CONTAINERONLYMARKER", "environment": "guest" }),
+        )
+        .await;
+    assert!(
+        refused.contains("no environment named"),
+        "the forgotten name still resolves: {refused}"
+    );
+
+    // And still indexed, which is the half the old sentence had right. No
+    // reindex has run, so the page count has not moved.
+    let still: Value = serde_json::from_str(&served.read("man://index/stats").await?)?;
+    assert_eq!(
+        still["pages"].as_u64(),
+        Some(pages_before),
+        "the forget changed the page count: {still}"
+    );
+    Ok(())
+}
+
 /// A page whose headings collide with the URIs the server builds for them.
 ///
 /// Every heading here is a shape taken from the live index rather than
