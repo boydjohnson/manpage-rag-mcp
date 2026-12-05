@@ -1973,12 +1973,14 @@ Burn has none.
 | `accelerate` | CPU + Apple BLAS | — | 29.4 | ~2.8 h |
 | `flex` | portable CPU | — | 16.1 | ~5.2 h |
 | `ndarray` | naive CPU | — | 14.4 | ~5.8 h |
-| `vulkan` | wgpu runtime | SPIR-V | — | builds on amd64 Linux; not run |
+| `vulkan` | wgpu runtime | SPIR-V | — | not run here; laplace below |
 | `cuda` | native CubeCL | PTX | — | no NVIDIA hardware here |
 
-All five that ran produce **identical** scores to four decimal places, so the
-choice is purely one of time, and a backend disagreement would be a bug worth
-knowing about.
+All five that ran agree closely enough that the choice is purely one of time,
+and a backend disagreement would be a bug worth knowing about. This paragraph
+said "**identical** scores to four decimal places" until the claim was
+measured on laplace and turned out to be false as written; what replaced it,
+and why the difference matters less than the wording did, is below.
 
 **Where those five numbers came from, and what they are not.** `--bench N` in
 `probe.rs`, added with the encoder in `e136c7a` and removed the next day in
@@ -2013,8 +2015,8 @@ Windows and macOS against any Metal, Vulkan or DX12 device, needs no vendor
 SDK, and at 40.7/s is still 1.4× the best CPU backend on a machine where the
 CPU has Apple's own BLAS behind it. Each platform then has a faster native
 sibling — `metal` here, `vulkan` on Linux and Windows, `cuda` on NVIDIA — and
-since the scores are identical, moving between them is a build flag and
-nothing else.
+since the scores agree to within 3.3e-07 (measured; see below), moving between
+them is a build flag and nothing else.
 
 **`vulkan` compiles on amd64 Linux, and until #17 nothing had checked.** The
 resolver had always said the feature was satisfiable for
@@ -2032,12 +2034,11 @@ why the `Passages/s` column above is still `—` for `vulkan`. That number wants
 hardware. The machine to get it on is an Intel Arc or Xe under Mesa, and the
 thing to check first is `cubecl-wgpu`'s `has_required_features`: the SPIR-V
 path wants `vulkanMemoryModel` with device scope, `bufferDeviceAddress`, and
-SPIR-V 1.3 or `VK_KHR_storage_buffer_storage_class`. ANV is expected to carry
-all three on those parts, but that is a reading of the requirement and not a
-measurement — nobody here has put it to a device. The failure mode is mild
-either way: where a device falls short, cubecl returns `None` and the WGSL
-path takes over instead of erroring, so a `vulkan` build that finds nothing to
-its liking degrades to `wgpu` speed rather than refusing to run.
+SPIR-V 1.3 or `VK_KHR_storage_buffer_storage_class`. That expectation has
+since been measured and held; §9.4.2 replaces it. The failure mode is
+mild either way: where a device falls short, cubecl returns `None` and the
+WGSL path takes over instead of erroring, so a `vulkan` build that finds
+nothing to its liking degrades to `wgpu` speed rather than refusing to run.
 
 `flex` stays the default: it needs no GPU, no SDK and no feature flag, so a
 checkout builds and tests anywhere. A first full build should pass the host's
@@ -2083,6 +2084,115 @@ take the store to 2.5 GB and the default query to 107 ms, and win no cases.
 That tightens the quantization question rather than loosening it — a smaller
 vector means a cheaper forest as well as a cheaper store, and the recall
 measurement to judge it by now exists in `VectorStore::exact_hits`.
+
+### 9.4.2 laplace: the same code on an Intel iGPU
+
+The first figures from a machine that is not this Mac, all at `b0dac022e807`:
+laplace, Pop!_OS 24.04 on amd64, `Intel(R) Graphics (ARL)` — the integrated
+GPU of a Core Ultra 7 255H — Mesa 26.1.6, Vulkan API 1.4.354.
+
+| Feature | Device | Cold passages/s | Warm passages/s |
+| --- | --- | --- | --- |
+| `vulkan` | Intel ARL iGPU | 27.2 / 33.1 / 34.1 | 39.1 / 38.4 / 39.1 |
+| `wgpu` | Intel ARL iGPU | 27.2 / 34.8 / 32.6 | 37.9 / 38.1 / 37.7 |
+| `flex` | CPU | 9.6 / 9.5 / 9.6 | 9.7 / 9.7 / 9.3 |
+
+Three independent runs each, and a separate table rather than rows beside the
+Mac's because the harness is not the same: 256 passages walked from laplace's
+own corpus through `man_embed::passages`, mean 305 characters against a corpus
+mean of 354 and a longest of 1126. A natural length spread, which is the whole
+difference from the deleted `--bench` and its seven repeated strings. The
+token-length spread was not measured — characters were — so §31's padding
+figure has no counterpart here.
+
+Cold pays shader compilation and is noisy; warm is stable. The deleted
+`--bench` timed a single cold pass, so **cold is the column methodologically
+comparable to the Mac table** and warm has no Mac counterpart at all.
+
+**`vulkan` ≈ `wgpu` here, and that is not a fallback.** The obvious reading of
+two near-identical columns is that `has_required_features` failed and cubecl
+quietly took the WGSL path. It did not, and the reason the figures converge is
+more interesting: on Linux `wgpu` also uses the Vulkan backend, and naga
+lowers WGSL to SPIR-V, so both builds end as SPIR-V on ANV. cubecl's SPIR-V
+and naga's perform about the same on this part. The corollary is worth stating
+because it would otherwise read as a regression: the Mac's 3.6× `metal`-over-
+`wgpu` gap should **not** be expected to reproduce as `vulkan`-over-`wgpu` on
+Linux.
+
+**The capability question §9.4 left open is answered, and measured.** ANV on
+this part reports `vulkanMemoryModel` true, `vulkanMemoryModelDeviceScope`
+true, `bufferDeviceAddress` true, and `VK_KHR_storage_buffer_storage_class`
+present, with `VK_KHR_spirv_1_4` and `VK_KHR_cooperative_matrix` among its 197
+device extensions. Taken with an `ash` probe through the same
+`dlopen("libvulkan.so.1")` path cubecl uses, because `vulkaninfo` is in
+`vulkan-tools` and that was not installed. One gap, left as a gap: **the
+maximum SPIR-V version was not queried.** "SPIR-V 1.3" is implied by the API
+version rather than observed, and the observed facts are the 1.4.354 API
+version and the extension's presence.
+
+**Two traps from that measurement, both worth more than the numbers.**
+
+- **llvmpipe satisfies every one of those requirements too**, and enumerates
+  as device 1 with `device_type` CPU. So "the SPIR-V path initialized" does
+  not imply anything ran on a GPU, and a capability check alone cannot tell
+  the two apart.
+- **The mapped library is not the discriminator; the file descriptor is.**
+  `libvulkan_lvp.so` is mapped in *both* GPU runs, because the loader
+  `dlopen`s every ICD to enumerate them. What separates the cases is an open
+  `/dev/dri/renderD128` — present for `vulkan` and `wgpu`, absent for `flex`,
+  sampled from `/proc/<pid>` while each run was working. llvmpipe never opens
+  a DRM render node.
+
+What is *not* established: no adapter string was ever obtained from cubecl
+itself. `RUST_LOG=debug` produced nothing, because the examples install no
+log subscriber. The claim that the SPIR-V path was taken rests on the
+capability measurement plus linkage — `cubecl-spirv` 0.11.4 is compiled into
+the `vulkan` binary and absent from the `wgpu` one, 36,603 SPIR-V strings
+against 258 — and **not** on a runtime trace of the compiler being invoked.
+
+**The index run, end to end, on `vulkan`.** 7,458 pages indexed with **zero
+failures**, 142,175 passages (75,238 from flags, 66,937 from windows), 56,826
+chunks, 1,782 shadowed, in 3414.29s. Semantic recall 95.7% mean and 82.0%
+worst over 32 probes at 50. Store: 165 MiB of index against 827 MiB of
+vectors. The derived 41.6 passages/s is *above* the 256-passage warm figure,
+which is what §32's length-grouped batching should do given a larger buffer to
+group over. The per-page rate falls as it runs — 2,000 pages at 697s, 4,000 at
+1713s, 6,000 at 2657s, 7,458 at 3367s. `--count` alone walks the corpus in
+3.92s. Note this run predates #20, which changed when a chunk's old vectors
+are deleted, so the storage figures should not be compared against a tree that
+has it without re-measuring.
+
+**Every manual page on that host is gzipped — all 7,536 of them**, not
+"nearly every", and all 7,458 pages parsed without a single failure.
+§3.6's bet that libmandoc decodes the compression suffixes itself, with no
+Rust-side decompression anywhere, is correct on the platform where it actually
+matters. The corpus is a third of this Mac's 321,757 passages for the ordinary
+reason: no Xcode, no Homebrew, and one node rather than eight.
+
+**Cross-backend agreement, measured properly, and §9.4's phrasing does not
+survive it.** All 98,304 components — 256 vectors × 384 dimensions — compared
+per backend pair on identical inputs:
+
+| Pair | max abs diff | components differing at 4dp | at 5dp |
+| --- | --- | --- | --- |
+| `flex` vs `vulkan` | 3.3e-07 | 46 | 370 |
+| `flex` vs `wgpu` | 3.0e-07 | 41 | 355 |
+| `vulkan` vs `wgpu` | 2.1e-07 | 35 | 245 |
+
+The backends agree to within **3.3e-07 absolute**, roughly 300× tighter than
+1e-4. And yet "identical scores to four decimal places" is false as written:
+46 components of 98,304 (0.047%) round to different 4dp strings, because a
+value sitting on a rounding boundary crosses it on a 3e-07 difference. So the
+claim that was in this file, the README and two manifests has been replaced
+everywhere by **"agree to within 3.3e-07 absolute"**, which is both true and
+stronger. The practical conclusion is unchanged — a backend is a build flag,
+not a different answer — but the sentence asserting it was not something
+anyone had checked at that resolution. The check that preceded it was a
+checksum and the first four components of one vector, which is exactly the
+kind of evidence §20 is about: enough to feel settled, not enough to be.
+
+Each backend is deterministic run to run: repeating a run on the same backend
+moved no component at all, 0.000000 drift on all three.
 
 ### 9.5 How the two halves are wired
 

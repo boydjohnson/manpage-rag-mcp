@@ -148,7 +148,8 @@ anything in the tree. DESIGN.md §9.4 says where the figures came from and why
 a replacement harness should not copy the old one.
 
 Backends are a build flag and change only how long the first build takes —
-every one of them produces identical scores to four decimal places:
+every one of them agrees with the others to within 3.3e-07 absolute, measured
+across all 98,304 components of 256 vectors (DESIGN.md §9.4.2):
 
 | Feature | Passages/s on this Mac | 300,000 passages |
 | --- | --- | --- |

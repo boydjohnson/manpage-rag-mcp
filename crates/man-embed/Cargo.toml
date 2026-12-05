@@ -22,8 +22,9 @@ tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 
 [features]
 # The backend is a build-time choice and the only thing it changes is how long
-# the first build takes: all of these produce identical scores to four decimal
-# places. See DESIGN.md §9.4 for the measurements.
+# the first build takes: all of these agree to within 3.3e-07 absolute, across
+# every component of every vector. See DESIGN.md §9.4 for the measurements and
+# §9.4.2 for why that is not spelled "identical to four decimal places".
 #
 # `metal`, `wgpu` and `vulkan` are all the same wgpu runtime with a different
 # shader compiler (MSL, WGSL, SPIR-V), which is why they differ in speed
