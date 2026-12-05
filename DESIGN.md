@@ -8355,10 +8355,8 @@ and the 247 MiB is still unexplained.
 
 ### 35.6 Not settled
 
-* The fix, and whether the two cases come back with it. Deleting a chunk's
-  existing passages in `flush` before adding its new ones makes a re-embed
-  idempotent, and the two tests in §35.4 should assert the counts `--audit`
-  prints rather than the two numbers nearest to hand.
+* The fix, and whether the two cases come back with it. **§36 measures it:
+  they do, exactly, and the pass costs sixteen minutes more.**
 * §31.4's 247 MiB, which no longer has an explanation.
 * The 3,844 ids in the *cold* store that repeat another id's vector within
   their own chunk, across 134 chunks. That is 1.7% of the corpus duplicated
@@ -8368,3 +8366,111 @@ and the 247 MiB is still unexplained.
 * One chunk claims 3,943 passages against a corpus mean of 2.5, which is 1.8%
   of every passage on this host inside a single chunk. Whatever that chunk is,
   nothing has ever looked at it.
+
+## 36. The fix returns the two cases exactly, and costs sixteen minutes
+
+§35.6 asked whether the two labelled cases come back once a chunk's old
+vectors are deleted before its new ones are written. They do. Two other
+numbers moved that §35 gave no reason to expect, and one of them is the
+argument against ever using `force` getting stronger rather than weaker.
+
+A forced pass with the fix, over a fresh copy of the same cold index §32 built
+and §34 forced:
+
+| | cold (§32) | forced, unfixed (§34) | forced, fixed |
+| --- | --- | --- | --- |
+| duration | 1,589.9 s | 1,591.2 s | **2,528 s** |
+| `vectors/data.mdb` | 816 MiB | 1.9 GiB | **1.2 GiB** |
+| arroy items | 224,085 | 448,170 | 224,085 |
+| trees | 110 | 91 | 103 |
+| `next_id` | 224,085 | 448,170 | 448,170 |
+| repeated vectors | 3,844 / 134 chunks | 227,929 / 88,661 | 3,844 / 134 |
+| arroy probe | 95.2% / 70.0% | 91.3% / 44.0% | 94.5% / 64.0% |
+| labelled recall at 6 | 82.4% (61/74) | 79.7% (59/74) | **82.4% (61/74)** |
+| labelled MRR | 0.627 | 0.621 | **0.627** |
+| paraphrase | 55.3%, 0.320 | 55.3%, 0.320 | 55.3%, 0.320 |
+
+### 36.1 The two cases come back exactly
+
+Not approximately: 61 of 74 again, and an MRR of 0.627 against 0.627 to three
+decimals. The duplication was the whole of what the labelled set could see, so
+§35.3's attribution holds — and §34.3's refusal to name a mechanism was worth
+the delay, because the mechanism it would have named was not among the three
+it was choosing between.
+
+The repeat count is the other equality worth noting. It comes back to 3,844
+ids across 134 chunks, which is the cold store's figure exactly. That is the
+pre-existing duplication §35.6 flagged, untouched by this: the fix removes the
+copies a pass makes and does not touch whatever makes those 134 chunks hold a
+repeated vector of their own.
+
+### 36.2 What did not come back
+
+The probe. 94.5% mean against the cold store's 95.2%, and 64.0% worst against
+70.0%. Better than the unfixed 91.3%/44.0% and not equal to cold, so something
+survives the fix.
+
+The two counts that differ from cold say what it probably is. The tree count
+is 103 rather than 110, and `next_id` is 448,170 rather than 224,085 — the
+counter advanced through the pass and ids are never reused, so the fixed store
+holds its 224,085 vectors in the id range 224,085..448,170 rather than
+0..224,085. `search_k` defaults to `n_trees × count`, so 103 trees is a 6%
+smaller node budget, and a 0.7pp mean probe difference is about the size that
+buys.
+
+Which makes §34.3's first and third candidates — the id range and the tree
+count — real after all, as second-order effects that the duplication was
+swamping by a factor of five. They were the wrong answer to "where did two
+cases go" and they are not nothing. The labelled set cannot see them: at
+1.4pp per case a 0.7pp difference has nowhere to show, and the worst-probe gap
+of 6pp costs no case either.
+
+### 36.3 Deleting is not free, and force is now slower than cold
+
+1,589.9 s cold, 1,591.2 s forced-and-duplicating, **2,528 s** forced and
+correct. The fix costs 937 seconds — fifteen and a half minutes on a
+twenty-six minute pass, a 59% increase.
+
+That it costs anything at all is obvious in hindsight and was not predicted
+here: §35 treated the missing deletion purely as a correctness defect and said
+nothing about what doing it would cost. Deleting 224,085 items one
+`del_item` at a time is the obvious candidate for the 937 s, and this
+measurement does not separate it from rebuilding trees over a store whose free
+pages are now scattered through it. Naming the candidate is not measuring the
+split.
+
+So §34.4's advice survives its own correction and gets stronger. The choice is
+no longer 26 minutes either way with force costing disk and recall; it is:
+
+* delete the directory and build cold — 26 minutes, 816 MiB, 61 cases
+* force — 42 minutes, 1.2 GiB, 61 cases
+
+Force now matches a cold build on everything a caller can observe through the
+tools and loses on both of the things it can observe through the filesystem.
+**Prefer deleting the index directory to forcing it** has survived being wrong
+about why (§34.4), being right for a better reason (§35.5), and the defect
+being fixed.
+
+### 36.4 §34.2's mechanism, at its real size
+
+816 MiB → 1.2 GiB. The store still grows by 400 MiB over a pass that ends
+holding exactly the vectors it started with, and that growth is §34.2's
+explanation — LMDB does not return the pages the deleted vectors occupied —
+operating at its true magnitude. §34.2 was not wrong that the mechanism
+exists. It was wrong that the mechanism explained the figure: 400 MiB of free
+pages, not 1.1 GiB of them, and the other 700 MiB was a second corpus.
+
+A `MAP_SIZE` of 4 GiB is now about seven forced passes away rather than two.
+
+### 36.5 Not settled
+
+* The 937 seconds, split between deleting items and rebuilding trees over a
+  fragmented store. A pass over an index with the deletions done and nothing
+  to add would separate them.
+* Whether a cold build into a directory that already holds an index behaves
+  like the cold build or like this, which §34.5 asked and nothing has
+  answered. It now matters more: it is the operation §36.3 recommends.
+* The 6pp worst-probe gap, which is a tree-shape question and not a recall
+  question until some case moves.
+* The 3,844 pre-existing repeated vectors in 134 chunks, and the one chunk
+  holding 3,943 passages. Both predate every pass measured here.
