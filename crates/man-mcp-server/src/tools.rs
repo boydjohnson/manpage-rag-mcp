@@ -52,6 +52,80 @@ pub(crate) const SECTION_CHARS_MIN: usize = 200;
 /// Near matches offered when a flag is not found exactly.
 const NEAR_MATCHES_MAX: usize = 8;
 
+/// Cut `body` to `budget` characters, on a paragraph break where there is
+/// one and a word boundary otherwise.
+///
+/// `man-index` has the same function and does not export it. Copied rather
+/// than exported because the alternative is widening that crate's public
+/// surface for one caller, and the two can diverge without consequence:
+/// this one bounds a flag entry and that one bounds a section body, and
+/// neither promises where the cut lands beyond "not mid-token".
+fn clip(body: &str, budget: usize) -> (String, bool, usize) {
+    let total = body.chars().count();
+    if total <= budget {
+        return (body.to_string(), false, 0);
+    }
+    let mut kept: String = body.chars().take(budget).collect();
+    if let Some(cut) = kept.rfind("\n\n").filter(|cut| *cut > budget / 2) {
+        kept.truncate(cut);
+    } else if let Some(cut) = kept
+        .rfind(char::is_whitespace)
+        .filter(|cut| *cut > budget / 2)
+    {
+        kept.truncate(cut);
+    }
+    let omitted = total - kept.chars().count();
+    (kept, true, omitted)
+}
+
+/// Fit flag entries into a budget of body characters, in order.
+///
+/// Returns what fits, how much of the budget it spent, whether anything was
+/// cut, and how many entries were left out.
+///
+/// Entries past the budget are **dropped and counted**, not returned with
+/// empty bodies, and that is the whole design. §26.4's complaint about
+/// `get_man_section` is a budget that governs a minority of a response's
+/// bytes; a flag entry carries its page, section, heading, every spelling
+/// of the flag and the term it was found under, which on the entries
+/// §26.3 measured is about a quarter of its size. Keeping an entry's
+/// metadata only when its body was kept bounds the two together, so this
+/// budget governs the response rather than a part of it.
+///
+/// The first entry is always returned, clipped if it has to be. An empty
+/// `exact` beside `page_found: true` is how this tool says there is no such
+/// flag, and a bound must not be able to say that.
+fn fit_flags(entries: Vec<FlagMatch>, budget: usize) -> (Vec<FlagMatchOut>, usize, bool, usize) {
+    let total = entries.len();
+    let mut kept: Vec<FlagMatchOut> = Vec::new();
+    let mut spent = 0usize;
+    let mut truncated = false;
+    for entry in entries {
+        let left = budget.saturating_sub(spent);
+        if left == 0 && !kept.is_empty() {
+            break;
+        }
+        let mut out = into_flag(entry);
+        let length = out.body.chars().count();
+        if length > left {
+            let (body, cut, omitted) = clip(&out.body, left);
+            out.body = body;
+            out.truncated = cut;
+            out.omitted_chars = omitted;
+            truncated |= cut;
+        }
+        spent += length.min(left);
+        kept.push(out);
+    }
+    let omitted_matches = total - kept.len();
+    (
+        kept,
+        spent,
+        truncated || omitted_matches > 0,
+        omitted_matches,
+    )
+}
+
 fn parse_sections(given: &[String]) -> Result<Vec<SectionFilter>, ErrorData> {
     given
         .iter()
@@ -289,6 +363,20 @@ pub struct FlagParams {
     pub section: Option<String>,
     /// The flag, with or without its dashes: `--strip-components`, `-C`.
     pub flag: String,
+    /// Characters of body text across the whole response — not per entry,
+    /// so a flag documented forty times does not buy forty budgets.
+    /// Default 8,000, at most 40,000, and no less than 200; the same three
+    /// numbers `get_man_section` takes, because one body has one budget
+    /// (DESIGN.md §24).
+    ///
+    /// This tool had no bound at all until §26.3 measured it: `java -XX`
+    /// returned 186 entries and 72,408 characters, about 18,000 tokens,
+    /// from the tool the server's own instructions call the cheap one, with
+    /// nothing in the response saying it was large and no parameter
+    /// available to have asked for less. `near` was capped at 8 and `exact`
+    /// at nothing, so the server bounded the speculative half of the answer
+    /// and not the authoritative one.
+    pub max_chars: Option<usize>,
     pub environment: Option<String>,
 }
 
@@ -302,6 +390,11 @@ pub struct FlagMatchOut {
     pub flags: Vec<String>,
     pub term: String,
     pub body: String,
+    /// True when `body` stops short of the entry's text, which the budget
+    /// can do to the last entry it had room for.
+    pub truncated: bool,
+    /// How much of this entry was left out, in characters.
+    pub omitted_chars: usize,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -313,6 +406,20 @@ pub struct FlagOut {
     /// Offered only when `exact` is empty: flags documented on the page that
     /// resemble the one asked for.
     pub near: Vec<FlagMatchOut>,
+    /// The budget actually applied, after the default and the clamp.
+    ///
+    /// Echoed for §26.5's reason, which this tool has the chance to get
+    /// right from the start: a caller that asks for 400,000 characters and
+    /// is told the bound bit cannot otherwise tell whether its own budget
+    /// or the server's ceiling did the cutting.
+    pub max_chars: usize,
+    /// True when the budget stopped this response short — a body cut, an
+    /// entry left out, or both.
+    pub truncated: bool,
+    /// Entries that matched and were not returned, because the budget was
+    /// spent before they were reached. Ask again with a larger `max_chars`,
+    /// or with a more specific flag.
+    pub omitted_matches: usize,
     /// The environment this flag was looked up in, echoed. See
     /// [`SectionOut::environment`].
     pub environment: Option<String>,
@@ -550,13 +657,20 @@ impl ManServer {
         description = "Look up exactly what a flag does on a given page, e.g. \
                        --strip-components on tar(1). Exact: this never guesses, \
                        and when there is no such flag it offers the flags on that \
-                       page that resemble it."
+                       page that resemble it. A flag family such as -XX can match \
+                       a hundred entries, so the response takes the same \
+                       max_chars budget get_man_section does and says how many \
+                       entries it left out."
     )]
     pub async fn lookup_flag(
         &self,
         Parameters(params): Parameters<FlagParams>,
     ) -> Result<Json<FlagOut>, ErrorData> {
         let section = parse_section(params.section.as_ref())?;
+        let max_chars = params
+            .max_chars
+            .unwrap_or(SECTION_CHARS_DEFAULT)
+            .clamp(SECTION_CHARS_MIN, SECTION_CHARS_MAX);
         let confined = params.environment.clone();
         let request = FlagRequest {
             name: params.name,
@@ -568,15 +682,23 @@ impl ManServer {
             .index
             .with(move |index| index.lookup_flag(&request))
             .await?;
+        // One budget across both lists. They are mutually exclusive in
+        // practice — `near` is offered only when `exact` is empty — so the
+        // second call almost always has the whole budget or nothing to
+        // spend it on; sharing it rather than granting one each is simply
+        // the claim the parameter makes.
+        let (exact, spent, exact_cut, exact_omitted) = fit_flags(found.exact, max_chars);
+        let (near, _, near_cut, near_omitted) = fit_flags(
+            found.near.into_iter().take(NEAR_MATCHES_MAX).collect(),
+            max_chars.saturating_sub(spent),
+        );
         Ok(Json(FlagOut {
             page_found: found.page_found,
-            exact: found.exact.into_iter().map(into_flag).collect(),
-            near: found
-                .near
-                .into_iter()
-                .take(NEAR_MATCHES_MAX)
-                .map(into_flag)
-                .collect(),
+            exact,
+            near,
+            max_chars,
+            truncated: exact_cut || near_cut,
+            omitted_matches: exact_omitted + near_omitted,
             environment: confined,
             build: crate::BUILD,
         }))
@@ -922,5 +1044,9 @@ fn into_flag(matched: FlagMatch) -> FlagMatchOut {
         flags: matched.flags,
         term: matched.term,
         body: matched.body,
+        // Whole until the budget says otherwise; `fit_flags` is what says
+        // otherwise, and it is the only caller.
+        truncated: false,
+        omitted_chars: 0,
     }
 }

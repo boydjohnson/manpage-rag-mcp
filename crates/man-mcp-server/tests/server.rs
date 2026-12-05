@@ -1675,3 +1675,141 @@ async fn every_page_tool_names_the_manual_and_the_build_that_answered() -> anyho
     }
     Ok(())
 }
+
+/// A page documenting one flag forty times over, each with a paragraph of
+/// body.
+///
+/// This is `java -XX` in miniature: §26.3 measured 186 entries and 72,408
+/// characters for that one call, because the index stores one flag string
+/// per entry and a flag family has an entry each. Forty entries of about
+/// 420 characters is enough to spend the 8,000-character default twice over
+/// while staying a fixture rather than a corpus.
+fn many_entries_page() -> String {
+    let mut page = String::from(
+        ".Dd January 1, 2024\n.Dt WIDGETCTL 1\n.Os\n.Sh NAME\n.Nm widgetctl\n\
+         .Nd control widgets\n.Sh SYNOPSIS\n.Nm\n.Op Fl z\n.Sh OPTIONS\n\
+         .Bl -tag -width indent\n",
+    );
+    for n in 0..40 {
+        page.push_str(".It Fl z\n");
+        page.push_str(&format!(
+            "Variant {n:02} of the compression behaviour. {}\n",
+            "This sentence is here to give the entry a body long enough to \
+             matter against a character budget, and it is repeated so the \
+             entry is not a one-liner. "
+                .repeat(2),
+        ));
+    }
+    page.push_str(".El\n");
+    page
+}
+
+#[tokio::test]
+async fn a_flag_lookup_is_bounded_and_says_what_it_left_out() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    std::fs::write(served.root.join("man1/widgetctl.1"), many_entries_page())?;
+    let root = served.root.to_string_lossy().into_owned();
+    served
+        .ok("reindex_man_pages", json!({ "paths": [root] }))
+        .await?;
+
+    /// Entries returned, characters of body across all of them.
+    fn weigh(answered: &Value) -> (usize, usize) {
+        let entries = answered["exact"].as_array().expect("exact is an array");
+        let chars = entries
+            .iter()
+            .map(|entry| entry["body"].as_str().unwrap_or_default().chars().count())
+            .sum();
+        (entries.len(), chars)
+    }
+
+    // The call a caller that says nothing makes, first and deliberately:
+    // it is the one the unbounded server also answers, so this assertion
+    // is the one that reports the defect as a number rather than as a
+    // refused parameter.
+    let defaulted = served
+        .ok("lookup_flag", json!({ "name": "widgetctl", "flag": "-z" }))
+        .await?;
+    let (_, default_chars) = weigh(&defaulted);
+    assert!(
+        default_chars <= 8_000,
+        "the default budget was exceeded: {default_chars} chars of body in one \
+         flag lookup"
+    );
+    assert_eq!(defaulted["max_chars"], json!(8_000), "{defaulted}");
+    assert_eq!(defaulted["truncated"], json!(true), "{defaulted}");
+    assert!(
+        defaulted["omitted_matches"].as_u64().unwrap_or(0) > 0,
+        "entries were dropped and not counted: {defaulted}"
+    );
+
+    // The ceiling, to establish there was something here to bound.
+    let whole = served
+        .ok(
+            "lookup_flag",
+            json!({ "name": "widgetctl", "flag": "-z", "max_chars": 40_000 }),
+        )
+        .await?;
+    let (all_entries, all_chars) = weigh(&whole);
+    assert!(
+        all_entries >= 20 && all_chars > 8_000,
+        "the fixture does not exceed the default budget: {all_entries} entries, {all_chars} chars"
+    );
+    assert_eq!(whole["omitted_matches"], json!(0), "{whole}");
+    assert_eq!(whole["truncated"], json!(false), "{whole}");
+    assert_eq!(whole["max_chars"], json!(40_000), "{whole}");
+
+    // Asked for less than the floor. The clamp applies and is reported, so
+    // a caller can tell its own budget from the server's (§26.5).
+    let floored = served
+        .ok(
+            "lookup_flag",
+            json!({ "name": "widgetctl", "flag": "-z", "max_chars": 1 }),
+        )
+        .await?;
+    assert_eq!(floored["max_chars"], json!(200), "{floored}");
+    let (floored_entries, floored_chars) = weigh(&floored);
+    assert!(
+        floored_chars <= 200,
+        "the floor was exceeded: {floored_chars} chars"
+    );
+    // And the one entry it had room for is still there. An empty `exact`
+    // beside `page_found: true` is how this tool says there is no such
+    // flag, and no budget may be able to say that.
+    assert_eq!(floored["page_found"], json!(true), "{floored}");
+    assert_eq!(
+        floored_entries, 1,
+        "the floor returned {floored_entries} entries: {floored}"
+    );
+    assert_eq!(floored["exact"][0]["truncated"], json!(true), "{floored}");
+    assert!(
+        floored["exact"][0]["omitted_chars"].as_u64().unwrap_or(0) > 0,
+        "an entry was cut with nothing omitted: {floored}"
+    );
+    assert_eq!(
+        floored["omitted_matches"],
+        json!(all_entries - 1),
+        "{floored}"
+    );
+
+    // An ordinary one-entry lookup is untouched by any of this: whole body,
+    // nothing omitted, nothing claiming to have been cut.
+    let ordinary = served
+        .ok("lookup_flag", json!({ "name": "tar", "flag": "-C" }))
+        .await?;
+    assert_eq!(ordinary["truncated"], json!(false), "{ordinary}");
+    assert_eq!(ordinary["omitted_matches"], json!(0), "{ordinary}");
+    assert_eq!(
+        ordinary["exact"][0]["truncated"],
+        json!(false),
+        "{ordinary}"
+    );
+    assert!(
+        ordinary["exact"][0]["body"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Change to the given directory"),
+        "{ordinary}"
+    );
+    Ok(())
+}

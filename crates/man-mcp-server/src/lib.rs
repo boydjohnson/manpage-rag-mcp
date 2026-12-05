@@ -161,7 +161,7 @@ impl ServerHandler for ManServer {
         // and a present one as the count of every option. `hasMore` carried
         // the whole signal before this and still does; what is new is that
         // a `total` that *is* present now means something.
-        let total = (!has_more).then(|| offered.len() as u32);
+        let total = (!has_more).then_some(offered.len() as u32);
         let completion = CompletionInfo::with_pagination(offered, total, has_more)
             .map_err(|error| ErrorData::internal_error(error, None))?;
         Ok(CompleteResult::new(completion))
@@ -250,9 +250,11 @@ are the versions actually installed, which is the point.
 
 Start with `search_man` when you do not know which page answers the \
 question, then `get_man_section` for the heading it points at. When you know \
-the page and the flag, `lookup_flag` is exact and cheaper than either. \
-`get_see_also` follows a page's cross references and says which of them \
-this machine actually has.
+the page and the flag, `lookup_flag` is the exact answer and usually the \
+small one — though a flag family such as `-XX` matches entries by the \
+hundred, so it takes the same `max_chars` budget `get_man_section` does and \
+reports `omitted_matches` when it spent it. `get_see_also` follows a page's \
+cross references and says which of them this machine actually has.
 
 A search hit carries a `chunk_uri` when the search named no environment. \
 Reading it as a resource returns that exact section, and the URI is worth \
