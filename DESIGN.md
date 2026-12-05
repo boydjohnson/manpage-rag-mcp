@@ -1772,7 +1772,7 @@ truncated.
 | `get_man_section` | `name`, `section?`, `headings`, `max_chars?` (default 8,000) | requested sections, available headings, `see_also`, explicit truncation flag |
 | `lookup_flag` | `name`, `section?`, `flag` | exact matching flag entries, plus near matches when there is no exact hit |
 | `get_see_also` | `name`, `section?` | `(target_name, target_section, exists_locally, one_line_summary?)` |
-| `reindex_man_pages` | `paths?`, `force?` (default incremental by mtime/hash), `environment?` | counts indexed/updated/skipped/folded/removed/dropped/failed + duration; progress notifications during long rebuilds |
+| `reindex_man_pages` | `paths?`, `force?` (default incremental by mtime/hash), `environment?`, `reports?` (default 100 per phase, clamped 1..=1000) | counts indexed/updated/skipped/folded/removed/dropped/failed + duration + the `reports` applied; phase-named progress notifications during long rebuilds (§37) |
 | `list_environments` | — | every manual this index can answer from: name, roots, `extends`, `trusted`, origin |
 | `register_environment` | `name`, `roots` | the registered environment; claims nothing until the next reindex |
 | `forget_environment` | `name` | whether there was one to forget |
@@ -3600,6 +3600,13 @@ so a caller's final reading is the real total rather than whatever the
 throttle let through. And nothing is sent at all unless the request carried a
 `progressToken`, which is both what the protocol requires and the only thing
 there would be to address a notification to.
+
+Two sentences above are now wrong, and §37 is what makes them wrong: the
+callback carries a phase-named tick rather than `(done, total)`, and the last
+tick of each *phase* goes out rather than one last tick of the pass. The
+argument in this subsection was right and the code did not implement it —
+only the consumer was throttled by the clock, while the producer strode by a
+count of files. §37.1 is the measurement.
 
 ### 11.5 Completions, which exist for the two arguments a model guesses
 
@@ -8629,3 +8636,183 @@ A `MAP_SIZE` of 4 GiB is now about seven forced passes away rather than two.
   question until some case moves.
 * The 3,844 pre-existing repeated vectors in 134 chunks, and the one chunk
   holding 3,943 passages. Both predate every pass measured here.
+
+## 37. §11.4 described a property the code did not have
+
+§11.4 is titled "Progress, throttled by time and not by count" and argues the
+case well: a stride in files "fires constantly through a run of cached pages
+and goes quiet through the slow ones, which is backwards". That was never
+implemented. The *consumer* was throttled by time, in `Progress::tick`; the
+*producer* handed it ticks on `done % 100`, a stride in files. A throttle can
+only ever remove ticks, so the one that was there could not supply the ones
+the producer never sent.
+
+This came out of driving the server over stdio rather than from an open item
+in §34.5 or §36.5, the same way §26 found its dead fields: a response read
+back against what it claims to be, rather than against a test's expectations.
+
+### 37.1 One notification in 124.6 seconds, and it arrived first
+
+A scoped pass with a `progressToken`, counting what reached the client:
+
+| | report | `duration_ms` | notifications |
+| --- | --- | --- | --- |
+| `/usr/share/man/man7` | `indexed 32`, 203 chunks | 124.6 s | **1** |
+
+The duration is this host on one run and varies widely; see §37.6. What is
+not variance is the count.
+
+The one notification said `32 of 32`, about a second in. Two causes, and the
+second is the one worth having found:
+
+* **The stride was a count.** 32 pages crosses no multiple of 100, so the
+  parse loop reported nothing at all. The host's 16,292 pages reported 162
+  times; anything shorter than 100 files reported zero. §11.4's own argument
+  applies to this unchanged.
+* **The final tick preceded the work.** `progress(total, total)` fired at the
+  end of the parse loop. The embedding happens after it — for a pass this
+  size entirely inside `semantic.commit()`, which flushes before it builds
+  trees. So the pass announced itself finished and then worked for two more
+  minutes.
+
+The second is worse than silence. §11.4 says "the last tick always goes out
+whatever the clock says, so a caller's final reading is the real total", and
+it did: the real total of the phase that costs under 1% of the pass. A caller
+watching that cannot distinguish a slow pass from a hung one, which is the
+single failure the whole mechanism exists to prevent.
+
+### 37.2 One number cannot carry three phases
+
+A pass is three kinds of work costing two orders of magnitude apart per page:
+parsing roff, embedding passages, and the one arroy tree build. `(done,
+total)` can describe any one of them and no two, which is why the slow two
+were not described.
+
+So a tick now names its phase and counts in that phase's unit — `Parse` in
+pages, `Embed` in passages, `Build` the single step — and `Strider` derives
+the stride from a target count rather than fixing it, so a pass reports about
+as often whatever its size. `commit()` is split: `flush_pending` embeds the
+tail and is reported, `commit` builds the trees. It still flushes, so
+`commit()` alone remains sufficient and a caller that skips `flush_pending`
+loses the reporting and nothing else.
+
+The reporter goes all the way into `bge::encode`'s batch loop. That is the
+finest honest granularity — inside `encode_one_batch` the batch is one
+forward pass with nothing to subdivide — and the depth is load-bearing rather
+than thorough: 567 passages is a single `flush`, so a reporter at the flush
+edge would have changed the measured case from one notification to two.
+
+### 37.3 The total had to be asked for, because it cannot be known
+
+`index_pages` reports `(finished, still_to_go)` rather than a running total.
+The delta is so the pass owns the striding and an implementation never has to
+know how often a caller wants to hear from it. The remainder is the
+interesting half: a page's passages are produced from the page, so the
+passage count of a pass is not known until its last page is parsed, and the
+pass is reporting long before that.
+
+The first attempt extrapolated it — passages so far scaled by the pages left
+— and measured as nonsense:
+
+```text
+embedding: 32 of 32 passages
+embedding: 64 of 64 passages
+embedding: 96 of 96 passages
+```
+
+Every tick reads as the end of the phase. In a single-batch pass the parse is
+already complete when embedding starts, so `pages_parsed == pages_total` and
+the extrapolation degenerates to `done`. The retriever holding the buffer
+knows the answer exactly and nothing above it does, so it reports it: the
+estimator is gone, and with it the question of how wrong it was.
+
+### 37.4 The protocol wants one sequence, and a test said so
+
+MCP requires `progress` to increase for the life of a token. Per-phase
+counters restart, so the first version sent `[(1,2), (2,2), (0,1), (1,1)]` and
+`tests/server.rs` failed with `progress went backwards` — a test written
+before any of this existed, asserting the one property the new shape broke.
+
+The phases are therefore laid end to end at the protocol boundary and nowhere
+else: each offset by what the phases before it reached, with the phase and
+its own counts in `message`, where a reader wants them anyway. `Tick` stays
+per-phase for a Rust caller. Two consequences worth stating, because both are
+visible on the wire:
+
+* **`total` grows at a flush boundary** — `2051 of 2051`, then `2115 of
+  4133` — because the later pages are not parsed yet. It briefly reads as
+  complete. This is the extrapolation's problem in a smaller place, and the
+  trade is deliberate: `progress` never moves backwards, and §37.3's
+  alternative measured worse.
+* **A phase that has begun without finishing anything sends half a unit**,
+  clamped so `progress` cannot pass its own total. Announcing the tree build
+  is the point — it is the longest step of a cold pass — and it has nothing
+  to count.
+
+### 37.5 What a caller gets now
+
+| | pages | wall clock | notifications | of them embed |
+| --- | --- | --- | --- | --- |
+| `/usr/share/man/man7` | 32 | 105.8 s | 22 | 18 |
+| `/usr/share/man/man5` | 191 | 721.0 s | **105** | **100** |
+
+man7 gets 18 rather than 100 because **the batch is the floor**: the stride
+is 599/100 = 6 passages, the encoder finishes 32 at a time, so every batch
+reports and 567 passages is 17.7 batches. The target is an upper bound, not a
+promise.
+
+man5's 100 is not the arithmetic it looks like, and the wire shows why. The
+stride is recomputed from the total known at the time, and that total grows
+with each flush (§37.4), so it is coarser later in the pass:
+
+| flush | `total` then | stride | reported | increments seen |
+| --- | --- | --- | --- | --- |
+| first | 2,051 | 21 | **65** | `+32`, then a `+3` remainder |
+| second | 4,133 then 4,236 | 42 | **35** | `+64`, with `+34`/`+39` at the edges |
+
+65 and 35 is exactly 100, but not by the arithmetic the target suggests: it
+is two differently-strided flushes, each ending on a short tick where its
+buffer ran out. The increments are the giveaway — every batch through the
+first flush, every other one through the second, because the stride doubled
+when the total did. Hitting the target on the nose here is luck, and a third
+flush would have overshot it.
+
+The parse phase shows 2 to 3 reports in both, because it is fast enough that
+§11.4's 500 ms throttle collapses it — that throttle finally doing the job it
+was written for.
+
+`reindex_man_pages` takes `reports`, clamped to `1..=1000` and echoed, the
+bargain `max_chars` already strikes (§26.5, §30.5):
+
+| asked | echoed | embed notifications |
+| --- | --- | --- |
+| 5 | 5 | 6 |
+| omitted | 100 | 18 |
+| 100000 | **1000** | 18 |
+
+The last row is the one to read. The clamp is in the response rather than
+inferred from the silence, and the batch floor accounts for the rest: a
+caller who asks for a hundred thousand reports is told the server will send
+at most a thousand, and receives eighteen.
+
+### 37.6 Not settled
+
+* **None of the wall clocks here is a baseline.** The same 32-page pass
+  measured 124.6 s, then 105.2 s and 105.8 s, then 80 s three times in a
+  row, on one host and one backend across a change that only added
+  reporting. The spread is a third of the figure and the change cannot
+  account for any of it, so these numbers are good for counting
+  notifications and worthless for comparing passes. §32's checkpoint series
+  is the instrument that would settle it; §37.1's 124.6 s should be read as
+  "two minutes", not as a measurement.
+* Whether `total` growing at a flush boundary is worth avoiding. Counting
+  passages for the whole pass up front would cost a second parse of every
+  page, to make a progress bar monotonic in its total as well as in its
+  count. Probably not worth it, but the parse has never been timed apart
+  from the pass that contains it, so it has not been priced at all.
+* The embed floor is `BATCH` in `bge.rs`, which is 32 and chosen for the
+  encoder rather than for reporting. Nothing has asked whether the two want
+  the same number.
+* `reports` is per phase, so a caller asking for 100 can receive 300. The
+  alternative is a budget split across phases by cost, which needs a cost
+  model the pass does not have until it is over.

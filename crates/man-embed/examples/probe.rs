@@ -334,7 +334,7 @@ fn run() -> anyhow::Result<()> {
             continue;
         }
         let mine = embedder
-            .embed_passages(&texts)?
+            .embed_passages(&texts, &mut |_, _| {})?
             .iter()
             .map(|vector| cosine(&question, vector))
             .fold(f32::MIN, f32::max);
@@ -389,7 +389,7 @@ fn run() -> anyhow::Result<()> {
         let page = parser.parse_group(group)?;
         let passages = man_embed::passages(&page);
         let texts: Vec<String> = passages.iter().map(|p| p.text.clone()).collect();
-        let vectors = embedder.embed_passages(&texts)?;
+        let vectors = embedder.embed_passages(&texts, &mut |_, _| {})?;
         let (best, today) = vectors
             .iter()
             .enumerate()
@@ -411,7 +411,7 @@ fn run() -> anyhow::Result<()> {
         // The two expansions, appended to the passage that is already best.
         let asked_text = format!("{} {}", texts[best], case.asked);
         let oracle_text = format!("{} {}", texts[best], case.query);
-        let expanded = embedder.embed_passages(&[asked_text, oracle_text])?;
+        let expanded = embedder.embed_passages(&[asked_text, oracle_text], &mut |_, _| {})?;
         let asked = cosine(&question, &expanded[0]);
         let oracle = cosine(&question, &expanded[1]);
 

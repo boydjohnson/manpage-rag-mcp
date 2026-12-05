@@ -106,7 +106,7 @@ impl Served {
 
         let mut index = ManIndex::open(temp.path().join("index"))?;
         let request = ReindexRequest::new().over(vec![root.clone()]);
-        index.reindex(&request, &mut |_, _| {})?;
+        index.reindex(&request, &mut |_| {})?;
 
         // No semantic store: see the note at the top of this file.
         let index = Index::new(index, temp.path().to_path_buf(), None);
@@ -1384,8 +1384,8 @@ async fn a_reindex_reports_progress_to_a_caller_that_asked_for_it() -> anyhow::R
 
     use rmcp::model::{ProgressNotificationParam, RequestParamsMeta};
 
-    /// `(progress, total)` from one notification.
-    type Tick = (f64, Option<f64>);
+    /// `(progress, total, message)` from one notification.
+    type Tick = (f64, Option<f64>, Option<String>);
 
     /// A client that keeps the progress notifications it is sent.
     #[derive(Clone, Default)]
@@ -1397,10 +1397,11 @@ async fn a_reindex_reports_progress_to_a_caller_that_asked_for_it() -> anyhow::R
             notification: ProgressNotificationParam,
             _context: rmcp::service::NotificationContext<rmcp::RoleClient>,
         ) {
-            self.0
-                .lock()
-                .unwrap()
-                .push((notification.progress, notification.total));
+            self.0.lock().unwrap().push((
+                notification.progress,
+                notification.total,
+                notification.message,
+            ));
         }
     }
 
@@ -1442,7 +1443,7 @@ async fn a_reindex_reports_progress_to_a_caller_that_asked_for_it() -> anyhow::R
     );
     // The last tick is the real total, whatever the throttle let through
     // before it: a caller's final reading has to be the finished one.
-    let (progress, total) = *seen.last().expect("at least one tick");
+    let (progress, total, _) = seen.last().expect("at least one tick").clone();
     assert_eq!(
         Some(progress),
         total,
@@ -1451,6 +1452,75 @@ async fn a_reindex_reports_progress_to_a_caller_that_asked_for_it() -> anyhow::R
     assert!(
         seen.windows(2).all(|pair| pair[0].0 <= pair[1].0),
         "progress went backwards: {seen:?}"
+    );
+
+    // A pass is several phases costing wildly different amounts, and the
+    // one number the protocol allows cannot say which is running. The
+    // message can, and that is the difference between "slow" and "hung".
+    let messages: Vec<String> = seen.iter().filter_map(|tick| tick.2.clone()).collect();
+    assert_eq!(
+        messages.len(),
+        seen.len(),
+        "a progress notification arrived with no message: {seen:?}"
+    );
+    assert!(
+        messages.iter().any(|message| message.contains("parsing")),
+        "no notification named the parse phase: {messages:?}"
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.contains("building the vector index")),
+        "the longest step of a first index was never named: {messages:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_progress_granularity_is_the_callers_to_set_and_is_echoed() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let root = served.root.to_string_lossy().into_owned();
+
+    // Unasked, it is the server's default, and saying which is the point:
+    // a caller cannot otherwise tell what granularity it got.
+    let default = served
+        .ok("reindex_man_pages", json!({ "paths": [root.clone()] }))
+        .await?;
+    assert_eq!(
+        default["reports"],
+        json!(man_index::progress::DEFAULT_REPORTS),
+        "{default}"
+    );
+
+    // Asked for, it is honoured.
+    let asked = served
+        .ok(
+            "reindex_man_pages",
+            json!({ "paths": [root.clone()], "reports": 7 }),
+        )
+        .await?;
+    assert_eq!(asked["reports"], json!(7), "{asked}");
+
+    // Clamped at both ends rather than refused, and the clamp is in the
+    // response. A caller that asked for a notification per page of a large
+    // manual learns here that it will not get one.
+    let high = served
+        .ok(
+            "reindex_man_pages",
+            json!({ "paths": [root.clone()], "reports": 100_000 }),
+        )
+        .await?;
+    assert_eq!(high["reports"], json!(1_000), "{high}");
+    let low = served
+        .ok(
+            "reindex_man_pages",
+            json!({ "paths": [root], "reports": 0 }),
+        )
+        .await?;
+    assert_eq!(
+        low["reports"],
+        json!(1),
+        "zero reports would be a pass nobody can watch: {low}"
     );
     Ok(())
 }

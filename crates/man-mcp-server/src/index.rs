@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use man_index::ManIndex;
+use man_index::progress::{Phase, Tick};
 use rmcp::ErrorData;
 
 /// A shared handle to the index.
@@ -97,20 +98,18 @@ impl Index {
     ///
     /// The reporter is a plain `FnMut` the closure can call from the blocking
     /// pool, because that is the shape `ManIndex::reindex` already takes. It
-    /// is given `(done, total)` and never blocks: dropping a tick is better
+    /// is given a [`Tick`] and never blocks: dropping a tick is better
     /// than making the work wait on a client that is not reading.
     pub async fn with_progress<T, F>(&self, report: Progress, work: F) -> Result<T, ErrorData>
     where
-        F: FnOnce(&mut ManIndex, &mut dyn FnMut(usize, usize)) -> man_index::Result<T>
-            + Send
-            + 'static,
+        F: FnOnce(&mut ManIndex, &mut dyn FnMut(&Tick)) -> man_index::Result<T> + Send + 'static,
         T: Send + 'static,
     {
         let inner = Arc::clone(&self.inner);
         let joined = tokio::task::spawn_blocking(move || {
             let mut index = inner.lock().map_err(|_| Self::poisoned())?;
             let mut report = report;
-            work(&mut index, &mut |done, total| report.tick(done, total)).map_err(into_error)
+            work(&mut index, &mut |tick| report.tick(tick)).map_err(into_error)
         })
         .await;
         Self::joined(joined)
@@ -163,8 +162,14 @@ impl Index {
 /// is still alive, at a rate that does not depend on what it happens to be
 /// doing.
 pub struct Progress {
-    sender: Option<tokio::sync::mpsc::UnboundedSender<(usize, usize)>>,
+    sender: Option<tokio::sync::mpsc::UnboundedSender<Tick>>,
     last: std::time::Instant,
+    /// Which phase the last tick belonged to, so a change of phase is
+    /// never throttled away. A caller that hears `embedding` begin knows
+    /// the pass has reached the part that takes the time; learning it half
+    /// a second late is fine, and not learning it at all is the defect
+    /// this whole path exists to fix.
+    phase: Option<Phase>,
 }
 
 /// How often a tick may be sent.
@@ -172,12 +177,13 @@ const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_millis(
 
 impl Progress {
     /// A reporter that forwards to `sender`.
-    pub fn to(sender: tokio::sync::mpsc::UnboundedSender<(usize, usize)>) -> Self {
+    pub fn to(sender: tokio::sync::mpsc::UnboundedSender<Tick>) -> Self {
         Self {
             sender: Some(sender),
             // Far enough back that the first tick always goes out: a caller
             // should hear that the walk has started, not just that it ended.
             last: std::time::Instant::now() - PROGRESS_INTERVAL,
+            phase: None,
         }
     }
 
@@ -187,24 +193,27 @@ impl Progress {
         Self {
             sender: None,
             last: std::time::Instant::now(),
+            phase: None,
         }
     }
 
-    fn tick(&mut self, done: usize, total: usize) {
+    fn tick(&mut self, tick: &Tick) {
         let Some(sender) = &self.sender else {
             return;
         };
-        // The last tick always goes, whatever the clock says, so a caller's
-        // final reading is the real total and not whatever the throttle let
-        // through.
-        let finished = done >= total;
-        if !finished && self.last.elapsed() < PROGRESS_INTERVAL {
+        // A phase's last tick always goes, whatever the clock says, so a
+        // caller's final reading of each phase is the real total and not
+        // whatever the throttle let through.
+        let finished = tick.total.is_some_and(|total| tick.done >= total);
+        let changed_phase = self.phase != Some(tick.phase);
+        if !finished && !changed_phase && self.last.elapsed() < PROGRESS_INTERVAL {
             return;
         }
         self.last = std::time::Instant::now();
+        self.phase = Some(tick.phase);
         // A closed channel means the forwarding task is gone, which is not
         // the walk's problem.
-        let _ = sender.send((done, total));
+        let _ = sender.send(*tick);
     }
 }
 

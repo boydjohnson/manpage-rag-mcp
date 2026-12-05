@@ -95,7 +95,7 @@ async fn main() -> anyhow::Result<()> {
 
     let temp = tempfile::tempdir()?;
     let mut index = ManIndex::open(temp.path().join("index"))?;
-    let report = index.reindex(&ReindexRequest::new().over(roots), &mut |_, _| {})?;
+    let report = index.reindex(&ReindexRequest::new().over(roots), &mut |_| {})?;
     eprintln!(
         "indexed {} pages in {} ms, {} failed",
         report.indexed, report.duration_ms, report.failed

@@ -22,7 +22,28 @@ pub use store::{Audit, VectorStore};
 /// throws away the one hint the model is trained to use.
 pub trait Embedder: Send + Sync {
     /// Embed documentation. Order of the output matches the input.
-    fn embed_passages(&self, texts: &[String]) -> Result<Vec<Vec<f32>>>;
+    ///
+    /// `embedded` is called with two numbers: the texts finished since the
+    /// last call, and how many of `texts` are still to go. The second is
+    /// what lets a caller state a total instead of guessing one — this call
+    /// knows exactly how much work it was given, and nothing outside it
+    /// does. It is called as often as the implementation can honestly say
+    /// it has finished some, which for a batching encoder is once a batch.
+    /// This is the innermost point at which a reindex can be observed, and
+    /// therefore the only one that helps: a pass embedding 300 passages
+    /// does it in a single `flush`, so a reporter any further out has
+    /// nothing to say until the whole thing is over. See
+    /// `man_index::progress`.
+    ///
+    /// It is a required argument rather than a second method for the
+    /// reason `Confinement` is one argument rather than three: an
+    /// implementation that reports nothing should have to write that down.
+    /// Passing `&mut |_| {}` is how it says so.
+    fn embed_passages(
+        &self,
+        texts: &[String],
+        embedded: &mut dyn FnMut(usize, usize),
+    ) -> Result<Vec<Vec<f32>>>;
 
     /// Embed one question.
     fn embed_query(&self, text: &str) -> Result<Vec<f32>>;

@@ -62,10 +62,7 @@ impl Fixture {
             .join("models/bge-small-en-v1.5/tokenizer.json");
         let store = VectorStore::open(&temp.path().join("vectors"), BgeSmall::new(&tokenizer)?)?;
         let mut index = ManIndex::open(temp.path().join("index"))?.with_semantic(Box::new(store));
-        index.reindex(
-            &ReindexRequest::new().over(vec![root.clone()]),
-            &mut |_, _| {},
-        )?;
+        index.reindex(&ReindexRequest::new().over(vec![root.clone()]), &mut |_| {})?;
         Ok(Self {
             _temp: temp,
             root,
@@ -147,7 +144,7 @@ fn a_forced_pass_does_not_duplicate_a_vector() -> anyhow::Result<()> {
             &ReindexRequest::new()
                 .over(vec![fixture.root.clone()])
                 .forced(true),
-            &mut |_, _| {},
+            &mut |_| {},
         )?;
         assert_eq!(report.updated, 3, "pass {pass}: {report:?}");
         assert_eq!(
@@ -183,7 +180,7 @@ fn editing_a_page_replaces_its_vectors() -> anyhow::Result<()> {
     std::fs::write(fixture.root.join("man1").join("rsync.1"), &replaced)?;
     let report = fixture.index.reindex(
         &ReindexRequest::new().over(vec![fixture.root.clone()]),
-        &mut |_, _| {},
+        &mut |_| {},
     )?;
     assert_eq!(report.updated, 1, "{report:?}");
 
@@ -221,8 +218,12 @@ fn a_store_written_by_one_model_is_not_opened_with_another() -> anyhow::Result<(
     // plausible nonsense.
     struct Impostor(BgeSmall);
     impl man_embed::Embedder for Impostor {
-        fn embed_passages(&self, texts: &[String]) -> man_embed::Result<Vec<Vec<f32>>> {
-            self.0.embed_passages(texts)
+        fn embed_passages(
+            &self,
+            texts: &[String],
+            embedded: &mut dyn FnMut(usize, usize),
+        ) -> man_embed::Result<Vec<Vec<f32>>> {
+            self.0.embed_passages(texts, embedded)
         }
         fn embed_query(&self, text: &str) -> man_embed::Result<Vec<f32>> {
             self.0.embed_query(text)
@@ -257,7 +258,7 @@ fn deleting_a_page_takes_its_vectors_with_it() -> anyhow::Result<()> {
     std::fs::remove_file(fixture.root.join("man1").join("rsync.1"))?;
     let report = fixture.index.reindex(
         &ReindexRequest::new().over(vec![fixture.root.clone()]),
-        &mut |_, _| {},
+        &mut |_| {},
     )?;
     assert_eq!(report.removed, 1, "{report:?}");
 
@@ -269,5 +270,85 @@ fn deleting_a_page_takes_its_vectors_with_it() -> anyhow::Result<()> {
         !after.iter().any(|hit| hit.starts_with("rsync(1)")),
         "a vector outlived its page: {after:?}"
     );
+    Ok(())
+}
+
+/// The embedding is reported, and reported *before* the pass claims to be
+/// finished.
+///
+/// This is the regression test for the defect `man_index::progress`
+/// describes: a 32-page pass over `/usr/share/man/man7` took 124.6 seconds
+/// and sent one progress report, `32 of 32`, about a second in. The parse
+/// loop's final tick was the only one, and every passage was embedded
+/// afterwards inside `commit`. A caller was told the work was done and then
+/// waited two minutes for the response.
+///
+/// What makes it a test rather than an assertion about counts: the last
+/// tick of the pass must not be the end of the parse phase. Something has
+/// to be reported after it, because that is where the time goes.
+#[test]
+fn the_embedding_is_reported_before_the_pass_says_it_is_done() -> anyhow::Result<()> {
+    use man_index::progress::{Phase, Tick};
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("man");
+    std::fs::create_dir_all(root.join("man1"))?;
+    for (name, source) in [("rsync.1", RSYNC), ("chmod.1", CHMOD), ("ls.1", LS)] {
+        std::fs::write(root.join("man1").join(name), source)?;
+    }
+    let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("models/bge-small-en-v1.5/tokenizer.json");
+    let store = VectorStore::open(&temp.path().join("vectors"), BgeSmall::new(&tokenizer)?)?;
+    let mut index = ManIndex::open(temp.path().join("index"))?.with_semantic(Box::new(store));
+
+    let mut ticks: Vec<Tick> = Vec::new();
+    index.reindex(&ReindexRequest::new().over(vec![root]), &mut |tick| {
+        ticks.push(*tick)
+    })?;
+
+    let embed: Vec<&Tick> = ticks
+        .iter()
+        .filter(|tick| tick.phase == Phase::Embed)
+        .collect();
+    assert!(
+        !embed.is_empty(),
+        "the phase a pass spends its time in reported nothing: {ticks:?}"
+    );
+    assert!(
+        embed.iter().all(|tick| tick.done > 0),
+        "an embed tick counted no passages: {embed:?}"
+    );
+
+    // Exact by the end: while the pass is running the total is extrapolated
+    // from the pages parsed so far, but once everything is embedded the
+    // count is the count.
+    let last_embed = embed.last().expect("checked above");
+    assert_eq!(
+        Some(last_embed.done),
+        last_embed.total,
+        "the last embed tick should state the total it reached"
+    );
+
+    // And the ordering that is the whole point.
+    let last_parse = ticks
+        .iter()
+        .rposition(|tick| tick.phase == Phase::Parse)
+        .expect("the parse phase reported");
+    assert!(
+        last_parse < ticks.len() - 1,
+        "the parse phase's last tick was the last thing the pass said, \
+         which is the defect: everything slow happens after it"
+    );
+    let first_embed = ticks
+        .iter()
+        .position(|tick| tick.phase == Phase::Embed)
+        .expect("checked above");
+    let first_build = ticks.iter().position(|tick| tick.phase == Phase::Build);
+    if let Some(first_build) = first_build {
+        assert!(
+            first_embed < first_build,
+            "the trees were announced before the passages were embedded"
+        );
+    }
     Ok(())
 }

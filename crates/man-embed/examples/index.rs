@@ -423,9 +423,17 @@ fn build(dir: &str, scope: Option<&str>, force: bool) -> anyhow::Result<()> {
         None => ReindexRequest::new(),
     }
     .forced(force);
-    let report = index.reindex(&request, &mut |done, total| {
-        if done % 2000 == 0 || done == total {
-            eprintln!("  {done}/{total}  {:.0}s", started.elapsed().as_secs_f64());
+    let report = index.reindex(&request, &mut |tick| {
+        let elapsed = started.elapsed().as_secs_f64();
+        match tick.total {
+            Some(total) => {
+                eprintln!(
+                    "  {} {}/{total}  {elapsed:.0}s",
+                    tick.phase.label(),
+                    tick.done
+                )
+            }
+            None => eprintln!("  {} {}  {elapsed:.0}s", tick.phase.label(), tick.done),
         }
     })?;
     println!("\n=== reindex in {:?}", started.elapsed());
