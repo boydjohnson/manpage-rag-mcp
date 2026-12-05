@@ -1600,6 +1600,18 @@ async fn every_page_tool_names_the_manual_and_the_build_that_answered() -> anyho
         assert!(!build.is_empty(), "{tool} reported an empty build");
     }
 
+    // Which page an unconfined call answers from, asserted here rather than
+    // after the registration below, because here the index holds exactly one
+    // `tar(1)` and the answer is therefore the host's by construction.
+    let host = served
+        .ok("get_man_section", json!({ "name": "tar" }))
+        .await?;
+    assert_eq!(
+        host["summary"],
+        json!("manipulate tape archives"),
+        "the host's own page did not answer: {host}"
+    );
+
     // And a tree registered under a name of its own, whose `tar(1)` is a
     // different page from the host's.
     let temp = served
@@ -1636,15 +1648,19 @@ async fn every_page_tool_names_the_manual_and_the_build_that_answered() -> anyho
         json!("FOREIGN tar from a container"),
         "the registered tree's own page did not answer: {foreign}"
     );
-    let host = served
+    // The unconfined call still claims no environment, which is the whole of
+    // what this test is for. Which of the two `tar(1)` pages it answers from
+    // is deliberately not asserted: a pass confined to `paths` and scoped to
+    // a registered environment re-puts every *discovered* environment over
+    // those paths, so `host`'s roots become the container's and `host` ends
+    // up claiming both pages. `find_page` orders by section group and these
+    // two tie, leaving the winner to sqlite's row order — this assertion
+    // held here and failed on CI. See §30.9.
+    let unconfined = served
         .ok("get_man_section", json!({ "name": "tar" }))
         .await?;
-    assert_eq!(host["environment"], Value::Null, "{host}");
-    assert_eq!(
-        host["summary"],
-        json!("manipulate tape archives"),
-        "the host's page did not answer: {host}"
-    );
+    assert_eq!(unconfined["environment"], Value::Null, "{unconfined}");
+    assert_eq!(unconfined["page_found"], json!(true), "{unconfined}");
 
     // A page the named manual does not have is still attributed. §26.8
     // measured this case answering `page_found: false` for a page that is

@@ -6866,6 +6866,25 @@ I was asked to leave a finding standing if one was better left, and one of
   accept a reserved share inside it is a question about callers, and the one
   caller this project has measured — §26's session, driving the surface from
   the outside — was not asked.
+* **A scoped reindex re-puts the host environment over its `paths`.** Found
+  by CI, which failed an attribution test this machine passed. The test
+  registers a container tree as `elsewhere` and reindexes it with
+  `paths: [container], environment: "elsewhere"`; the unconfined
+  `get_man_section{name: "tar"}` afterwards answered from the *container's*
+  page, with `environment: null`. Probed directly: `reindex` computes
+  `discovered_roots` from `request.roots`, so a pass confined to `paths`
+  rebuilds the discovered environments over exactly those paths, and `host`'s
+  recorded roots go from `[…/man]` to `[…/attribution]`. `host` then claims
+  both `tar(1)` pages — the old claim survives because claims are replaced
+  per page and the fixture's page was not in the pass — and `find_page`
+  orders by section group, where two section-1 pages tie, leaving sqlite's
+  row order to pick. So it is not flakiness in the test so much as an
+  unspecified answer the test was reading as specified. The fix is in
+  `man-index::reindex`, which this change does not own, and the behaviour
+  predates it; `list_environments` reporting the host's roots as a container
+  tree is the part that looks worst. The test now asserts the host's own page
+  while it is the only `tar(1)` in the index, and after the registration
+  asserts only the echo, which is what it was written for.
 * **§29.5's unencoded completions.** Left standing with the argument in
   §30.2: `complete` is a file this change edits, the finding is §26.9 in the
   one path a client walks before a URI read, and the fix needs a module that
