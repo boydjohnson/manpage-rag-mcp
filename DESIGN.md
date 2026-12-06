@@ -13740,6 +13740,18 @@ the same command on an M-series laptop with the weights already present:
 | `trees.rs` | 8 passed, 6.12 s | 8 passed |
 | `weights.rs` | 2 passed | 2 passed |
 
+Those are `47684177209`'s figures, and two of them were stale within the
+hour. Merging #40 for the §52 collision brought three more lib tests and one
+more in `trees.rs`, so the run on the merged branch — `47686527334`, also
+green, 7m33s, also a cache hit with `0 fetched` — reports lib 23 and
+`trees.rs` 9 while `embed.rs` and `store.rs` stay at 7 and 9.
+
+That is §49.9.4's argument happening rather than being made. Had the guard
+pinned the counts it asserts, it would have gone red on somebody else's
+merge within an hour of being written, and the failure would have named the
+wrong thing. `-eq 0` asked the only question that stays answerable: did the
+suites run at all.
+
 Two things in that table are worth saying out loud. The runner is roughly
 twice as slow on the encoder work, which is the cost of this job and is now
 known rather than assumed. And the lib count differs by one — §53.6.
