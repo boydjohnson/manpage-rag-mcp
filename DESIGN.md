@@ -9607,7 +9607,7 @@ Not ranked above because a caller is not misled by any of them:
   accepted-and-discarded parameter one subsection after §38.5.
 
 Deliberate and documented elsewhere, not re-reported: `rerank_model: null`
-with no caller for `open_reranker` (§25.5, §29.7); the weights absent from the
+with no caller for `open_reranker` (§25.10, §30.10); the weights absent from the
 repository (§25.9); `available_headings` carrying `NAME` sixteen times on
 zshall (§30.9); clamping rather than refusing an out-of-range budget (§30.5,
 §30.8); and the mixed-`sections` and `headings` halves of §26.6 (§30.8) —
