@@ -98,6 +98,15 @@ struct Served {
 
 impl Served {
     async fn new() -> anyhow::Result<Self> {
+        Self::serving(false).await
+    }
+
+    /// The same fixture, served by a `--read-only` server.
+    async fn read_only() -> anyhow::Result<Self> {
+        Self::serving(true).await
+    }
+
+    async fn serving(read_only: bool) -> anyhow::Result<Self> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().join("man");
         std::fs::create_dir_all(root.join("man1"))?;
@@ -120,7 +129,12 @@ impl Served {
         // exists waits for a request that nothing will ever send — the two
         // halves have to be in flight at once.
         tokio::spawn(async move {
-            match ManServer::new(index).serve(server_io).await {
+            let server = if read_only {
+                ManServer::read_only(index)
+            } else {
+                ManServer::new(index)
+            };
+            match server.serve(server_io).await {
                 Ok(server) => {
                     let _ = server.waiting().await;
                 }
@@ -3528,5 +3542,88 @@ async fn a_uri_from_the_old_encoding_fails_with_the_new_spelling() -> anyhow::Re
         read.contains("## EXPORT_OK"),
         "the URI for the same heading returned something else: {read}"
     );
+    Ok(())
+}
+
+/// A published tool is paid for in the context window of every session that
+/// connects, whether or not it is ever called, and an agent asking what a
+/// flag does calls none of the three that write.
+///
+/// The assertions are what the flag promises, each one separately: the
+/// listing is the five that read, a withheld tool is *absent* rather than
+/// merely hidden, the one read among the three administrative tools is kept,
+/// and the instructions do not describe what the caller cannot reach. The
+/// last of those is the one that has caught a regression twice (§46.3).
+#[tokio::test]
+async fn a_read_only_server_withholds_the_tools_that_write() -> anyhow::Result<()> {
+    let served = Served::read_only().await?;
+    let tools = served.client.list_all_tools().await?;
+
+    let mut names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "get_man_section",
+            "get_see_also",
+            "list_environments",
+            "lookup_flag",
+            "search_man",
+        ],
+        "the read-only listing is not the five tools that read"
+    );
+
+    // `list_environments` stays. The flag's promise is that nothing is
+    // written, and listing the environments writes nothing — withholding a
+    // read would make the name a lie, and the instructions point at it.
+    assert!(
+        names.contains(&"list_environments"),
+        "a read was withheld by a flag that only promises not to write"
+    );
+
+    // Named, not merely absent from the listing. No arguments that would
+    // start work are sent: the point is that the route is gone before any
+    // of this tool's own code runs.
+    for withheld in man_mcp_server::MUTATING_TOOLS {
+        let refused = served
+            .client
+            .call_tool(CallToolRequestParams::new(withheld))
+            .await;
+        assert!(
+            refused.is_err(),
+            "{withheld} answered a read-only server: {refused:?}"
+        );
+    }
+
+    // And the instructions do not describe what the caller cannot reach.
+    let info = served.client.peer_info().expect("the server sent its info");
+    let instructions = info.instructions.as_deref().unwrap_or_default();
+    for withheld in man_mcp_server::MUTATING_TOOLS {
+        assert!(
+            !instructions.contains(withheld),
+            "the read-only instructions still name {withheld}: {instructions:?}"
+        );
+    }
+    assert!(
+        instructions.contains("search_man"),
+        "the read-only instructions lost the tool to start with: {instructions:?}"
+    );
+
+    // The default server still publishes all eight and still describes them,
+    // so neither half of the pair can be left behind by a later edit.
+    let default = Served::new().await?;
+    let all = default.client.list_all_tools().await?;
+    assert_eq!(all.len(), 8, "the default listing is not eight tools");
+    let default_info = default
+        .client
+        .peer_info()
+        .expect("the server sent its info");
+    let default_instructions = default_info.instructions.as_deref().unwrap_or_default();
+    for named in man_mcp_server::MUTATING_TOOLS {
+        assert!(
+            default_instructions.contains(named),
+            "the default instructions do not mention {named}"
+        );
+    }
     Ok(())
 }
