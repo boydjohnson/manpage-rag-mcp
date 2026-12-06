@@ -36,10 +36,10 @@
 //! * Release the claims of a page it never rewrote. `displaced` is built
 //!   during the decision phase for every page the pass *means* to rewrite,
 //!   and releasing a claim is only correct once the bytes have actually
-//!   moved. §50.4 has the narrowing.
+//!   moved. §51.4 has the narrowing.
 //! * Set the lexical environment scheme. That flag means "every live page
 //!   was written this pass, so the clause can be required", and a pass that
-//!   stopped early did not. §50.4.
+//!   stopped early did not. §51.4.
 //! * Record a recall check. §49.9.6's lesson in a different costume: a
 //!   figure measured over a corpus half-built would sit in `semantic_recall`
 //!   describing nothing anybody could reproduce.

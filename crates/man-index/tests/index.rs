@@ -2563,7 +2563,7 @@ fn withdraw_after(after: usize) -> impl Fn() -> bool {
     move || seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= after
 }
 
-/// DESIGN.md §50.3. Before this the answer was "it does not": a pass held
+/// DESIGN.md §51.3. Before this the answer was "it does not": a pass held
 /// the one mutex for 7,447 seconds whatever the caller did.
 #[test]
 fn a_withdrawn_pass_stops_early_and_says_so() -> anyhow::Result<()> {
@@ -2588,7 +2588,7 @@ fn a_withdrawn_pass_stops_early_and_says_so() -> anyhow::Result<()> {
 }
 
 /// The property that makes stopping safe rather than merely possible: what
-/// landed is real, and what did not is still on the list. §50.3.
+/// landed is real, and what did not is still on the list. §51.3.
 #[test]
 fn a_withdrawn_pass_leaves_an_index_the_next_pass_finishes() -> anyhow::Result<()> {
     let (_temp, root, mut index) = unindexed(40)?;
@@ -2630,7 +2630,7 @@ fn a_withdrawn_pass_leaves_an_index_the_next_pass_finishes() -> anyhow::Result<(
     Ok(())
 }
 
-/// §50.4. `semantic_recall` is read as a property of the corpus — §9's proxy
+/// §51.4. `semantic_recall` is read as a property of the corpus — §9's proxy
 /// was trusted for twenty sections on that reading — so a pass that walked
 /// a prefix of it must not leave a figure behind.
 #[test]

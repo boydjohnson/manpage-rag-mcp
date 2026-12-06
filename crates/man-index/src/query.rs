@@ -457,7 +457,7 @@ pub struct ReindexReport {
     /// pass finished the way any pass finishes. What it means is that the
     /// pages it did *not* reach have no fingerprint written, so the next
     /// pass picks them up — which is what every pass after the first one
-    /// does anyway. `man_index::cancel` is the argument; DESIGN.md §50 is
+    /// does anyway. `man_index::cancel` is the argument; DESIGN.md §51 is
     /// the measurement.
     ///
     /// Reported rather than returned as an error because an error would

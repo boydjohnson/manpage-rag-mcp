@@ -792,7 +792,7 @@ impl ManIndex {
         // intent and outcome are the same thing and this is never read. On a
         // withdrawn one they are not, and a report saying `indexed: 40` for
         // four written pages would be the worst kind of wrong: a number that
-        // looks like a measurement. §50.4.
+        // looks like a measurement. §51.4.
         #[derive(Clone, Copy, PartialEq)]
         enum Outcome {
             Indexed,
@@ -805,7 +805,7 @@ impl ManIndex {
         // may never reach it. Releasing the claims of a page whose bytes
         // have *not* moved yet would unclaim a page that is still correctly
         // indexed, so the list is narrowed to what the loop actually wrote
-        // before any of it is applied. §50.4.
+        // before any of it is applied. §51.4.
         let mut displaced: Vec<(usize, String)> = Vec::new();
         let mut folds: std::collections::HashMap<usize, (i64, Vec<String>)> =
             std::collections::HashMap::new();
@@ -1051,7 +1051,7 @@ impl ManIndex {
                     // the end of the next one. The flush itself cannot be
                     // interrupted: `index_pages` takes a reporter and not a
                     // predicate, and widening that reaches into every
-                    // implementation of the trait. §50.7.
+                    // implementation of the trait. §51.7.
                     if cancel.cancelled() {
                         stopped = true;
                     }
@@ -1238,7 +1238,7 @@ impl ManIndex {
         // Not on a withdrawn pass. The figure is read as a property of the
         // corpus — §9's proxy was trusted for twenty sections on exactly
         // that reading — and one measured over a corpus half-written would
-        // describe a forest nobody can rebuild. §50.4.
+        // describe a forest nobody can rebuild. §51.4.
         if report.indexed + report.updated + report.removed > 0 && !stopped {
             report.semantic_recall = self.semantic.recall_check(RECALL_PROBES, RECALL_WINDOW)?;
             if let Some(check) = report.semantic_recall {
@@ -1276,7 +1276,7 @@ impl ManIndex {
         // pass that stopped early wrote a prefix of them. Without this a
         // cancelled first pass would set it — nothing skipped, nothing
         // scoped — and the clause would be required against documents that
-        // have no label at all. §50.4.
+        // have no label at all. §51.4.
         if !scoped && report.skipped == 0 && !stopped && self.lexical.can_confine() {
             self.meta.set_meta(LEXICAL_SCHEME, LEXICAL_ENV_SCHEME)?;
             self.lexical.set_confining(true);

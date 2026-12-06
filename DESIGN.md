@@ -13098,7 +13098,7 @@ over here.
   fixes. A rerun of `critique2.md`'s probe against `819ebb7` would cost one
   invocation and settle §49.2's third column; nothing has requested it.
 
-## 50. The token was in the argument list the whole time, and reading it turned three counts into claims about intent
+## 51. The token was in the argument list the whole time, and reading it turned three counts into claims about intent
 
 §49.3 named this and did not fix it: "a reindex holds the lock for hours,
 and the token that would stop it is already in the argument list". Both
@@ -13107,15 +13107,15 @@ in its §1 — and they are the only two findings in §49 that a user can hit
 without reading any of this file. This is the fix, and the interesting part
 is not the cancellation.
 
-### 50.1 What was driven
+### 51.1 What was driven
 
 `cargo test -p man-index --test index`, 56 cases, on `fbedb88` plus this
 change. No wall clock here is a measurement: the suite's fixtures are 12 and
 40 generated pages, and the figure that matters — §3.7.3's 7,447 seconds for
 the host's own manual — is the one this section is about and the one it did
-not re-run. What was checked is behaviour, in the four tests §50.6 lists.
+not re-run. What was checked is behaviour, in the four tests §51.6 lists.
 
-### 50.2 The shape, and why it is not rmcp's token
+### 51.2 The shape, and why it is not rmcp's token
 
 rmcp puts a `CancellationToken` on `RequestContext`, cancels it on
 `notifications/cancelled` and on a dropped connection, and
@@ -13148,7 +13148,7 @@ It is a required third argument rather than an `Option`, for the reason
 arguments: "adding an axis is a change every retriever has to look at". That
 cost twenty call sites, which is the price of the property.
 
-### 50.3 Where it is asked, and the floor that is left
+### 51.3 Where it is asked, and the floor that is left
 
 Three places, all of which the pass already stopped at to report:
 
@@ -13164,16 +13164,16 @@ buffered, build the trees, sweep what it removed, rebuild the facets — so
 what landed is committed and searchable, and every page it never reached has
 no fingerprint written. That state is not a new one to reason about: it is an
 incremental pass that did less, which is what every pass after the first one
-is. §50.6's second test is that property.
+is. §51.6's second test is that property.
 
 The floor is one embed flush. `SemanticIndex::index_pages` takes a reporter
 and not a predicate, so a flush cannot be interrupted part-done; widening
-that reaches every implementation of the trait, and §50.7 leaves it open.
+that reaches every implementation of the trait, and §51.7 leaves it open.
 What this buys against 7,447 seconds is a stop inside one batch of 500
 pages rather than at the end of the pass, which is the difference the two
 reviews asked for.
 
-### 50.4 The three counts were about intent, and a stopped pass made that visible
+### 51.4 The three counts were about intent, and a stopped pass made that visible
 
 The defect this section is actually worth recording. `report.indexed`,
 `report.updated` and `report.folded` are incremented in the *decision*
@@ -13214,7 +13214,7 @@ And one that is a number rather than an answer: `semantic_recall` is read as
 a property of the corpus — §9's proxy was trusted for twenty sections on
 exactly that reading, until §49.9.6 — so a withdrawn pass records none.
 
-### 50.5 What is published
+### 51.5 What is published
 
 `cancelled: bool` on `ReindexReport` and on `reindex_man_pages`'s output,
 rather than an `Err`. An error would throw away counts that are now correct,
@@ -13225,13 +13225,13 @@ is the argument for not spending a protocol error on it; the caller that
 cancelled on a timeout and then reads `man://index/stats` is the one this
 field is for.
 
-### 50.6 The tests
+### 51.6 The tests
 
 Four, in `crates/man-index/tests/index.rs`, over a generated tree so the
 corpus is the subject rather than a fixture's prose:
 
 * `a_withdrawn_pass_stops_early_and_says_so` — `cancelled` true, and fewer
-  than 40 pages written. This is the test that found §50.4.
+  than 40 pages written. This is the test that found §51.4.
 * `a_withdrawn_pass_leaves_an_index_the_next_pass_finishes` — `stats().pages`
   equals what the report claims, then an ordinary incremental pass brings
   the corpus to 40 and skips on their fingerprints exactly the pages the
@@ -13245,9 +13245,9 @@ having: `the_answer_is_read_every_time_rather_than_once`, because a `Cancel`
 that cached its first answer would run the pass to the end and pass every
 other test here.
 
-### 50.7 Not settled
+### 51.7 Not settled
 
-* **A flush cannot be interrupted.** §50.3's floor. `index_pages` takes a
+* **A flush cannot be interrupted.** §51.3's floor. `index_pages` takes a
   reporter, not a predicate, and the honest fix changes
   `semantic::SemanticIndex` for every implementation. Whether a 500-page
   batch is a short enough stop is unmeasured on the real corpus, which is
@@ -13276,11 +13276,21 @@ other test here.
   tree with a broken page reports it in both. Pre-existing, unrelated to
   cancellation, and a one-line change nobody has priced against the figures
   in §10 and §36 that were measured with it.
-* **The section number was checked and is still a race.** §45.5 asked for a
-  check of `origin/main`'s highest `## N` and nobody wrote it; §44.7 is the
-  first collision and §49's renumber was the third. This section ran the
-  check — across every remote branch, not just `main` — and found 49 on
-  three refs, of which `claude/release-dry-run-fixes` holds an *unmerged*
-  `## 49` that already collides with the one on `main`. So 50 was free when
-  this was written and is contested now, which is the fourth instance and
-  the first concurrent one. The two-line check is still not written.
+* **The section number was checked, twice, and still collided.** This is the
+  fifth instance of what §44.7 recorded and §45.5 specified a two-line fix
+  for, and the first where both branches ran a check and both were right
+  when they ran it. The check here was wider than §45.5 asked for — every
+  remote ref, not just `main` — and found 49 on three of them, including an
+  unmerged `## 49` on `claude/release-dry-run-fixes`. So this section was
+  written as 50. That branch then renumbered itself to 50 and merged, and
+  this section became 51 after the fact.
+
+  What that settles is that §45.5's fix is not sufficient and never was.
+  A snapshot cannot see a sibling's unmerged section, and widening it to
+  every remote ref does not help when the sibling merges in between — which
+  is the case that actually happened, twice, in one afternoon. The number is
+  a claim on shared state with no reservation and no verification, and the
+  thing that would work is a CI check on the pull request that fails when
+  the branch's highest `## N` is not greater than `main`'s. That is still
+  not written, and it is now the only item in this file whose cost is
+  measured in sections renumbered: §44, §45, §49, and this one twice.
