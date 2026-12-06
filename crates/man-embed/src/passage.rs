@@ -3,7 +3,9 @@
 //! A chunk is the wrong unit to embed. `tar(1)`'s `OPTIONS` is 25 KB and names
 //! 127 flags; one vector for all of it answers no question well. So the
 //! granularity is finer than a chunk, and every passage records the chunk it
-//! came from, because that is the id space fusion compares.
+//! came from, because that is the id space fusion compares — and, where it
+//! was built from one flag, the entry it came from, because that is the
+//! question the vector actually answers (DESIGN.md §52).
 
 use man_parser::ManPage;
 
@@ -56,6 +58,17 @@ const SKIP: &[&str] = &[
 pub struct Passage {
     /// The chunk a hit on this passage resolves to.
     pub chunk_id: String,
+    /// The flag entry this passage covers, for the passages that cover one.
+    ///
+    /// Recorded beside the chunk and not in place of it: the chunk is still
+    /// what a hit resolves to. This says which of a chunk's 127 entries the
+    /// vector was built from, which is a thing the store can hand back and
+    /// could not before.
+    ///
+    /// `None` for a window over prose. A window belongs to no entry — that
+    /// is what makes it a window — and claiming the nearest one would be a
+    /// guess dressed as an attribution.
+    pub entry_id: Option<String>,
     pub text: String,
 }
 
@@ -81,6 +94,7 @@ pub fn passages(page: &ManPage) -> Vec<Passage> {
             for window in windows(&chunk.body) {
                 out.push(Passage {
                     chunk_id: chunk.chunk_id.clone(),
+                    entry_id: None,
                     text: format!("{context}{window}"),
                 });
             }
@@ -104,6 +118,7 @@ pub fn passages(page: &ManPage) -> Vec<Passage> {
                 for window in windows(&entry.body) {
                     out.push(Passage {
                         chunk_id: chunk.chunk_id.clone(),
+                        entry_id: Some(entry.entry_id.clone()),
                         text: format!("{context}{term} — {window}"),
                     });
                 }
@@ -111,6 +126,7 @@ pub fn passages(page: &ManPage) -> Vec<Passage> {
                     // A flag with no prose is still worth finding by name.
                     out.push(Passage {
                         chunk_id: chunk.chunk_id.clone(),
+                        entry_id: Some(entry.entry_id.clone()),
                         text: format!("{context}{term}"),
                     });
                 }
@@ -302,6 +318,39 @@ mod tests {
         let cut = windows(&body);
         assert!(cut.len() > 1);
         assert!(cut.iter().all(|w| !w.is_empty()));
+    }
+
+    #[test]
+    fn a_flag_passage_names_the_entry_it_was_built_from() {
+        let page = page(
+            ".TH PROBE 1\n.SH DESCRIPTION\nIt does a thing.\n.SH OPTIONS\n.TP\n.B \\-\\-bwlimit\nLimit socket I/O bandwidth.\n",
+        );
+        let found = passages(&page);
+        let entries: Vec<&Passage> = found
+            .iter()
+            .filter(|passage| passage.entry_id.is_some())
+            .collect();
+        assert_eq!(entries.len(), 1, "{found:#?}");
+
+        // The id is the entry's own, so a hit on this vector can be
+        // attributed to the flag it documents rather than to the 8 KB
+        // section the flag happens to live in.
+        let chunk = page
+            .chunk("OPTIONS")
+            .expect("the page has an OPTIONS chunk");
+        let entry = &chunk.flag_entries[0];
+        assert_eq!(
+            entries[0].entry_id.as_deref(),
+            Some(entry.entry_id.as_str())
+        );
+        assert_eq!(entries[0].chunk_id, chunk.chunk_id);
+
+        // A window over prose belongs to no entry, and says so.
+        let prose = found
+            .iter()
+            .find(|passage| passage.text.contains("does a thing"))
+            .expect("the DESCRIPTION window");
+        assert_eq!(prose.entry_id, None);
     }
 
     #[test]

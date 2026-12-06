@@ -47,6 +47,19 @@ pub struct Fields {
     /// correctly; the next full reindex writes the field and turns the
     /// clause on.
     pub environments: Option<tantivy::schema::Field>,
+    /// Which flag entry this document is, for the documents that are one.
+    ///
+    /// Stored and not indexed: nothing queries it, and the one thing that
+    /// reads it is the hit being assembled. Empty on a chunk document,
+    /// which is how a hit says the chunk itself matched rather than one of
+    /// its entries.
+    ///
+    /// `None` for an index written before the field existed, for the reason
+    /// [`Fields::environments`] gives: the schema lives in the directory,
+    /// so the field cannot be added to an index in place. Such an index
+    /// keeps answering and reports no matched entry; the next full reindex
+    /// writes the field.
+    pub entry_id: Option<tantivy::schema::Field>,
 }
 
 /// Build the schema and its field handles.
@@ -64,6 +77,7 @@ pub fn build() -> (Schema, Fields) {
     let body = builder.add_text_field("body", TEXT);
     let summary = builder.add_text_field("summary", TEXT);
     let environments = builder.add_text_field("environments", STRING);
+    let entry_id = builder.add_text_field("entry_id", STORED);
 
     let schema = builder.build();
     let fields = Fields {
@@ -78,6 +92,7 @@ pub fn build() -> (Schema, Fields) {
         body,
         summary,
         environments: Some(environments),
+        entry_id: Some(entry_id),
     };
     (schema, fields)
 }
@@ -96,5 +111,49 @@ pub fn fields_of(schema: &Schema) -> Result<Fields, tantivy::TantivyError> {
         body: schema.get_field("body")?,
         summary: schema.get_field("summary")?,
         environments: schema.get_field("environments").ok(),
+        entry_id: schema.get_field("entry_id").ok(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The schema as it stood before `entry_id`, which is what an index
+    /// written then still carries: a tantivy directory holds its own schema
+    /// and [`Index::open`] uses the one it finds.
+    fn without_entry_id() -> Schema {
+        let mut builder: SchemaBuilder = Schema::builder();
+        builder.add_text_field("chunk_id", STRING | STORED);
+        builder.add_text_field("page_name", TEXT);
+        builder.add_text_field("page_name_exact", STRING);
+        builder.add_text_field("section", STRING);
+        builder.add_u64_field("section_group", INDEXED | FAST);
+        builder.add_text_field("heading", STRING);
+        builder.add_text_field("flags", STRING);
+        builder.add_text_field("entry_flags", STRING);
+        builder.add_text_field("body", TEXT);
+        builder.add_text_field("summary", TEXT);
+        builder.add_text_field("environments", STRING);
+        builder.build()
+    }
+
+    #[test]
+    fn an_index_written_before_entry_id_still_resolves() {
+        // Resolving has to succeed and report the field absent, not fail.
+        // Refusing to open a perfectly good index over a field it does not
+        // need would be the worse failure, and the absence is what makes a
+        // hit from such an index report no matched entry rather than a
+        // wrong one.
+        let fields = fields_of(&without_entry_id()).expect("an older schema still resolves");
+        assert!(fields.entry_id.is_none());
+        assert!(fields.environments.is_some());
+    }
+
+    #[test]
+    fn the_schema_this_version_builds_carries_both() {
+        let (_, fields) = build();
+        assert!(fields.entry_id.is_some());
+        assert!(fields.environments.is_some());
+    }
 }

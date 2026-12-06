@@ -124,6 +124,38 @@ pub struct SearchHit {
     pub flags: Vec<String>,
     pub score: f32,
     pub snippet: String,
+    /// Which flag entry inside the chunk the retrievers matched, when they
+    /// matched one.
+    ///
+    /// Both halves of this index work at a finer granularity than the hit
+    /// they return: `man-embed` embeds one vector per flag entry and the
+    /// lexical index writes one document per entry, each resolving to the
+    /// parent chunk so that fusion compares one id space (DESIGN.md §8.1,
+    /// §3.7.8). The chunk is still the hit; this says which entry won it,
+    /// which until §52 was known inside both retrievers and thrown away at
+    /// the boundary — the discard §49.4 costed, of which this is the half
+    /// it called separable.
+    ///
+    /// `None` when the chunk itself matched rather than one of its entries
+    /// — a `DESCRIPTION` window, a page-name match, a chunk with no entries
+    /// at all — and on an index written before the field existed, which
+    /// answers as it always did.
+    pub matched_entry: Option<MatchedEntry>,
+}
+
+/// The flag entry a [`SearchHit`] was won by.
+///
+/// Deliberately not a [`FlagMatch`]: that carries the entry's whole body,
+/// and a search hit is "deliberately small" by the same reasoning that
+/// keeps prose out of the rest of it. The term is what names the flag; the
+/// body is a `lookup_flag` or a section read away.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MatchedEntry {
+    pub entry_id: String,
+    /// The term line as the page wrote it, e.g. `-R, -r`.
+    pub term: String,
+    /// Every flag spelling this entry documents.
+    pub flags: Vec<String>,
 }
 
 /// `get_man_section`.
