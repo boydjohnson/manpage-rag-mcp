@@ -9876,6 +9876,10 @@ where there is no schema to put it in.
 
 ### 39.7 What this pass did not touch
 
+> **Three of these five are settled:** the fifth by §40, which needed a
+> measurement rather than a decision, and §38.2 and §38.6 by §41. Two still
+> need one.
+
 Five of §38's findings need a decision and have none:
 
 * §38.2, the cold-index `-32602`. §38.16 argues all three candidate codes are
@@ -9896,7 +9900,9 @@ Five of §38's findings need a decision and have none:
 * The clamp constants are still written twice: once in `#[schemars(range(...))]`
   as literals and once where the clamp is applied. §38.4's fix added a fourth
   instance of that duplication rather than removing it, and folding it needs
-  a const-expression or a macro that nobody has tried here.
+  a const-expression or a macro that nobody has tried here. **Folded by §40:**
+  `schemars` 1.2.3 interpolates whatever expression `min` and `max` are given,
+  so a const path works where a literal does and no macro was needed.
 
 §38.12's three remaining smaller things, §38.15's seven matters of taste and
 the `logging`/HTTP-transport claims in §1 are also untouched.
@@ -9935,6 +9941,273 @@ the `logging`/HTTP-transport claims in §1 are also untouched.
 * **None of this pass's wall clocks is a baseline,** and it took none worth
   quoting: the character counts and the before/after read sizes are the
   durable numbers, measured once each on the clone described in §38.1.
+
+## 40. `schemars` 1.2.3 takes a const where it takes a literal, so each clamped range is now one number
+
+§39.7's five open findings were open because each needs a decision. The fifth
+was not like the others: it needed a measurement. The clamp ranges were
+written twice — once as literals inside `#[schemars(range(min = ..., max =
+...))]` and once where `clamp` is applied — and §38.4's repair added a fourth
+instance of that pair rather than removing it. Whether it could be folded
+turned on one unverified fact, which §39.7 stated as "folding it needs a
+const-expression or a macro that nobody has tried here".
+
+It takes a const path. Nothing else was needed: no macro, no `const_format`,
+no new dependency, no change to the published schema. The four ranges are
+declared once each now, and the project's own rule — the thing which must
+agree is named once, applied to the mime constants, to `SECTION_CHARS_*` and
+in §39.2 to `fit_lists` — reaches the one place in this file that had been
+recorded as out of its reach.
+
+### 40.1 What the derive does with `min` and `max`, which is almost nothing
+
+`schemars_derive` 1.2.3 parses the nested `min`/`max` items with
+`parse_name_value_expr_handle_lit_str` (`src/attr/parse_meta.rs:108`,
+`:301`), which yields a `syn::Expr` and special-cases only a string literal.
+`add_length_or_range` (`src/attr/validation.rs:114`) then interpolates that
+expression verbatim:
+
+```rust
+schemars::_private::insert_validation_property(schema, "number", "minimum", #min);
+```
+
+and that function takes `value: impl Into<Value>`
+(`schemars-1.2.3/src/_private/mod.rs:338`). So the constraint is not
+"literal": it is "any expression in scope whose type implements
+`Into<serde_json::Value>`". `usize` does, so the constants this crate already
+had are admissible as they are, and a const *expression* would be too. The
+reason nobody knew that is that the attribute's documentation shows literals
+and the project never tried anything else, which is §38.4's own shape: there
+too the thing needed was in the same file as three copies of itself.
+
+| parameter | before | after |
+| --- | --- | --- |
+| `search_man.limit` | `range(min = 1, max = 20)` | `range(min = SEARCH_LIMIT_MIN, max = SEARCH_LIMIT_MAX)` |
+| `get_man_section.max_chars` | `range(min = 200, max = 40_000)` | `range(min = SECTION_CHARS_MIN, max = SECTION_CHARS_MAX)` |
+| `lookup_flag.max_chars` | `range(min = 200, max = 40_000)` | `range(min = SECTION_CHARS_MIN, max = SECTION_CHARS_MAX)` |
+| `reindex_man_pages.reports` | `range(min = 1, max = 1000)` | `range(min = REINDEX_REPORTS_MIN, max = REINDEX_REPORTS_MAX)` |
+
+`SECTION_CHARS_MIN` and `SECTION_CHARS_MAX` already existed and already
+bounded both clamps; the two attributes were simply not reading them.
+`SEARCH_LIMIT_MAX` and `REINDEX_REPORTS_MAX` existed too. The only new
+constants are the two floors, `SEARCH_LIMIT_MIN` and `REINDEX_REPORTS_MIN`,
+both `1`, which were bare literals at the `clamp` call sites. Neither number
+was ever in doubt; they are named so that two places can read one of them.
+
+### 40.2 The published schema is byte-identical, in both configurations
+
+The check that matters here is not that the suite passes but that no caller
+sees a difference. `tools/list` was read off a built binary over stdio —
+`initialize`, `notifications/initialized`, `tools/list`, against an empty
+index directory — before and after, and the response frame compared as
+bytes.
+
+Host `lebesgue`, Apple M1 Pro, macOS 27.2.1, `arm64`, release profile,
+baseline `9b2189f`:
+
+| binary | `cfg(have_onnx_model)` | `tools/list` frame | diff vs `9b2189f` | tests |
+| --- | --- | --- | --- | --- |
+| pre-change (debug) | unset | 29,379 chars | — (baseline) | 39, per §39.1 |
+| no-model release build | unset | 29,379 chars | **identical** | 40 passed |
+| model release build | set | 29,379 chars | **identical** | 40 passed |
+
+Eight tools, four integer parameters, and all four publish the same
+`{"minimum": …, "maximum": …, "format": "uint", "type": ["integer","null"]}`
+they published before. The profile is not a variable the derive can see, so
+the debug baseline is a fair comparand for the release dumps; it is quoted
+as the baseline because it was taken before the change, which is the property
+being tested. Its test count is §39.1's rather than this pass's: the suite
+was not run on `9b2189f` here, only probed.
+
+The branch was then rebased onto `35a60dc`, which carries §41 and #25, and
+the probe re-run: 29,379 characters again, byte-identical to the `9b2189f`
+dump. So neither of those two passes touched `tools/list` either, and the
+baseline above is still the right comparand.
+
+One operational note, because it cost a confused reading of a build log.
+§38.1's model configuration is reached in a fresh worktree by symlinking
+`crates/man-embed/models/` at the weights, and `cargo` does not notice: the
+build script's `rerun-if-changed` on a path that was absent did not fire when
+the symlinks appeared, and `cargo clean -p man-embed` did not clear the
+cached run either, so both "is absent, building without …" warnings replayed
+and the cfg stayed unset. `touch crates/man-embed/build.rs` forces it. A
+build log read without checking for the *absence* of those two warnings will
+claim a configuration it did not have.
+
+### 40.3 Moving one constant moves both sites, and the test that notices is still the one with numbers in it
+
+The fold is only worth anything if the two sites now move together. Measured
+by moving one, as a throwaway reverted immediately: `SEARCH_LIMIT_MAX` from
+20 to 25.
+
+| what | before | after the perturbation |
+| --- | --- | --- |
+| published `search_man.limit.maximum` | 20 | **25** |
+| `limit: 1000` echoed back as | 20 | **25** |
+| `the_published_schema_states_the_range_a_bound_is_clamped_to` | passes | **fails** |
+| `a_search_limit_is_clamped_rather_than_refused` | passes | **fails** |
+| `a_value_outside_a_published_range_is_clamped_to_it_rather_than_refused` | passes | **passes** |
+
+The first two rows are the point: one edit, both doors. The last row is the
+part worth saying out loud rather than leaving to be read off the table. The
+new test of §40.4 passed under a perturbation that changed a published
+bound, because it reads the bound out of `tools/list` and asserts the clamp
+agrees with it — and after the fold they agree by construction. It cannot
+see a bound that moves. What saw this one is the two tests that write the
+number 20 down: the schema pin added when §26.5 was fixed, and
+`a_search_limit_is_clamped_rather_than_refused`'s `assert_eq!(huge["limit"],
+json!(20))`. §40.4 tables the three equivalents for the other parameters.
+
+So the suite now has two kinds of assertion about these four ranges and needs
+both. The agreement tests are the ones that survive a new parameter — §39.3's
+whole lesson — and the numeric pins are the ones that notice a ceiling
+changing. A fold that let someone delete the pins because "the constant is
+the single source of truth" would leave nothing checking that the source of
+truth is the number this project decided on. The pins are not duplication to
+be folded; after the fold they are the only statements of the four numbers
+that do not read the constants, which is why §40.5's census counts the test
+copies apart from the prose ones.
+
+### 40.4 The other half of the property was tested four times and never against the schema
+
+The first draft of this section claimed that three of the four parameters
+had no test for what the clamp does, and that was wrong. Counted properly,
+the suite already asserted it:
+
+| parameter | below the floor | above the ceiling | in |
+| --- | --- | --- | --- |
+| `search_man.limit` | `0` → `1` | `1000` → `20` | `a_search_limit_is_clamped_rather_than_refused` |
+| `get_man_section.max_chars` | `1` → `200` | `1_000_000_000` → `40,000` | `a_section_budget_reaches_the_lists_beside_the_bodies` |
+| `lookup_flag.max_chars` | `1` → `200` | **nothing** | `a_flag_lookup_is_bounded_and_says_what_it_left_out` |
+| `reindex_man_pages.reports` | `0` → `1` | `100_000` → `1,000` | `the_progress_granularity_is_the_callers_to_set_and_is_echoed` |
+
+So §30.5's decision — clamp rather than refuse — was covered at seven of its
+eight ends, and the gap was `lookup_flag` above 40,000, which asked for the
+ceiling exactly and never past it. That is a thin finding and it is the whole
+of what was missing from the behaviour.
+
+What was missing from the *property* is not thin. Every one of those four
+tests states its expected value as a literal, and none of them reads the
+schema. The schema pin, `the_published_schema_states_the_range_a_bound_is_clamped_to`,
+reads the schema and never calls the tool. Between them the two halves of
+§26.5's property — the range is published, and the published range is what a
+caller gets — were asserted against the same four numbers written twice more,
+in two files, by two different tests, with nothing anywhere comparing one to
+the other. Four parameters publishing `maximum: 40000` while clamping at
+4,000 would have passed everything in the suite that mentions the schema.
+
+`a_value_outside_a_published_range_is_clamped_to_it_rather_than_refused`
+closes that: it enumerates `tools/list`, reads each integer parameter's
+published floor and ceiling, and sends a value outside each.
+
+| tool | parameter | sent | echoed field | expected |
+| --- | --- | --- | --- | --- |
+| `search_man` | `limit` | 0, then 1,001 | `limit` | the published 1, then 20 |
+| `get_man_section` | `max_chars` | 0, then 2,000,001 | `max_chars` | the published 200, then 40,000 |
+| `lookup_flag` | `max_chars` | 0, then 2,000,001 | `max_chars` | the published 200, then 40,000 |
+| `reindex_man_pages` | `reports` | 0, then 50,001 | `reports` | the published 1, then 1,000 |
+
+Nothing in it is a number: the over-the-ceiling value is `maximum * 50 + 1`,
+computed from the published bound, and the expected result is the published
+bound itself. It is §39.3's move — enumerate the surface rather than the
+instances — applied to the pair of claims instead of to one of them. It found
+no defect; all four already agree. What it adds is that they cannot stop
+agreeing silently, which is precisely the guarantee the fold in §40.1 needs,
+because after the fold the clamp and the attribute read one constant and a
+reader has to take on trust that the constant is what reaches the wire.
+
+Forty tests pass, in both configurations. The count was 39 after §39.
+
+### 40.5 Two literals folded, eight prose copies left
+
+What the fold removed, counted in `crates/man-mcp-server/src/` where the
+duplication §39.7 named lived:
+
+| number | declarations before | declarations after |
+| --- | --- | --- |
+| 20, the `limit` ceiling | `SEARCH_LIMIT_MAX`, and `max = 20` in the attribute | `SEARCH_LIMIT_MAX` |
+| 1, the `limit` floor | `min = 1` in the attribute, and `clamp(1, …)` | `SEARCH_LIMIT_MIN` |
+| 40,000 | `SECTION_CHARS_MAX`, and `max = 40_000` in two attributes | `SECTION_CHARS_MAX` |
+| 200 | `SECTION_CHARS_MIN`, and `min = 200` in two attributes | `SECTION_CHARS_MIN` |
+| 1,000 | `REINDEX_REPORTS_MAX`, and `max = 1000` in the attribute | `REINDEX_REPORTS_MAX` |
+| 1, the `reports` floor | `min = 1` in the attribute, and `clamp(1, …)` | `REINDEX_REPORTS_MIN` |
+
+Eight literals gone, two constants added, every range one declaration. What
+is left are two other kinds of copy, and they are not the same kind of
+problem.
+
+The prose copies are the ones that could go stale unnoticed. Eight of them,
+in three files: `tools.rs:28` and `:361` for `limit`, `tools.rs:492`, `:646`,
+`lib.rs`'s `INSTRUCTIONS` and `resources.rs:113` and `:131` for `max_chars`,
+`tools.rs:751` for `reports`. (`tools.rs:365` also says `1..=20`, in a
+sentence recording what §26.5 found, which is a statement about the past and
+correctly frozen.) §26.5's finding was specifically that prose is not where a
+validating client looks, so a prose copy is a lesser defect than the
+attribute copies were — but a model reads nothing else, and the §40.3
+perturbation moved the published ceiling to 25 while `tools.rs:361` went on
+saying "clamped to 20" with no test noticing. That is the same failure one
+layer out: the published description and the published schema are two things
+that must agree, and only one of them is now derived. Folding it needs the
+numbers interpolated into a doc comment, which Rust cannot do without
+`const_format` or a proc macro, and §38.11 is an open finding about those
+same descriptions that proposes rewriting them rather than generating them.
+Both are decisions; neither is this pass's.
+
+The test copies are deliberate, and §40.3 is why: after the fold they are
+the only statements of the four numbers in the tree that are independent of
+the constants. `tests/server.rs` names them in several roles — the schema
+pins at `tests/server.rs:2356`–`:2359`, the four clamp assertions tabled in §40.4, and a
+dozen places that ask for 40,000 or 200 to exercise a bound rather than to
+assert one. The pins are the two that notice a constant moving, and they
+have `20` and `1_000` written where a later reader will see duplication.
+
+### 40.6 The floor is written once more, in `man-index`, and that one is not folded
+
+`SECTION_CHARS_MIN`'s doc comment says it is "`man-index`'s own floor
+(`SectionRequest::effective_max_chars`)". It is, and that crate writes it as
+a literal: `crates/man-index/src/query.rs:166` is
+`.clamp(200, 64_000)`, with a unit test asserting `200` beside it. So the
+floor 200 is stated twice across the workspace, in two crates, and the fold
+in §40.1 did not reach it.
+
+It is the same shape and a different decision. Folding it means exporting a
+const from `man-index` for one caller, which is the widening `clip`'s own
+comment in `tools.rs` argues against for the same reason, and the two numbers
+are not the same claim: `man-index`'s is what its own API will honour and the
+server's is what its tool schema promises, which happen to coincide at the
+floor and deliberately do not at the ceiling (40,000 against 64,000). A
+single constant would assert a relationship that does not hold. Recorded
+rather than repaired, and the server's floor silently drifting below
+`man-index`'s is a thing nothing would catch.
+
+### 40.7 Not settled
+
+* **The published descriptions still state the numbers by hand.** §40.5
+  counts eight of them across three files, and the §40.3 perturbation
+  demonstrated one going stale with the suite green. Whether to generate
+  them, rewrite them to stop quoting numbers, or leave them is entangled
+  with §38.11, which is about the same strings for a different reason.
+* **The two numeric pins are load-bearing and look like duplication.**
+  §40.3 argues they must stay, because after the fold nothing else in the
+  tree states the four numbers independently. That argument is in this file
+  and not in the tests; a future pass that reads `assert_eq!(…, json!(20))`
+  beside a constant named `SEARCH_LIMIT_MAX` will see a copy to remove. The
+  tests' own doc comments now say so, which is the weakest form of the fix.
+* **Nothing checks that the server's floor and `man-index`'s agree.** §40.6
+  decided against one constant for a reason, and left no assertion in its
+  place. A test that calls `get_man_section` with `max_chars: 0` and
+  compares the body it gets against `man-index`'s own floor would be
+  constructible; whether the two floors are meant to track each other at all
+  is the question §40.6 could not answer.
+* **`range` accepting an arbitrary expression was verified by compiling one
+  shape.** Const paths of type `usize`, four of them, work. A const
+  expression, an associated const, and a path from another crate were all
+  read out of the derive's source as admissible and none was compiled. If
+  §40.6 is ever revisited, that is the thing to try first and it is one
+  build.
+* **No wall clock here is a baseline.** The durable numbers are the 29,379
+  characters of `tools/list` and the test count; the builds were
+  incremental on a machine running other work.
 
 ## 41. One boolean carried three facts and published the least useful of them, and the cold index was never an error-code question
 

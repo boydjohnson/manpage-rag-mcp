@@ -67,6 +67,15 @@ async fn diagnose(index: &Index, named_environment: bool, error: ErrorData) -> F
 /// for enumeration, and twenty chunks of manual is already more context than
 /// the question that produced it.
 const SEARCH_LIMIT_DEFAULT: usize = 6;
+/// The floor, which is only interesting because it is named.
+///
+/// A `limit` of zero is a caller meaning "no opinion", and one hit is the
+/// smallest useful answer, so the number itself has never been in doubt. It
+/// is a constant rather than the literal it was because the clamp below and
+/// the `#[schemars(range(...))]` on `SearchParams::limit` have to agree, and
+/// §40 is the record of them agreeing by construction instead of by someone
+/// copying the pair correctly.
+const SEARCH_LIMIT_MIN: usize = 1;
 const SEARCH_LIMIT_MAX: usize = 20;
 
 /// Characters of page text returned before truncation, by default.
@@ -96,6 +105,13 @@ pub(crate) const SECTION_CHARS_MIN: usize = 200;
 /// caller asking for a notification per page of a 16,292-page manual and
 /// getting a log nobody can read.
 const REINDEX_REPORTS_MAX: usize = 1_000;
+/// And the fewest, for [`SEARCH_LIMIT_MIN`]'s reason rather than its own.
+///
+/// `reports: 0` asks for a pass whose progress cannot be followed, which is
+/// what omitting the parameter already means; one report per phase is the
+/// floor a phase can honestly have. Named so the schema and the clamp read
+/// it from the same place (§40).
+const REINDEX_REPORTS_MIN: usize = 1;
 
 /// Cut `body` to `budget` characters, on a paragraph break where there is
 /// one and a word boundary otherwise.
@@ -385,7 +401,7 @@ pub struct SearchParams {
     /// outside the range is still clamped rather than refused — the
     /// decision `a_search_limit_is_clamped_rather_than_refused` records —
     /// and `SearchOut::limit` says which value was applied.
-    #[schemars(range(min = 1, max = 20))]
+    #[schemars(range(min = SEARCH_LIMIT_MIN, max = SEARCH_LIMIT_MAX))]
     pub limit: Option<usize>,
     /// Which manual to search. Omitted means this host's own.
     pub environment: Option<String>,
@@ -537,7 +553,7 @@ pub struct SectionParams {
     /// 170 headings and 60 cross references come to about 6,000 characters
     /// together, under the 8,000 they share. It bites when a caller asks
     /// for little, which is when it should.
-    #[schemars(range(min = 200, max = 40_000))]
+    #[schemars(range(min = SECTION_CHARS_MIN, max = SECTION_CHARS_MAX))]
     pub max_chars: Option<usize>,
     pub environment: Option<String>,
 }
@@ -686,7 +702,7 @@ pub struct FlagParams {
     /// available to have asked for less. `near` was capped at 8 and `exact`
     /// at nothing, so the server bounded the speculative half of the answer
     /// and not the authoritative one.
-    #[schemars(range(min = 200, max = 40_000))]
+    #[schemars(range(min = SECTION_CHARS_MIN, max = SECTION_CHARS_MAX))]
     pub max_chars: Option<usize>,
     pub environment: Option<String>,
 }
@@ -827,7 +843,7 @@ pub struct ReindexParams {
     /// added after those two were fixed. A value outside the range is still
     /// clamped rather than refused, the decision §30.5 records, and
     /// `ReindexOut::reports` says which value was applied.
-    #[schemars(range(min = 1, max = 1000))]
+    #[schemars(range(min = REINDEX_REPORTS_MIN, max = REINDEX_REPORTS_MAX))]
     pub reports: Option<usize>,
 }
 
@@ -960,7 +976,7 @@ impl ManServer {
         let limit = params
             .limit
             .unwrap_or(SEARCH_LIMIT_DEFAULT)
-            .clamp(1, SEARCH_LIMIT_MAX);
+            .clamp(SEARCH_LIMIT_MIN, SEARCH_LIMIT_MAX);
         let sections = parse_sections(&params.sections)?;
         // The parsed filters are kept for the diagnosis below, which needs
         // them beside the strings the caller spelled: `params.sections` is
@@ -1286,7 +1302,7 @@ impl ManServer {
         let reports = params
             .reports
             .unwrap_or(man_index::progress::DEFAULT_REPORTS)
-            .clamp(1, REINDEX_REPORTS_MAX);
+            .clamp(REINDEX_REPORTS_MIN, REINDEX_REPORTS_MAX);
         let mut request = ReindexRequest::new().over(paths).reporting(reports);
         if params.force {
             request = request.forced(true);

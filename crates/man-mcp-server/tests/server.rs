@@ -2557,6 +2557,113 @@ fn prefix_flags_page() -> String {
 /// caller that reads only the prose is the caller §26.5 was about. The named
 /// expectations stay underneath, so the numbers are still pinned and a
 /// changed ceiling still fails here.
+/// Every bound the schema publishes is clamped to, not refused.
+///
+/// DESIGN.md §40. `the_published_schema_states_the_range_a_bound_is_clamped_to`
+/// asserts the first half of the property — that the range a clamp applies
+/// is in the machine-readable part of the schema. This is the other half:
+/// that the numbers it publishes are the numbers a caller actually gets
+/// when it asks for something outside them. §30.5 settled that the server
+/// clamps rather than refuses, so a published `maximum` is a promise about
+/// what comes back and not only about what is accepted.
+///
+/// Four other tests already assert this behaviour on one parameter each
+/// (§40.4 tables them), and every one of them states its expected value as
+/// a literal. None of them reads the schema, and the schema pin below does
+/// not call a tool, so nothing compared the published bound against the
+/// applied one. This does: the bounds are read out of `tools/list` and the
+/// expected result is the bound that was read, so no number appears here at
+/// all. That is §39.3's move — enumerate the surface, not the instances —
+/// applied to a pair of claims rather than to one of them, and it is what
+/// lets the constants behind the two sites be named once (§40.1).
+///
+/// It cannot notice a bound that *moves*: after the fold the two sites agree
+/// by construction. The tests that notice that are the ones with numbers in
+/// them, including the pin below — §40.3 measured this and argues they must
+/// stay.
+#[tokio::test]
+async fn a_value_outside_a_published_range_is_clamped_to_it_rather_than_refused()
+-> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let root = served.root.to_string_lossy().into_owned();
+    let tools = served.client.list_all_tools().await?;
+
+    // The echoed field, per parameter, and arguments that reach a real
+    // answer on the fixture so the clamp is observed through a response
+    // rather than through a refusal.
+    let cases: [(&'static str, &str, &str, Value); 4] = [
+        (
+            "search_man",
+            "limit",
+            "limit",
+            json!({ "query": "archive" }),
+        ),
+        (
+            "get_man_section",
+            "max_chars",
+            "max_chars",
+            json!({ "name": "tar" }),
+        ),
+        (
+            "lookup_flag",
+            "max_chars",
+            "max_chars",
+            json!({ "name": "tar", "flag": "-z" }),
+        ),
+        (
+            "reindex_man_pages",
+            "reports",
+            "reports",
+            json!({ "paths": [root] }),
+        ),
+    ];
+
+    for (tool, argument, echoed, base) in cases {
+        let declared = tools
+            .iter()
+            .find(|listed| listed.name == tool)
+            .unwrap_or_else(|| panic!("{tool} is listed"))
+            .input_schema
+            .get("properties")
+            .and_then(|properties| properties.get(argument))
+            .unwrap_or_else(|| panic!("{tool} publishes no {argument}"))
+            .clone();
+        let floor = declared
+            .get("minimum")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| panic!("{tool}.{argument} publishes no floor: {declared}"));
+        let ceiling = declared
+            .get("maximum")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| panic!("{tool}.{argument} publishes no ceiling: {declared}"));
+
+        // Below the floor. Zero is below every floor on this surface and is
+        // what a caller that meant "no opinion" sends instead of omitting
+        // the parameter.
+        let mut arguments = base.clone();
+        arguments[argument] = json!(0);
+        let under = served.ok(tool, arguments).await?;
+        assert_eq!(
+            under[echoed].as_u64(),
+            Some(floor),
+            "{tool}.{argument}=0 did not come back as the published floor {floor}: {under}"
+        );
+
+        // Far above the ceiling, rather than one past it: a caller that has
+        // mistaken a budget for a limit is the case §30.5 decided, and the
+        // response has to say which number it used.
+        let mut arguments = base.clone();
+        arguments[argument] = json!(ceiling * 50 + 1);
+        let over = served.ok(tool, arguments).await?;
+        assert_eq!(
+            over[echoed].as_u64(),
+            Some(ceiling),
+            "{tool}.{argument} past its ceiling did not come back as {ceiling}: {over}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_published_schema_states_the_range_a_bound_is_clamped_to() -> anyhow::Result<()> {
     let served = Served::new().await?;
