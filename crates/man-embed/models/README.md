@@ -57,5 +57,9 @@ anybody debugs a wrong score:
     `man_index::rerank::Judgment`: the page prior multiplies relevance, so a
     negative value would rank a preferred page below a disliked one.
 
-Where weights should come from in a shipped server is still open — see
-DESIGN.md §9.6.
+Where weights should come from in a shipped server is settled: they are
+compiled into the binary, and the binary is what ships. DESIGN.md §47 has the
+decision, the arithmetic that rules out a package registry, and the reason a
+local server fetching them at runtime was the worse of the three answers
+§9.6 left open. Nothing here changes — a checkout still needs these files to
+build the semantic half — but the server a user installs does not read them.
