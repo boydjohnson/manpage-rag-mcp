@@ -14392,7 +14392,24 @@ else about it is edited.)
   name being discussed — the rename session reports its own script mangling
   four of its sentences that way — and in the two Rust files the 17
   assertions *should* move while the 3 comments beside them want reading
-  first, as most of these fifteen do not move at all. Whoever rebases
+  first, as most of these do not move at all.
+
+  One instance is worth naming because it is about to become fragile.
+  `MAN_RAG_INDEX` and `MAN_RAG_LOG`, in the dual-emit bullet below, are
+  **correct as written and must not move**: the sentence names them as the
+  old spellings that branch keeps reading, so renaming them would make it
+  claim the opposite of what it says. They survived that branch's first
+  pass by accident — its rule table had nine entries, all hyphenated or
+  snake_case, and none matched an uppercase `MAN_RAG_`, which is the gap it
+  recorded in its own §56.3 — a forward reference, since §56 is #45 and
+  that has not merged — after finding three *other* prose mentions stale
+  for hours: §20.2 on `MAN_RAG_BUILD` and §49.6 and §49.8 on
+  `MAN_RAG_INDEX`, each sitting beside crate paths the same pass had
+  rewritten in the same sentence. A rule now exists, so the next pass will reach this
+  sentence, and the correct answer for it is still no. Grep `MAN_RAG_`
+  case-sensitively when rebasing, and check any environment variable
+  against the code that reads it rather than against this file, which was
+  the half that was wrong. Whoever rebases
   this section over the rename decides that sentence by sentence. Recorded
   here because the next reader of this paragraph is probably the person
   doing it.
