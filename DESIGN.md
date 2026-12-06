@@ -14096,8 +14096,10 @@ finding and should lead. It was right, so the heading changed.
 
 Two unit tests on `fit_lists`, which had no direct test of any kind, and two
 assertions added to `one_budget_bounds_a_page_through_both_doors`, which
-takes `server.rs` from 15 `man-rag/` assertions to 18 and the per-key count
-in the table above from five keys covered to six. No behaviour changed; one
+takes `server.rs` from 15 `man-rag/` assertions to 17 and the per-key count
+in the table above from five keys covered to six. (18 is the file's total
+`man-rag/` count afterwards; the eighteenth is a comment added with them, and
+counting it as an assertion was the first draft's error.) No behaviour changed; one
 line of production code is touched and it is a doc comment.
 
 ### 57.2 The key is unreachable, which is not the same as the key being wrong
@@ -14207,6 +14209,31 @@ else about it is edited.)
   happening to be talking; but it is the first evidence that the cost of
   the defect is in the *discovery being late*, not in the numbering, which
   is worth knowing before anybody prices the CI check.
+* **§51.7's check is aimed at the wrong moment, and that follows from the
+  bullet above.** If the defect is late discovery rather than collision,
+  then a CI check comparing a branch's highest `## N` against `main`'s
+  fires after the number is already written into the prose, the commit
+  messages and every cross-reference — it buys *earlier than a merge*, not
+  *early*. The one instance that cost nothing was caught before any of
+  that, by two sessions talking. What would actually have paid is a check
+  at allocation time, and no git workflow offers that hook: nothing
+  observes the moment somebody types `## 57`. So the check is still worth
+  writing and is still unwritten, but it should be priced as a cheaper
+  renumber rather than as a fix. That reframing came from the rename
+  session reading the bullet above; it is better than what this section
+  first said and is recorded as theirs.
+* **This section's prose quotes the old key names on purpose.** Eleven of
+  them are written out in full and four more mention the bare prefix. §57
+  is about a state at `bd6a3df`, so those names are history here rather
+  than current ones, and the `manpage-rag/` occurrences are a mutation's
+  output rather than a proposal. A mechanical rename cannot tell a name from a
+  name being discussed — the rename session reports its own script mangling
+  four of its sentences that way — and in the two Rust files the 17
+  assertions *should* move while the 3 comments beside them want reading
+  first, as most of these fifteen do not move at all. Whoever rebases
+  this section over the rename decides that sentence by sentence. Recorded
+  here because the next reader of this paragraph is probably the person
+  doing it.
 * **The rename that prompted this did not drop a key.** That session
   verified its own pass by grep: `man-rag/` is 0 in `crates/` and 0 in
   `DESIGN.md` after it. So nothing here catches a defect that happened —
