@@ -11,7 +11,7 @@ use man_parser::{Environment, ManFile, ManPage, Origin, Section};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Result;
-use crate::query::{FlagMatch, IndexStats, ManRefOut, SectionFilter};
+use crate::query::{FlagMatch, IndexStats, ManRefOut, MatchedEntry, SectionFilter};
 
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
@@ -1186,6 +1186,49 @@ PRAGMA foreign_keys = ON;
                     .collect::<std::result::Result<Vec<_>, _>>()?;
                 out.insert(id.clone(), row);
             }
+        }
+        Ok(out)
+    }
+
+    /// Term and flag spellings for the entries a search attributed its hits
+    /// to.
+    ///
+    /// One statement per id, prepared once, the way [`Self::chunks_by_id`]
+    /// does it: the list is at most one id per hit returned, so the query
+    /// count is bounded by `limit` and not by the corpus.
+    ///
+    /// An id with no row is left out rather than reported. It means the
+    /// entry was deleted between the last commit and this search — the same
+    /// race [`Self::chunks_by_id`] answers by skipping the chunk — and a
+    /// hit with no attribution is the honest result, not an error: the
+    /// chunk it names is still there and still the answer.
+    pub fn matched_entries(&self, ids: &[String]) -> Result<HashMap<String, MatchedEntry>> {
+        let mut out = HashMap::with_capacity(ids.len());
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT term FROM entries WHERE entry_id = ?1")?;
+        let mut flag_statement = self
+            .conn
+            .prepare_cached("SELECT flag FROM entry_flags WHERE entry_id = ?1 ORDER BY flag")?;
+
+        for id in ids {
+            let Some(term) = statement
+                .query_row(params![id], |row| row.get::<_, String>(0))
+                .optional()?
+            else {
+                continue;
+            };
+            let flags = flag_statement
+                .query_map(params![id], |row| row.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            out.insert(
+                id.clone(),
+                MatchedEntry {
+                    entry_id: id.clone(),
+                    term,
+                    flags,
+                },
+            );
         }
         Ok(out)
     }

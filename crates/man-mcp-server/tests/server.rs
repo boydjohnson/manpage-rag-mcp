@@ -392,6 +392,45 @@ async fn every_tool_is_listed_with_a_schema_a_model_can_read() -> anyhow::Result
 }
 
 #[tokio::test]
+async fn a_flag_query_publishes_the_flag_the_hit_matched_on() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let found = served
+        .ok("search_man", json!({ "query": "--strip-components" }))
+        .await?;
+
+    let hits = found["hits"].as_array().expect("hits is an array");
+    let first = hits.first().expect("a hit");
+    assert_eq!(first["heading"], json!("OPTIONS"), "{found}");
+    // The chunk is the hit and the flag is why. Without this a caller could
+    // only tell from the snippet, which is cut from the whole section.
+    assert_eq!(
+        first["matched_flag"]["flags"],
+        json!(["--strip-components"]),
+        "{found}"
+    );
+    assert!(
+        first["matched_flag"]["term"]
+            .as_str()
+            .is_some_and(|term| term.contains("strip-components")),
+        "{found}"
+    );
+
+    // And a prose hit says nothing, rather than naming the flag nearest to
+    // whatever matched.
+    let prose = served
+        .ok("search_man", json!({ "query": "streaming archive files" }))
+        .await?;
+    let description = prose["hits"]
+        .as_array()
+        .expect("hits is an array")
+        .iter()
+        .find(|hit| hit["heading"] == json!("DESCRIPTION"))
+        .expect("a DESCRIPTION hit");
+    assert_eq!(description["matched_flag"], json!(null), "{prose}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_search_hands_back_hits_and_a_uri_for_each() -> anyhow::Result<()> {
     let served = Served::new().await?;
     let found = served

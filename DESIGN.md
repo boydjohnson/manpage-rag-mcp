@@ -1830,6 +1830,11 @@ the name.
    being returned. Fusion therefore compares one id space and a caller never
    has to know which granularity answered. The `SemanticIndex` trait is written
    to return chunk ids for exactly this reason.
+
+   > **§52 qualifies the last sentence.** Fusion still compares one id space
+   > and still never has to know. The *caller* now can: a hit carries the
+   > entry its winning vector or document was built from, beside the chunk
+   > it resolves to.
 2. **Flags get an untokenized tantivy field *and* a SQLite table.** The field
    serves exact matching during search; `chunk_flags` serves hits that arrive
    from the semantic retriever and never touched the lexical index, which
@@ -13506,10 +13511,137 @@ other test here.
   the branch's highest `## N` is not greater than `main`'s. That is still
   not written, and it is now the only item in this file whose cost is
   measured in sections renumbered: §44, §45, §49, and this one twice.
-
-## 52. Two test files had never run in CI once, and the job that runs them became affordable only because §50 happened
+## 52. §49.4's cheap half: the flag entry that won is carried, the passage it came from is not
 
 ### 52.1 What was driven
+
+A question about the data model: does the vector for `cp(1)`'s `-r` point at
+`-r`, or at all of `cp(1)`'s options? The answer was already yes — §8.1 chose
+one vector per `FlagEntry` and §3.7.8 gave each entry its own lexical
+document, 96,467 of them against 225,290 prose windows — and both halves
+then threw the answer away at their boundary.
+
+That is §49.4, which read the same two lines out of an outside review and
+wrote the finding better than this did: *the passage is known, and it is
+discarded on purpose.* It costed four things — an offset beside the owner
+entry, a passage id carried through `SemanticHit` and fusion, a snippet cut
+from the passage that scored, and a URI that addresses it — and said which
+of them is separable: "the flag-entry document that scored is already in
+hand at the collapse, and `lookup_flag` already formats exactly that unit
+well." This section is that sentence done, in both halves, and nothing
+else of the four. A `SemanticHit` was a chunk id
+and a score; the lexical half dropped every document of a chunk but its
+best and reported the chunk id; `search_man` returned `cp(1) DESCRIPTION`
+with a snippet cut from the whole of it. The granularity was real, measured,
+and invisible to the caller.
+
+`cp` is the example because of where its flags live. This host's `cp(1)` has
+no `OPTIONS` heading at all — `-R` is documented inside a 5,707-character
+`DESCRIPTION`, the same BSD shape §3.7.8 found on `grep(1)` — so the chunk a
+hit resolves to is the least specific thing the page has, and the entry
+inside it is the answer.
+
+§8.1's sentence for this was "a caller never has to know which granularity
+answered", and that is still true of *fusion*, which is what it was written
+about. It is the wrong promise to make to the caller: not having to know is
+useful, not being able to find out is not.
+
+### 52.2 The id travels beside the chunk, never in place of it
+
+| | carries | means |
+| --- | --- | --- |
+| `Passage` / `semantic::SemanticHit` | `entry_id: Option<String>` | which vector of the chunk won |
+| `lexical::Scored` | `entry_id: Option<String>` | which document of the chunk won |
+| `query::SearchHit` | `matched_entry: Option<MatchedEntry>` | the entry, with its term and every spelling |
+| `search_man` | `matched_flag` | the term and the spellings, published |
+
+Fusion is untouched: it compares chunk ids, one id space, exactly as before.
+The attribution is picked back up *after* it, out of the two lists as they
+came in, which is the only place both granularities still exist. `None` is a
+real answer throughout — a `DESCRIPTION` window belongs to no entry, and
+naming the nearest one would be a guess dressed as an attribution.
+
+The entry id is deliberately not published. It is an id in no URI and no
+other tool's argument, so a caller could do nothing with it but quote it
+back; the spellings are the handle, and `lookup_flag` is what takes them.
+
+### 52.3 The obvious case was the one that did not work
+
+The first version attributed nothing to a flag query, which is the query the
+feature exists for. `--strip-components` ranked tar(1)'s `OPTIONS` first and
+named no flag.
+
+Flag clauses are constant-scored — `FLAG_MENTION` on `flags`,
+`FLAG_DEFINITION` on `entry_flags` — and a chunk's own document
+carries every flag its entries do. So the chunk document and the one
+matching entry document score *exactly* alike, and tantivy returns the
+chunk document first, it being the one written first. The dedupe kept it,
+and "the best-scoring document of this chunk" turned out to be a sentence
+with two documents in it.
+
+So the dedupe now reads a tie: a later document of a chunk already taken
+cannot raise its score, but where it ties that score and names an entry, it
+says what the winning document could not. Only a tie — a document the
+chunk's own outscored is not what the chunk matched on. The scan continues
+past `wanted` documents only while some hit is still unattributed at the
+current score, which bounds the extra reads at one run of equal scores.
+
+### 52.4 Two lists, one attribution
+
+When both halves attribute the same chunk to *different* entries, the one
+that ranked better in its own list wins, and a tie goes to the lexical half
+because it matched the query's literal words. Rank is the only quantity the
+two lists can be compared on — it is RRF's whole premise, and §22 is the
+finding that their scores are not comparable — so this reuses it rather than
+inventing a second rule.
+
+### 52.5 What it cost, and what it did not cost
+
+**No migration, in either index.** The vector store's `owner` value is the
+chunk id alone where there is no entry, which is byte for byte what every
+store written before this holds, so an old store reads as entries it cannot
+attribute rather than as a parse failure. The tantivy field is resolved with
+`get_field(..).ok()`, the way `environments` is (§10.5), so an index whose
+schema predates it opens, answers, and reports `null`. Neither needed a
+model-version bump and neither refuses to open.
+
+**One SQLite read per hit, after the per-page cap.** The term and spellings
+come from the `entries` and `entry_flags` tables, batched over the hits that
+survived the cap — so the query count is bounded by `limit`, not by the
+corpus, and the hits that lost the cap are not paid for.
+
+### 52.6 What this does not fix, and what of §49.4 is left
+
+The snippet is still cut from the chunk's body, centred on the query's own
+words (`snippet::extract`). A hit can therefore name `-R` and show prose
+from somewhere else in the section — and for a semantic hit on a
+paraphrase, where no query word appears in the text at all, the snippet
+falls back to the opening of the chunk, which is the preamble. The
+attribution now says which entry answered; the prose beside it does not
+have to agree. Cutting the snippet from the attributed entry's own body is
+the obvious next thing and is not done here: it changes what every flag
+query returns, and that is a measurement, not a patch.
+
+Three of §49.4's four items are untouched, and the entry id is not a
+substitute for any of them:
+
+| §49.4 asked for | here |
+| --- | --- |
+| a passage id carried through `SemanticHit` and fusion | an *entry* id, which is coarser: every window of one long entry shares it, and a prose window has none |
+| an offset beside the owner entry | not stored, so nothing can say where in the chunk a passage began |
+| a snippet cut from the passage that scored | no: still the chunk body around the lexical terms |
+| a URI that addresses the passage | no, and §49.4 is right that §27 and §29 both have an opinion about it |
+
+Nor is this the reindex §49.4 says the work needs. Both index formats
+degrade rather than break (§52.5), so an index built before this answers
+`null` and keeps answering — but it answers `null` until it is rebuilt, and
+a store with no entry ids in it is indistinguishable from a corpus of
+nothing but prose. The attribution arrives with the next full pass, not
+with the binary.
+
+## 53. Two test files had never run in CI once, and the job that runs them became affordable only because §50 happened
+
+### 53.1 What was driven
 
 One job added to `ci.yml`, `with-weights`, and run on `claude/ci-weights-job`
 as `47684177209`. Nothing else in the workspace changed; the only edits
@@ -13522,7 +13654,7 @@ Its pitch was that the job would unblock §42.7's two unasserted `retrieval`
 rows for about three lines of YAML. Both halves of that were wrong, in
 opposite directions, and the corrections are what made it worth doing.
 
-### 52.2 The state nobody covered, and how the existing job made it visible
+### 53.2 The state nobody covered, and how the existing job made it visible
 
 `crates/man-embed/tests/embed.rs:10` and `tests/store.rs:5` are whole-file
 `#![cfg(have_onnx_model)]`. The `test` job builds a checkout with no weights
@@ -13544,7 +13676,7 @@ remain exactly as unasserted afterwards — they need tests in
 `man-mcp-server` that still do not exist. The weaker pitch undersold the part
 that was already there and oversold the part that isn't.
 
-### 52.3 The header's sentence had stopped being true, and is rewritten rather than deleted
+### 53.3 The header's sentence had stopped being true, and is rewritten rather than deleted
 
 `ci.yml`'s header ended with "There is deliberately no job that fetches the
 model." §48.6 recorded that this was a claim about *measurement* — §9.x and
@@ -13564,7 +13696,7 @@ reason expired — because it was load-bearing for two sections of this
 document and deleting it would leave them citing something that had quietly
 vanished. §44.7's lesson, applied to a comment rather than a number.
 
-### 52.4 The guard is the job; the `cargo test` is incidental
+### 53.4 The guard is the job; the `cargo test` is incidental
 
 An empty test suite and a passing test suite are indistinguishable in a green
 check. A fetch that half-worked, a cache that restored nothing, a `build.rs`
@@ -13584,7 +13716,7 @@ exactly this conclusion about pinning a count — a hard-coded expectation
 fails on growth instead of on a mistake — and zero catches every failure
 listed above while staying true when somebody adds a tenth store test.
 
-### 52.5 What the first run measured, including the number the comment guessed wrong
+### 53.5 What the first run measured, including the number the comment guessed wrong
 
 Green on the first attempt, 7m22s end to end:
 
@@ -13610,7 +13742,7 @@ the same command on an M-series laptop with the weights already present:
 
 Two things in that table are worth saying out loud. The runner is roughly
 twice as slow on the encoder work, which is the cost of this job and is now
-known rather than assumed. And the lib count differs by one — §52.6.
+known rather than assumed. And the lib count differs by one — §53.6.
 
 **The fetch cost nothing, and not because of luck.** The log says
 `Cache hit for: models-encoder-8c8d0282…` and the script reports `4
@@ -13618,7 +13750,7 @@ verified, 0 fetched, 0 failed`: zero bytes from Hugging Face. The cache API
 says that entry was created at `16:42:41` by `release.yml`'s *first* dry run
 on `main` and last read at `18:16:07.999`, which is the second this job's
 cache step ran. The two workflows shared one entry on the first opportunity
-they had, and the entry is 74 MiB because the cache compresses. So §52.3's
+they had, and the entry is 74 MiB because the cache compresses. So §53.3's
 argument is a measurement now, and a better one than the argument: not "one
 download per change to the pins" but, in this instance, no download at all.
 
@@ -13627,7 +13759,7 @@ an unknown. The measurement says 7m22s, so it is now 30, matching the `test`
 job, with room for a cold cache. Recorded because a timeout nobody has
 measured is a number that looks like a decision.
 
-### 52.6 The twenty-first test, and a gate coarser than the thing it gates
+### 53.6 The twenty-first test, and a gate coarser than the thing it gates
 
 CI runs 20 of `man-embed`'s 21 lib tests. The missing one is
 `minilm::tests::the_squash_is_bounded_monotonic_and_centred`, and it is
@@ -13650,25 +13782,25 @@ set `have_rerank_model`, and a release binary would link a model its own
 A different set needs a different key. The comment carries this where
 somebody editing that line will read it.
 
-### 52.7 Not settled
+### 53.7 Not settled
 
 * **The examples with weights are still compiled by nobody.** `--tests`
   walks past them, so `examples/eval.rs`, `store.rs` and `index.rs` are
   covered in their weightless state by the `test` job's `--all-targets` and
   in their with-weights state not at all. That asymmetry is now the gap this
-  job's existence makes visible, exactly as §52.2's guard made the previous
+  job's existence makes visible, exactly as §53.2's guard made the previous
   one visible.
 * **§42.7's two `retrieval` rows are no closer.** `0 vectors` and `hybrid`
   need assertions in `man-mcp-server`, whose suite is lexical-only by
   construction (`Index::new(.., None)`). This job makes writing them
   possible and is not a substitute for writing them.
-* **The twenty-first test still runs nowhere but a dev machine** — §52.6,
+* **The twenty-first test still runs nowhere but a dev machine** — §53.6,
   which also says what to do about it and why it is not a fetch.
 * **The guard cannot tell a compile failure from an empty suite.** Both
   reach it as a count of zero, and the message it prints names the cfg. The
   `cargo test` step above it fails first in the compile case, so the
   misleading text is never the only signal, but it is misleading text.
-* **Nothing measures the cold-cache path.** Every figure in §52.5 was taken
+* **Nothing measures the cold-cache path.** Every figure in §53.5 was taken
   on a cache hit. The first run after `scripts/fetch-models.sh` changes will
   pay the 127 MiB fetch, and what that costs here is still a laptop-derived
   guess.

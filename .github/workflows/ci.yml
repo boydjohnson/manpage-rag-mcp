@@ -255,7 +255,7 @@ jobs:
     #     whole `minilm` module does, so it runs on a dev machine and nowhere
     #     else. The gate is coarser than the test — the squash is arithmetic
     #     and needs no weights at all — so the cheap fix is moving it out from
-    #     behind the cfg, not fetching 86 MiB of reranker. §52.6.
+    #     behind the cfg, not fetching 86 MiB of reranker. §53.6.
     #
     # And one trap, because the cache key is shared with `release.yml`:
     # `models-encoder-…` names the fetch *set*, and that is load-bearing. If

@@ -26,6 +26,20 @@ use crate::Result;
 pub struct SemanticHit {
     pub chunk_id: String,
     pub score: f32,
+    /// The flag entry whose vector actually won, when one did.
+    ///
+    /// A hit resolves to a chunk because that is the id space fusion
+    /// compares, and that resolution used to be the end of the passage: a
+    /// vector for `cp(1)`'s `-R` entry and a window of the prose around it
+    /// arrived here indistinguishable, both of them "cp(1) DESCRIPTION" —
+    /// which is where this host's `cp` documents its flags at all. The
+    /// id travels beside the chunk rather than in place of it, so fusion
+    /// still compares one id space and a caller that wants to know which
+    /// flag answered no longer has to guess from the snippet.
+    ///
+    /// `None` for a window over prose, which belongs to no entry, and for a
+    /// store written before this field existed.
+    pub entry_id: Option<String>,
 }
 
 /// How much of the true nearest-neighbour window the approximate search
