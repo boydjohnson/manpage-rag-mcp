@@ -8671,6 +8671,12 @@ and §34 forced:
 | labelled MRR | 0.627 | 0.621 | **0.627** |
 | paraphrase | 55.3%, 0.320 | 55.3%, 0.320 | 55.3%, 0.320 |
 
+> **§47.9.5 reruns the first and third columns' surviving configuration and
+> gets the recalls exactly and the MRRs as 0.630 and 0.321.** Both recall
+> figures reproduce to the case; neither MRR does, and an outside tester
+> read 0.630 and 0.321 too. The discrepancy is not the label edit of
+> §47.9.3, which is neutral in all eight cells. Unresolved — §47.10.
+
 ### 36.1 The two cases come back exactly
 
 Not approximately: 61 of 74 again, and an MRR of 0.627 against 0.627 to three
@@ -11833,6 +11839,12 @@ prepare. §10.4 and §15 both say in so many words that the sets cannot
 establish the system is good; what they had never had is somebody else
 getting the same number out of them, and that is now on record.
 
+> **§47.9.5 ran it here, and the outside reading was the accurate one.** Both
+> recalls reproduce to the case. Both MRRs come back as `critique2.md`'s
+> 0.630 and 0.321, not as §36's 0.627 and 0.320, with and without §47.9.3's
+> label edit. So this paragraph has it backwards: the agreement is to three
+> decimals, and it is `DESIGN.md` that disagrees.
+
 The schema figures do the opposite, and usefully. Three readings of the two
 frames a client is handed before it asks anything:
 
@@ -12254,7 +12266,10 @@ rank 3 against the key the convention implies. The fix is score-neutral for
 the published figures and can be reasoned rather than re-run: adding a page
 to an accepted set can only turn a miss into a hit, `cases.txt:78` already
 hits, and it hits at rank 2 via `install(1)` while `gcp(1)` is outside the
-window for that wording — so 82.4% (61/74) and MRR 0.627 are unchanged.
+window for that wording — so recall and MRR are both unchanged. §47.9.5
+measures that and finds it exact in all eight cells, and also finds that the
+MRR being held unchanged is 0.630 rather than the 0.627 this sentence
+originally named off §36.
 
 A second, smaller one, left alone: `ed(1)` is accepted for substitution at
 `paraphrases.txt:180` and not at `cases.txt:100`, so "replace text in place"
@@ -12396,6 +12411,68 @@ reached from the file's header and is now measured: these are
 vocabulary-sharing queries, and `paraphrases.txt` is the wrong file for
 them.
 
+#### 47.9.5 The evaluator run: both recalls hold, `gcp(1)` is neutral in all eight cells, and §36's two MRRs are not what this tree produces
+
+§47.9.3 argued from one case that widening a key cannot unhit a case that
+already hits, and §47.10 carried that as reasoned rather than run. Run now.
+
+**The rebuild nearly made this measurement worthless, which is the first
+thing to record.** `eval` compiles both case files in with `include_str!`.
+The 3m 58s build of §47.9.4 was started before §47.9.3's edit and finished
+after it — binary at 10:38 against a `cases.txt` of 10:26 in the first
+attempt — so `cargo` compared mtimes, found the artifact newer than the
+source, and would have printed `Finished` without recompiling. The figures
+would have been the old key's, reported as the new one's, with nothing on
+screen saying so. `touch` on both set files forced it, and the check that
+the force worked is the audit count: 18 before, **19** after, which is
+§47.9.4's own isolated number. No figure below was read until that agreed.
+This is §44.3's lesson in a second place — a mechanism verified only in the
+arrangement it had always been tried in — and it is why §47.9.4 wants the
+audit's output in the repository rather than in somebody's terminal.
+
+Host and corpus as §47.9.1: the cloned live index, 16,292 pages, 114,814
+chunks, `model Some("bge-small-en-v1.5")`, no reranker.
+
+| | recorded | this run | `critique2.md` |
+| --- | --- | --- | --- |
+| labelled, hybrid, recall@6 | 82.4% (61/74) §32.4, §36 | **82.4% (61/74)** | 82.4% |
+| labelled, hybrid, MRR@6 | 0.627 §36 | **0.630** | **0.630** |
+| paraphrase as written, hybrid, recall@6 | 55.3% (21/38) §36 | **55.3% (21/38)** | 55.3% |
+| paraphrase as written, hybrid, MRR@6 | 0.320 §36 | **0.321** | **0.321** |
+| labelled, lexical | 55.4% / 0.426 §15.3 | 56.8% / 0.437 | — |
+| paraphrase blind, hybrid | 26.3% / 0.170 §15.3 | 31.6% / 0.188 | — |
+
+**`gcp(1)` is exactly score-neutral.** Scoring two copies of `cases.txt`
+through `--cases`, one with the page and one without, same binary and same
+index: 56.8% / 0.437 lexical and 82.4% / 0.630 hybrid, identical in all
+eight cells. §47.9.3's claim was right and is now measured rather than
+argued, which matters because the audit result in §47.9.4 shows that
+reasoning about what a label edit cannot touch is exactly where this project
+has twice been wrong.
+
+**The two MRRs are the finding.** §47.2 congratulated an outside tester for
+agreeing with this document "to the case and to two decimals". The third
+decimal is where it gets interesting: `critique2.md` read 0.630 and 0.321,
+this run reads 0.630 and 0.321, and §36 records 0.627 and 0.320. The
+reviewer was right and §36 is the outlier. It is not §47.9.3's edit — the
+column above is identical with and without it — and it is not nondeterminism,
+since the figures reproduce across two case files and repeated runs. So
+either §36 measured a state this tree can no longer produce, or one of the
+two is an average over a different set of scored cases. §47.10 carries it
+unresolved, because guessing which would be the fourth time in this section
+that a plausible mechanism was named before being checked.
+
+**Two things the per-case output confirms independently.** The three ranks
+§47.9.1 and §47.9.2 read off `search_man` come back from the evaluator
+unchanged — `resolve a hostname to an ip address` at 5, `copy a file and
+keep its timestamps` at 2, `edit a file in place with a substitution` at 2 —
+and all three are in the "found only by hybrid" list, so the single-reword
+collapses of §47.9.2 are collapses of a hit the semantic half is supplying.
+And the fusion cost §10 describes is visible in the same output: two cases
+are **lost** by adding the semantic half, `stop a copy from saturating the
+network` from rank 4 and `what do the error numbers in errno mean` from rank
+1. That is 21 gained against 2 lost, and the 2 are not hypothetical.
+
 ### 47.10 Not settled
 
 * **Neither review's headline finding is the most expensive one in here, and
@@ -12453,12 +12530,18 @@ them.
   case, only as this prose. A third file — shared vocabulary, filtered,
   its own denominator — is the obvious answer and is not designed; the
   question it would have to settle first is what it is a baseline *for*.
-* **The `gcp(1)` fix is score-reasoned, not score-run.** §47.9.3 argues
-  82.4% and 0.627 are unchanged because a case that already hits cannot be
-  unhit by widening its key, and because `gcp(1)` is outside the window for
-  that case's own wording. That still holds and it is still arithmetic on one
-  case: `eval` and `eval --paraphrases` have not been executed since the
-  edit. What *was* run is §15.1's audit, and §47.9.4 is what it said.
+* **§36's two MRRs are the open discrepancy now.** §47.9.5 confirms both
+  recalls to the case and measures `gcp(1)` as exactly score-neutral in all
+  eight cells, so §47.9.3's reasoned claim is verified and the bullet that
+  stood here is closed. What replaces it is smaller and stranger: the
+  labelled MRR is 0.630 and the paraphrase MRR 0.321 on this corpus and this
+  build, where §36 records 0.627 and 0.320. Three thousandths and one, on a
+  deterministic computation over a fixed corpus, reproduced across two case
+  files and two runs, and matching what an outside tester reported. Either
+  §36 measured a state this tree can no longer produce, or one of the two is
+  an average over a different denominator. Nothing here says which, and
+  §46.5's unsettled walker question is the same shape: two readings of one
+  quantity and neither retired.
 * **No tester was asked to run again.** Four of seven top findings are
   answered by commits that landed after both runs, which is the best
   possible outcome and also means the reviews cannot be used to check the
