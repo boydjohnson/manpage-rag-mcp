@@ -15125,6 +15125,36 @@ beside the weights. `scripts/fetch-models.sh --check` then verifies every
 byte without fetching, and 7 and 9 from the gated suites confirm `build.rs`
 can see them.
 
+**That recipe is incomplete where the old path held symlinks rather than
+files, and the session that supplied it walked into the gap an hour later.**
+A worktree can reach the weights through links at `crates/man-embed/models/`
+pointing into another checkout's real copies. `mv` moves the links, which
+keep resolving, so the fix appears to work. Repairing the *other* checkout the
+same way then moves the real directories out from under them, both links
+dangle, and `build.rs:33` is `if !std::path::Path::new(onnx).exists()` —
+`exists` follows symlinks, so a dangling link reads as absent. `have_onnx_model`
+goes unset and `embed.rs` and `store.rs` compile to nothing.
+
+So: repair the checkout holding the real copies first, or repoint the links
+afterwards at `crates/manpage-embed/models/…`. And verify with `--list`
+rather than with a pass, because a pass is what you get either way.
+
+**This is not silent, and where it becomes silent is the part worth knowing.**
+The absent branch prints `cargo::warning=manpage-embed:
+models/bge-small-en-v1.5/model.onnx is absent, building without the encoder`,
+naming the models README. But the line above it is
+`cargo::rerun-if-changed={onnx}`, so once the script has run against a path
+that does not exist, cargo re-runs it only when that path appears. The next
+`cargo test` with nothing else changed does not re-run `build.rs`, prints no
+warning, and reports two empty suites as successes.
+
+The announcement is therefore one build wide and every build after it is
+fully silent — which is worse than uniformly silent, because the warning
+scrolls past in the single run that had it and its absence afterwards reads
+as confirmation. A repaired checkout reports 24 / 7 / 6 / 9 / 9 / 2 from
+`cargo test -p manpage-embed --tests`; anything shorter is the answer, not a
+shorter run.
+
 §56.2's argument against renaming the index directory was that it would
 orphan what is already on disk. The weights are the same argument with a
 different ending: they orphan noisily instead of silently, which is the only

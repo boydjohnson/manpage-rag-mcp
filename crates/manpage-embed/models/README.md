@@ -98,6 +98,25 @@ rmdir crates/man-embed/models crates/man-embed
 
 Then `scripts/fetch-models.sh --check` verifies every byte without fetching.
 
+If the old path held **symlinks** into another checkout rather than real
+files, the move relocates the links, not the weights. Repair the checkout
+holding the real copies first, or repoint the links at
+`crates/manpage-embed/models/…` afterwards — otherwise they dangle,
+`build.rs` reads the weights as absent (`Path::exists` follows symlinks), and
+the two gated suites compile to nothing.
+
+Check with `--list`, not with a passing run — per suite, because a combined
+count over all five test files cannot show which one is empty:
+
+```bash
+for s in embed store; do echo "$s: $(cargo test -p manpage-embed --test "$s" -- --list | grep -c ': test$')"; done
+```
+
+`embed` should report 7 and `store` 9; this is the check `.github/workflows/ci.yml`
+runs in both directions. Empty suites pass, so a green run proves nothing here. `build.rs` warns the first time it finds
+the weights absent, but `cargo::rerun-if-changed` means it does not re-run
+while the path stays missing, so later builds say nothing at all.
+
 Do this before any `git add -A` in such a checkout. `.gitignore` covers
 `crates/manpage-embed/models/*`, the new path; the old one is untracked and
 *not* ignored, so a blanket add would stage 127 MiB of weights. The move fixes
