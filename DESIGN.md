@@ -4202,12 +4202,24 @@ somebody writing the question *from the page* would reach for. Five intents
 were reworded, two of their replacements were caught in turn (`swap` with
 sed(1), `carry` with wget(1)) and reworded again, and the set now has none.
 
+> **§47.9.4 reran this and the set has one.** Not because a case changed:
+> the 2026-12-04 addition of `screen(1)` to "keep something running after
+> the terminal that started it closes" widened that case's key, the audit
+> scores overlap against whichever accepted page shares the most words, and
+> `screen(1)` carries "closes" at 0.12%. "The set now has none" has been
+> false since that label fix landed. The audit is a report nobody is
+> required to run, which is the finding.
+
 The threshold flags cases for a person to reread. It is not a filter the set
 is built by, and nothing was reworded to make a retriever look better: a
 case BM25 already ranks is marked `LEX` in the audit and **kept**, because
 dropping it would tilt the set toward flattering the semantic half.
 
 ### 15.2 What the two sets look like side by side
+
+> **None of the four moving columns reproduces; §47.9.4 is the rerun.**
+> 53% → 56%, 0 → 1, 3 → 10, 36 → 38. The two top-six columns moved with the
+> corpus, which is expected. The zero did not.
 
 | | cases | mean word overlap | sharing a word in <0.2% of pages | in BM25's own top 6 |
 | --- | --- | --- | --- | --- |
@@ -12251,6 +12263,112 @@ file's key is used for a question both files ask. That is the 2026-12-04
 note's defect again, and unlike `gcp(1)` it is not obvious which side is
 right, so it is reported rather than fixed.
 
+#### 47.9.4 The audit run: §15.2's row does not reproduce, a label fix three weeks ago broke the property, and so did mine an hour ago
+
+§15.1 built `eval --audit` to stop the paraphrase set's defining claim from
+being an assertion. Run now, against the §47.9.1 clone, with the encoder
+built in — `cargo build --release -p man-embed --example eval
+--no-default-features --features metal`, 3m 58s:
+
+| | cases | mean word overlap | sharing a word in <0.2% of pages | in BM25's own top 6 |
+| --- | --- | --- | --- | --- |
+| `paraphrases.txt`, §15.2 | 38 | 53% | **0** | 3 |
+| `paraphrases.txt`, now | 38 | **56%** | **1** | **10** |
+| `cases.txt`, §15.2 | 74 | 77% | 18 | 36 |
+| `cases.txt`, now | 74 | **78%** | 18 | **38** |
+
+**Not one of §15.2's four moving columns reproduces.** Two of them are
+corpus growth and are uninteresting: BM25's own top six goes 3 → 10 and
+36 → 38 because the index is 16,292 pages now and was smaller then, and a
+lexical ranking changes when the population does. The one that matters is
+the zero.
+
+§15 says of the paraphrase set, in its own words, that the audit "exposed"
+borrowed wording, five intents were reworded, two replacements were caught
+and reworded again, "and the set now has none". It has one:
+
+```
+BORROWS LEX rarest "closes" in 0.12% of pages, 7/7 words shared  -> screen(1)
+        keep something running after the terminal that started it closes
+```
+
+That case did not change. Its *key* did. The 2026-12-04 pooled-arm note in
+`paraphrases.txt`'s own header records adding `screen(1)` and `tmux(1)` to
+it, for a reason this document still thinks is right — the labelled set
+already accepted both, so the same question had two different answer keys
+depending on which file it was asked from. But the audit measures overlap
+"against whichever accepted page shares the *most* words", so **widening a
+key can only raise measured overlap**, and `screen(1)`'s page carries
+"closes" where the previously-best target did not. A correct label fix
+falsified the audited property of the set, and §15's sentence has been wrong
+since the day it landed.
+
+**And then I did it again, in the commit before this paragraph.** The
+bundled run above reports 18 for `cases.txt` because `eval` compiles the
+sets in with `include_str!` and that binary predates §47.9.3's edit. Auditing
+two copies of the file with `--cases` isolates the change exactly:
+
+| `cases.txt` audited | mean overlap | sharing a word in <0.2% |
+| --- | --- | --- |
+| without `gcp(1)` | 78% | 18 |
+| with `gcp(1)`, as committed | 78% | **19** |
+
+```
+BORROWS     rarest "timestamps" in 0.15% of pages, 3/4 words shared  -> gcp(1)
+        copy a file and keep its timestamps
+```
+
+`gcp(1)` carries the literal string "timestamps" twice — `-p  same as
+--preserve=mode,ownership,timestamps` — and `cp(1)` carries it zero times,
+documenting the same behaviour as "modification time". The word is in 0.15%
+of pages, under the threshold. So `cases.txt:78` was a case whose intent
+shared no distinctive word with any accepted page, and adding the GNU twin
+the set's own convention requires made it one that does. One word, in one
+page, added for a reason that has nothing to do with vocabulary.
+
+The fix stays. The 2026-12-04 note's rule is the governing one — a key that
+contradicts itself across two files is a defect whichever side is right —
+and §15.1 is explicit that the threshold "flags cases for a person to reread.
+It is not a filter the set is built by". `cases.txt:78` is now flagged, which
+is the audit working. What is recorded here is the cost, because the previous
+instance of this was not recorded at all.
+
+**The structural finding is that the audited property has no test.** §15.1
+describes a procedure a person runs and reads. Two in-convention label
+fixes, three weeks apart, have each silently moved its headline number, and
+in both cases the mechanism was identical and invisible in the diff: the
+diff shows a page name being added to a key, and the property it breaks is
+computed from the page's *text*, which is not in the diff and not in the
+repository. Nothing fails. An assertion in
+`the_bundled_paraphrases_parse_and_are_not_in_the_other_set`'s neighbourhood
+— the borrowing count of each bundled set is exactly N — would have caught
+both, and would have cost one line. That is the cheapest item in §47 and it
+is a direct consequence of §15.1's own argument, which was that a set
+claiming its queries avoid their targets' words "is worthless until 'share a
+word' means something checkable". It was made checkable and then left
+unchecked.
+
+**On §47.9.3's own argument, the audit agrees, and by a margin.** The two
+reviewer candidates, scored as an external set beside two established
+`paraphrases.txt` entries as controls:
+
+| intent | rarest shared word | share of pages | words shared |
+| --- | --- | --- | --- |
+| `recursively copy a directory preserving permissions` | "recursively" | 0.24% | 4/5 → `gcp(1)` |
+| `resolve a domain name to an ip address` | "resolve" | 0.34% | **5/5** → `host(1)` |
+| `turn a machine's name into the number the network uses` — control | "machine" | 0.70% | 6/7 → `dig(1)` |
+| `put one word in place of another everywhere in a file` — control | "word" | 0.83% | 5/7 → `sed(1)` |
+
+Mean word overlap for the two candidates together is 84%, against the
+paraphrase set's 56% and close to `cases.txt`'s 78%. Their rarest shared
+words are two and three times rarer than the controls', and "resolve a
+domain name to an ip address" shares **every one of its content words** with
+`host(1)`. Neither trips the 0.2% flag, so this is not the threshold
+speaking; it is the two columns §15.1 says to read. §47.9.3's conclusion was
+reached from the file's header and is now measured: these are
+vocabulary-sharing queries, and `paraphrases.txt` is the wrong file for
+them.
+
 ### 47.10 Not settled
 
 * **Neither review's headline finding is the most expensive one in here, and
@@ -12284,6 +12402,15 @@ right, so it is reported rather than fixed.
   recorded here as a reviewer's judgment and are not treated as
   measurements; §20's rule about a number nobody can attribute applies to
   somebody else's numbers too.
+* **The audited property has no test, and that is one line.** §47.9.4's
+  mechanism broke §15.2's headline number twice, three weeks apart, and both
+  times the diff was a page name added to an answer key while the property
+  that moved was computed from that page's text — not in the diff, not in
+  the repository. An assertion that each bundled set's borrowing count is
+  exactly N, beside the five-word test that already exists, would have
+  failed on both. Writing it means choosing what N is for `cases.txt`, which
+  is a decision (19 as committed, or 18 by reverting `gcp(1)`) and not a
+  measurement.
 * **The interesting category has no file.** `paraphrases.txt` measures
   disjoint vocabulary and `cases.txt` measures shared vocabulary and is
   frozen as the unfiltered baseline. §47.9.3's three reviewer queries are
@@ -12296,15 +12423,12 @@ right, so it is reported rather than fixed.
   case, only as this prose. A third file — shared vocabulary, filtered,
   its own denominator — is the obvious answer and is not designed; the
   question it would have to settle first is what it is a baseline *for*.
-* **The `gcp(1)` fix is reasoned, not run.** §47.9.3 argues 82.4% and 0.627
-  are unchanged because a case that already hits cannot be unhit by widening
-  its key, and because `gcp(1)` is outside the window for that case's own
-  wording. That is sound and it is still arithmetic on one case rather than
-  an evaluator run; `eval --paraphrases` and `eval` have not been executed
-  since the edit. The same applies to §15.1's audit, which would be the
-  instrument that decides §47.9.3's vocabulary argument by measurement
-  instead of by reading the header — a candidate set was prepared for
-  `eval --cases --audit` and the run did not happen.
+* **The `gcp(1)` fix is score-reasoned, not score-run.** §47.9.3 argues
+  82.4% and 0.627 are unchanged because a case that already hits cannot be
+  unhit by widening its key, and because `gcp(1)` is outside the window for
+  that case's own wording. That still holds and it is still arithmetic on one
+  case: `eval` and `eval --paraphrases` have not been executed since the
+  edit. What *was* run is §15.1's audit, and §47.9.4 is what it said.
 * **No tester was asked to run again.** Four of seven top findings are
   answered by commits that landed after both runs, which is the best
   possible outcome and also means the reviews cannot be used to check the
