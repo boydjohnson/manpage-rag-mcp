@@ -110,13 +110,21 @@ pub fn fixed_list() -> ListResourcesResult {
 /// each one has, is not a list anybody wants delivered. The templates say
 /// how to build the URI, and `search_man` hands back the ones worth reading.
 pub fn templates() -> ListResourceTemplatesResult {
+    let floor = crate::thousands(SECTION_CHARS_MIN);
+    let ceiling = crate::thousands(SECTION_CHARS_MAX);
+    let default = crate::thousands(SECTION_CHARS_DEFAULT);
+    // The three numbers in both descriptions below are read from the
+    // constants rather than typed, because a resource template publishes no
+    // schema: for this door the prose *is* the machine-readable part, so
+    // §40.5's argument for deleting a restatement does not apply here and
+    // §40.6 derives it instead.
     let page = ResourceTemplate::new("man://{section}/{name}", "manual page")
-        .with_description(
+        .with_description(format!(
             "A page's summary and the headings it has, e.g. man://1/tar. \
              Takes ?max_chars=N, which bounds the body and, separately, the \
-             heading and cross-reference lists beside it; 8,000 by default, \
-             clamped to 200..=40,000.",
-        )
+             heading and cross-reference lists beside it; {default} by \
+             default, clamped to {floor}..={ceiling}.",
+        ))
         .with_mime_type(PAGE_MIME);
     // The first example was `man://8/mount/EXIT_STATUS` until §38.12 read it:
     // macOS's `mount(8)` documents its exit status inside `DESCRIPTION`, so
@@ -127,14 +135,14 @@ pub fn templates() -> ListResourceTemplatesResult {
     // to — an example in a published description is a claim about this index
     // and should be checked like one.
     let heading = ResourceTemplate::new("man://{section}/{name}/{heading}", "page section")
-        .with_description(
+        .with_description(format!(
             "One section of one page, e.g. man://1/tar/EXIT_STATUS. A space \
              in a heading becomes an underscore; a literal underscore, \
              percent or question mark is percent-escaped, so `EXPORT_OK` is \
              man://3pm/NetAddr::IP::Lite/EXPORT%5FOK. Takes ?max_chars=N \
-             for the body budget; 8,000 by default, clamped to \
-             200..=40,000.",
-        )
+             for the body budget; {default} by default, clamped to \
+             {floor}..={ceiling}.",
+        ))
         .with_mime_type(PAGE_MIME);
     ListResourceTemplatesResult::with_all_items(vec![page, heading])
 }
@@ -233,8 +241,8 @@ pub async fn read(index: &Index, uri: &str) -> Result<ReadResourceResponse, Erro
 ///
 /// The same two numbers as the tool, taken from the same constants, because
 /// the two doors reach the same text: a resource read that stopped at 20,000
-/// where the tool stops at 8,000 was the loosest bound in the server and
-/// §18.5 counted that against it. The default is now the tool's default and
+/// where the tool stopped at its own default was the loosest bound in the
+/// server and §18.5 counted that against it. The default is now the tool's default and
 /// a caller who wants the old generosity asks for it, which is the half of
 /// the complaint that was about having no say rather than about the number.
 fn budget(query: Option<&str>, uri: &str) -> Result<usize, ErrorData> {
