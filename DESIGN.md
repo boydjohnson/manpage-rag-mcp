@@ -14257,8 +14257,19 @@ renamed by hand. The three in code were safe without anyone being careful:
 three in prose had nothing checking them and went through the pass untouched
 — §20.2 still said `build.rs` stamps `MAN_RAG_BUILD`, and §49.6 and §49.8
 still named `MAN_RAG_INDEX` beside crate paths the script *had* rewritten in
-the same sentence. They were caught by re-grepping while merging §55, not by
-the rename, and a tenth rule covering `MAN_RAG_` now exists so a second
+the same sentence. On `origin/main` all three sentences are correct — the
+code there reads those names — so this is not a pre-existing defect but one
+the pass introduced by omission.
+
+Two of the three were stale rather than false. `MANPAGE_RAG_INDEX` has the
+runtime fallback above, so prose naming the old spelling still described a
+name the server reads. §20.2's was in a third class: `MANPAGE_RAG_BUILD` is
+`cargo::rustc-env` and `env!`, compile-time, where a fallback is not a thing
+that can exist — so after the rename nothing anywhere read `MAN_RAG_BUILD`
+and the sentence named a variable that was gone. Only the first class is a
+deprecation note worth leaving for later; the second was wrong the moment the
+rename landed. They were caught by re-grepping while merging §55, not by the
+rename, and a tenth rule covering `MAN_RAG_` now exists so a second
 checkout does not inherit the omission. The gap is the inverse of the one-shot
 problem in §56.6 — there a rule was too broad for the prose quoting the old
 names, here the table was too narrow for the prose describing them — and both
@@ -14361,6 +14372,35 @@ after this merges pays the two seconds once more.
   substitution tool cannot tell a name from a name being discussed. It is
   documented as run-once-on-an-unrenamed-checkout and that is the whole
   guarantee.
+* **A 741-substitution rename across 56 files adds no test, and that is
+  correct rather than a gap.** The existing suite *is* the test for a rename:
+  if a name moved on one side only, `cargo test --workspace --all-targets`
+  and the two weights-gated suites fail to compile, which is why §53's job
+  matters more here than anywhere else. But it means the only evidence this
+  change is sound is that nothing broke — and "nothing broke" was equally
+  true of the pass that left three `MAN_RAG_` sentences wrong. The compiler
+  covered the code, nothing covered the document, and a green suite says
+  nothing about either. §56.3's finding is the env-var instance; the limit is
+  the whole rename's.
+* **Two verification greps in this section's own work matched nothing, for
+  the same reason.** `git grep -E` is POSIX ERE: `\b` and `\s` are not in it,
+  so `'\bMAN_RAG_'` and `'^\s*#\[test\]'` each returned zero and each looked
+  like a clean answer. The first made an env-var check vacuous, and the
+  second made a test-count walk report 0 tests at twelve consecutive commits
+  — an implausible number that was read as data for one minute. `[[:space:]]`
+  and a re-run gave 24 at every commit since #40. The pattern that silently
+  matches nothing is worse than the one that errors, and twice in one
+  afternoon is enough to write down: in `git grep`, use POSIX classes, and
+  treat a zero from a pattern with a backslash escape as a failed query until
+  proven otherwise.
+* **One figure was attributed to the wrong cause, which is §20's failure
+  exactly.** A run here showed `manpage-embed`'s lib at 24 and this branch
+  reported it as one more than before §55. §55 adds no test and neither does
+  the rename; the lib went 21 → 24 at #40 and has been 24 at every commit
+  since. The count was right and the attribution was invented, caught by the
+  session that had measured the diffs rather than a run. The habit it argues
+  for is naming which crate's lib and which commit a comparison is against,
+  because "lib" has meant four different crates in one afternoon.
 * **The section number was taken on a guess, and the guess held.** 53, 54 and
   55 were claimed within one hour by three branches. This is 56 because 55
   was pushed on a branch that had not merged; it has since merged as §55 and
