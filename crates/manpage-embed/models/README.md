@@ -105,15 +105,24 @@ holding the real copies first, or repoint the links at
 `build.rs` reads the weights as absent (`Path::exists` follows symlinks), and
 the two gated suites compile to nothing.
 
-Check with `--list`, not with a passing run — per suite, because a combined
-count over all five test files cannot show which one is empty:
+**Then touch `build.rs`, or the repair will not take effect.** A move or a
+repointed symlink presents the weights with their original dates, which are
+older than the build that already ran, so cargo sees nothing changed, does
+not re-run the build script, and leaves the encoder switched off. The
+"is absent" warning keeps printing — which looks like the move having failed,
+when only the fingerprint is stale. A fresh *fetch* does not need this,
+because fetched files are newer than the last build.
 
 ```bash
+touch crates/manpage-embed/build.rs     # or: cargo clean -p manpage-embed
 for s in embed store; do echo "$s: $(cargo test -p manpage-embed --test "$s" -- --list | grep -c ': test$')"; done
 ```
 
-`embed` should report 7 and `store` 9; this is the check `.github/workflows/ci.yml`
-runs in both directions. Empty suites pass, so a green run proves nothing here. `build.rs` warns the first time it finds
+`embed` should report 7 and `store` 9; this is the check
+`.github/workflows/ci.yml` runs in both directions. Check per suite, because a
+combined count over all five test files cannot show which one is empty — and
+run it *after* the touch, since before it the loop reports 0 and 0 whether the
+move worked or not. Empty suites pass, so a green run proves nothing here. `build.rs` warns the first time it finds
 the weights absent, but `cargo::rerun-if-changed` means it does not re-run
 while the path stays missing, so later builds say nothing at all.
 
