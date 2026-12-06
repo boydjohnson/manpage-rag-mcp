@@ -1512,7 +1512,12 @@ What makes it trustworthy is that it moves with the thing it is a proxy for:
 > 0.841 → 0.939, so the proxy moves and the thing it proxies for does not.
 > Either it stopped tracking when the corpus reached 16,292 pages, which
 > would leave the shipped ×4 unjustified and 46% slower for nothing, or
-> recall@6 was always too coarse to see what it sees. Unsettled.
+> recall@6 was always too coarse to see what it sees. **§47.9.7 settles it
+> against the proxy:** recall@20 is 89.2% at all four budgets too, and the
+> paraphrase set is flat in every cell, so the window was never the problem.
+> Across a worst probe spanning 0.180 to 0.840 these 112 questions are
+> answered identically. The grid above moved when it was taken; it does not
+> move now, and the shipped ×4 rests on nothing currently measured.
 
 Four configurations, monotone in both columns, on a corpus where the labelled
 set independently agrees. That is the whole claim: not that 0.962 is good,
@@ -12561,8 +12566,78 @@ for ×4 has expired and the default is unjustified; or recall@6 at a window
 of six is simply too coarse to see what the proxy sees, in which case §9's
 grid was reading seed noise as signal in the first place and the agreement
 it rests on was luck. Settling it needs the labelled set scored at a wider
-window — recall@20, say — where a change of order has somewhere to show up,
-and that has never been run. §10.3's open items are the right place for it.
+window — recall@20, say — where a change of order has somewhere to show up.
+
+> **§47.9.7 ran it and the first reading is right.** recall@20 is 89.2% at
+> every budget, the paraphrase set is flat in all four of its cells, and the
+> same cases are found throughout. The window was not the problem, so the
+> proxy has expired rather than the sets being too coarse.
+
+#### 47.9.7 recall@20, run: the window was not the problem, and §9's proxy has stopped tracking
+
+§47.9.6 left two readings of the same fact — the arroy probe mean moving ten
+points while recall@6 did not move at all — and said the way to choose
+between them was to score the labelled set at a wider window, where a change
+of *order* has somewhere to show up. Every call site in `eval` had
+`DEFAULT_SEARCH_LIMIT` written into it, so this adds `--at N`, clamped to
+`MAX_SEARCH_LIMIT` because `SearchRequest::with_limit` clamps there anyway,
+and announced in the header of every table it prints for the reason §15's
+`--paraphrases` label is: a recall figure whose window is not stated will be
+compared with the wrong thing.
+
+One store, one binary, one set of cases; only arroy's `search_k` multiplier
+varies.
+
+| | probe mean | worst probe | labelled @6 | labelled @20 | paraphrase @6 | paraphrase @20 |
+| --- | --- | --- | --- | --- | --- | --- |
+| ×1 | 0.841 | 0.180 | 82.4% / 0.644 | 89.2% / 0.634 | 55.3% / 0.321 | 65.8% / 0.331 |
+| ×2 | 0.894 | 0.360 | 82.4% / 0.636 | 89.2% / 0.634 | 55.3% / 0.321 | 65.8% / 0.331 |
+| ×4, shipped | 0.939 | 0.640 | 82.4% / 0.630 | **89.2% / 0.634** | 55.3% / 0.321 | 65.8% / 0.331 |
+| ×8 | 0.977 | 0.840 | 82.4% / 0.630 | 89.2% / 0.627 | 55.3% / 0.321 | 65.8% / 0.331 |
+
+**The window was not the problem.** recall@20 is 89.2% at every budget, as
+flat as recall@6's 82.4%, and the paraphrase set is flat in all four of its
+cells. Across a grid where the proxy's mean spans 13.6 points and its worst
+probe spans **66** — 0.180 to 0.840 — eight of the ten answer-quality cells
+are constant to the decimal, and the same cases are found in each. So the
+second reading is refuted: recall@6 was not too coarse, because recall@20 is
+exactly as blind. §9's proxy has stopped tracking what it is a proxy for.
+
+**What that does and does not say.** It does not say §9 was wrong. Its grid
+moved when it was taken — 73.0% to 77.0% recall@6 from ×1 to ×4 — on a
+smaller corpus and a different forest, and the claim it made, "a drop in it
+means a drop in answers", was supported by what was in front of it. The
+finding has expired. The corpus is now 16,292 pages and 224,085 vectors, and
+on this store an approximate retriever that returns 18% of the true window
+at its worst probe answers these 112 questions exactly as well as one that
+returns 84%. Either the labelled sets do not probe the part of the corpus
+where the trees are weak, or the vectors the trees miss are vectors no case
+needs. Nothing here distinguishes those, and both of them mean the same
+thing for the default: **the shipped ×4 now rests on nothing this project
+measures.** It costs 46% more hybrid query time than ×1 — 6.23s against
+4.26s over the 74 cases — and ×1 is the better configuration on the one cell
+that moves at all, labelled MRR@6, at 0.644 against 0.630.
+
+That is an argument for re-deriving the default, not for changing it here.
+74 and 38 cases cannot license a change to a retrieval parameter when the
+instrument that justified it has been shown blind; what they license is
+distrusting both the parameter and the instrument until something better
+than either has been built. §10.3's open items are where that belongs, and
+§25's reranker conclusion is the precedent for how this project decides a
+configuration question it has measured both ways.
+
+**One methodological note, because it looks like a contradiction and is
+not.** MRR@20 at ×1 is 0.634, *below* its own MRR@6 of 0.644, which is
+impossible if the two are nested — widening a window can only add found
+cases, and a found case only adds to the numerator. They are not nested. The
+candidate pool scales with the requested limit on both sides —
+`request.effective_limit().saturating_mul(over_fetch)` in `lexical.rs` and
+`limit * over_fetch` in `lib.rs` — so asking for 20 hits fetches a larger
+pool, fuses a different population, and reorders cases that were already
+found at 6. Recall is monotone across the two windows and MRR is not
+comparable across them at all. Every MRR in this document should be read as
+carrying its window, and §47.9.6's point about three decimals applies twice
+over here.
 
 ### 47.10 Not settled
 
@@ -12621,19 +12696,26 @@ and that has never been run. §10.3's open items are the right place for it.
   case, only as this prose. A third file — shared vocabulary, filtered,
   its own denominator — is the obvious answer and is not designed; the
   question it would have to settle first is what it is a baseline *for*.
-* **§9's proxy no longer tracks what it is a proxy for.** §47.9.6 went
-  looking for §36's missing three thousandths, found them — the store was a
-  clone and is gone, and MRR at that precision is a forest property — and on
-  the way falsified something load-bearing. §9 picks the shipped oversampling
-  of ×4 off a grid monotone in recall and MRR, and argues the probe mean is
-  trustworthy because "a drop in it means a drop in answers". On this store
-  the probe mean drops 0.939 → 0.841 and the worst probe 0.640 → 0.180 with
-  **no** change in recall@6 — the same 61 cases — no change anywhere in the
-  paraphrase set, and MRR moving the wrong way. So ×4 buys 46% more query
-  time for nothing this project can measure. Whether the proxy expired with
-  corpus growth or recall@6 at a window of six was always too coarse to see
-  it is undecided, and the experiment that would decide it — the labelled set
-  at recall@20 — has never been run.
+* **The shipped oversampling rests on nothing currently measured, and this
+  is not enough to change it.** §47.9.6 found §9's proxy no longer tracking;
+  §47.9.7 ran the experiment that could have excused it and the excuse does
+  not hold — recall@20 is 89.2% at ×1, ×2, ×4 and ×8, the paraphrase set is
+  flat in every cell, and the same cases are found across a worst probe
+  spanning 0.180 to 0.840. So an approximate retriever returning 18% of the
+  true window at its worst answers these 112 questions exactly as well as
+  one returning 84%, and the shipped ×4 buys 46% more query time for nothing
+  either set can see. What is *not* established is that ×1 is safe: either
+  the sets do not probe where the trees are weak, or the vectors the trees
+  miss are vectors no case needs, and 112 cases cannot tell those apart.
+  Re-deriving the default needs an instrument that is not the thing just
+  shown blind. §25 is the precedent for deciding a configuration question
+  measured both ways.
+* **MRR is not comparable across windows, and this document compares it.**
+  §47.9.7's note: the candidate pool scales with the requested limit, so
+  MRR@20 and MRR@6 fuse different populations and reorder cases found at
+  both — which is why ×1 reads 0.644 at six and 0.634 at twenty. Recall is
+  monotone across windows; MRR is not. Every MRR in this document is a
+  figure about one window and none of them says which in its own cell.
 * **No tester was asked to run again.** Four of seven top findings are
   answered by commits that landed after both runs, which is the best
   possible outcome and also means the reviews cannot be used to check the

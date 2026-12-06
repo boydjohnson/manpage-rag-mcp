@@ -186,6 +186,27 @@ fn oversampling() -> Option<std::num::NonZeroUsize> {
     flag("--oversample").and_then(std::num::NonZeroUsize::new)
 }
 
+/// `--at N` scores at a window other than the shipped six.
+///
+/// DESIGN.md §47.9.6 is why this exists. Recall@6 did not move across four
+/// oversampling factors while the arroy probe mean moved 10 points, which
+/// leaves two readings — the proxy has stopped tracking, or a window of six
+/// is too narrow for a change of *order* to show up in it at all. The second
+/// is testable only by widening the window, and every call site here had
+/// `DEFAULT_SEARCH_LIMIT` written into it.
+///
+/// Clamped to `MAX_SEARCH_LIMIT`, because `SearchRequest::with_limit` clamps
+/// there anyway (`query.rs`) and a flag that silently asked for more than it
+/// got would be the §40 defect in a new place. Announced in the header of
+/// every table, for the reason §15's `--paraphrases` is: a recall figure
+/// whose window is not stated is a figure that will be compared with the
+/// wrong thing.
+#[cfg(have_onnx_model)]
+fn window() -> usize {
+    use man_index::query::{DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT};
+    flag("--at").map_or(DEFAULT_SEARCH_LIMIT, |at| at.clamp(1, MAX_SEARCH_LIMIT))
+}
+
 /// The store, with `--oversample` applied and announced.
 #[cfg(have_onnx_model)]
 fn open_store(
@@ -883,13 +904,10 @@ fn run(
     use man_embed::BgeSmall;
     use man_index::ManIndex;
     use man_index::eval;
-    use man_index::query::DEFAULT_SEARCH_LIMIT;
 
+    let at = window();
     let dir = std::path::Path::new(dir);
-    println!(
-        "{} {label} cases, recall and MRR at {DEFAULT_SEARCH_LIMIT}",
-        cases.len()
-    );
+    println!("{} {label} cases, recall and MRR at {at}", cases.len());
 
     // Lexical first, so a host with no weights still gets half the answer.
     let lexical = ManIndex::open(dir.join("index"))?;
@@ -899,7 +917,7 @@ fn run(
         stats.pages, stats.chunks, stats.embedding_model
     );
     let started = Instant::now();
-    let lex = eval::score(&lexical, &cases, DEFAULT_SEARCH_LIMIT)?;
+    let lex = eval::score(&lexical, &cases, at)?;
     let lex_time = started.elapsed();
     drop(lexical);
 
@@ -909,7 +927,7 @@ fn run(
     let store = open_store(dir, embedder)?;
     let hybrid_index = ManIndex::open(dir.join("index"))?.with_semantic(Box::new(store));
     let started = Instant::now();
-    let hyb = eval::score(&hybrid_index, &cases, DEFAULT_SEARCH_LIMIT)?;
+    let hyb = eval::score(&hybrid_index, &cases, at)?;
     let hyb_time = started.elapsed();
 
     println!(
