@@ -1789,3 +1789,111 @@ fn into_flag(matched: FlagMatch) -> FlagMatchOut {
         omitted_chars: 0,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manpage_index::query::SectionText;
+    use manpage_parser::Section;
+
+    /// One budget, three lists, three different numbers of entries dropped.
+    ///
+    /// [`fit_lists`] had no direct test. Everything that reached it came
+    /// through one of the two doors, and both doors go through real pages, so
+    /// the only `ListsOmitted` fields either door has ever made non-zero are
+    /// `available_headings` and `see_also`. `other_sections` is spent first
+    /// of the three and a section name costs one to three characters, so a
+    /// real page would need some seventy sections publishing its name before
+    /// one entry was dropped. No corpus has that, which is why
+    /// `omitted_other_sections` was the one `_meta` key with no assertion
+    /// anywhere behind it. (Written before the prefix was renamed, so the
+    /// key is named without one: the point is which key, not which spelling.)
+    ///
+    /// This asserts the wiring rather than a corpus: the three counts are
+    /// deliberately 3, 2 and 1, so a field assigned from the wrong local in
+    /// the `ListsOmitted` literal fails here instead of being reported to a
+    /// client as somebody else's number.
+    #[test]
+    fn each_list_reports_its_own_omissions() {
+        let mut page = SectionResponse {
+            page_name: "sprawl".to_string(),
+            section: Section::new("1"),
+            summary: None,
+            sections: vec![SectionText {
+                heading: "NAME".to_string(),
+                body: "sprawl - a page with more lists than budget".to_string(),
+                truncated: false,
+                omitted_chars: 0,
+            }],
+            // Four characters each, so a 10-character budget seats two.
+            other_sections: vec![
+                Section::new("3abc"),
+                Section::new("3abc"),
+                Section::new("3abc"),
+                Section::new("3abc"),
+                Section::new("3abc"),
+            ],
+            // One character each, against the 2 the first list leaves.
+            available_headings: vec![
+                "a".to_string(),
+                "b".to_string(),
+                "c".to_string(),
+                "d".to_string(),
+            ],
+            // Two characters, against the 0 the second list leaves.
+            see_also: vec![ManRefOut {
+                target_name: "x".to_string(),
+                target_section: Section::new("1"),
+                exists_locally: true,
+                one_line_summary: None,
+            }],
+        };
+
+        let omitted = fit_lists(&mut page, 10);
+
+        assert_eq!(omitted.other_sections, 3, "{omitted:?}");
+        assert_eq!(omitted.available_headings, 2, "{omitted:?}");
+        assert_eq!(omitted.see_also, 1, "{omitted:?}");
+        assert!(omitted.any());
+
+        // And what was kept is the prefix the budget paid for, not a
+        // selection: `fit_list` stops at the first entry that does not fit.
+        assert_eq!(page.other_sections.len(), 2);
+        assert_eq!(page.available_headings.len(), 2);
+        assert_eq!(page.see_also.len(), 0);
+    }
+
+    /// The first list cannot starve the other two by being spent first.
+    ///
+    /// The order is §30.5's and the reason is in [`fit_lists`]'s own doc, but
+    /// nothing checked that a budget large enough for everything leaves every
+    /// list whole — which is the case every assertion about a *cut* leaves
+    /// untested, and the case a client sees on nearly every read.
+    #[test]
+    fn a_budget_that_fits_cuts_nothing() {
+        let mut page = SectionResponse {
+            page_name: "sprawl".to_string(),
+            section: Section::new("1"),
+            summary: None,
+            sections: Vec::new(),
+            other_sections: vec![Section::new("3"), Section::new("8")],
+            available_headings: vec!["NAME".to_string(), "SYNOPSIS".to_string()],
+            see_also: vec![ManRefOut {
+                target_name: "printf".to_string(),
+                target_section: Section::new("3"),
+                exists_locally: true,
+                one_line_summary: Some("formatted output".to_string()),
+            }],
+        };
+
+        let omitted = fit_lists(&mut page, SECTION_CHARS_MAX);
+
+        assert_eq!(omitted.other_sections, 0, "{omitted:?}");
+        assert_eq!(omitted.available_headings, 0, "{omitted:?}");
+        assert_eq!(omitted.see_also, 0, "{omitted:?}");
+        assert!(!omitted.any());
+        assert_eq!(page.other_sections.len(), 2);
+        assert_eq!(page.available_headings.len(), 2);
+        assert_eq!(page.see_also.len(), 1);
+    }
+}

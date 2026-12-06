@@ -14439,3 +14439,425 @@ after this merges pays the two seconds once more.
   unwritten check would automate. The cost of a late collision is in §55.6;
   the cost of an early one is zero, which is the better argument for building
   the thing than any of the six renumbers.
+
+## 57. `fit_lists` decides what every bounded response drops and had no test at all; the `_meta` key that led me to it had no assertion because nothing on this host can reach it
+
+A session preparing a workspace-wide rename of `man-*` to `manpage-*` listed
+the protocol-visible part of its diff: the `man-rag/` `_meta` prefix becoming
+`manpage-rag/`, "six keys, 15 assertions in `server.rs`". Both figures are
+exact. Broken down per key against `bd6a3df`, the 15 cover five keys:
+
+| `_meta` key | assertions behind it |
+| --- | --- |
+| `man-rag/max_chars` | 5 |
+| `man-rag/truncated` | 4 |
+| `man-rag/omitted_chars` | 2 |
+| `man-rag/omitted_headings` | 2 |
+| `man-rag/omitted_see_also` | 2 |
+| **`man-rag/omitted_other_sections`** | **0** |
+
+Nothing in the workspace named that key except the constant that declares it
+(`resources.rs:87`), the line that inserts it (`:304`), and the server's own
+`INSTRUCTIONS`, which publishes it to clients by name (`lib.rs:351`). A
+rename could have changed five of the six and left a client reading a map
+with two prefixes in it, and no test would have said so.
+
+That rename has since happened — §56 — and the prefix is `manpage-rag/`
+everywhere in the code. **The `man-rag/` spellings in this section are
+deliberate:** every measurement here was taken at `bd6a3df`, before it, and
+renaming them would make the section describe a tree that never existed.
+Paths to files are given in their current form instead, because a path's job
+is to be findable and those files still exist under new names. §57.4 carries
+the one place where that distinction is load-bearing rather than cosmetic.
+
+Chasing that one key is how the larger thing turned up, and it is the larger
+thing: `fit_lists` is the function that decides what every bounded response
+drops — both doors onto a page go through it, which is the whole of §38.3 —
+and it had no direct test of any kind. Everything that had ever exercised it
+arrived through a real page and a real budget — the one kind of input that
+cannot make `other_sections` non-zero at all, and which no assertion had ever
+used to check that a budget large enough for all three lists leaves all three
+whole. One key with no assertion is one key. An untested `fit_lists` is every
+bounded response in the server.
+
+That ordering is not mine. The session doing the rename read the first draft
+of this section, which led with the key, and said the function was the larger
+finding and should lead. It was right, so the heading changed.
+
+### 57.1 What was driven
+
+Two unit tests on `fit_lists`, which had no direct test of any kind, and two
+assertions added to `one_budget_bounds_a_page_through_both_doors`, which
+takes `server.rs` from 15 `man-rag/` assertions to 17 and the per-key count
+in the table above from five keys covered to six. (18 is the file's total
+`man-rag/` count afterwards; the eighteenth is a comment added with them, and
+counting it as an assertion was the first draft's error. Both figures are of
+the old spelling. After the rename the file carries 17 `manpage-rag/`
+occurrences, every one of them inside an assertion, and exactly one line
+still naming `man-rag/` — that same comment, which is history and stays.)
+No behaviour changed; one line of production code is touched and it is a doc
+comment.
+
+### 57.2 The key is unreachable, which is not the same as the key being wrong
+
+The gap is not an oversight, and §20's rule about attributing numbers applies
+to this one too, so here is the arithmetic rather than the assumption.
+
+`fit_lists` spends one list budget over three lists in order, and
+`other_sections` is spent **first** — §30.5's order, for the reason
+`fit_lists`'s own doc gives: it is a handful of entries and it disambiguates
+the page in hand. Its entries are `Section` values, and `fit_list` weighs
+each at `as_str().len()`: one to three characters. The floor on the budget is
+`SECTION_CHARS_MIN`, 200.
+
+So at the floor, with three-character section names, 66 entries fit in 198
+characters and the 67th is the first that can be dropped. A one-character
+section such as `n` needs 201. Against that: this host's manpath has
+**eleven** distinct section names across its nineteen roots — `1`, `1M`, `2`
+through `9` and `n` — which is the ceiling on how many sections could publish
+one name here even if every root published it. Eleven against sixty-seven.
+
+(The first figure written here was eight, from `/usr/share/man` alone. That
+is one root of nineteen, and the ceiling is a property of the manpath, not of
+a directory. Corrected rather than quietly fixed, for §20's reason.)
+
+`SectionOut::omitted_other_sections`' own doc comment has said so in prose
+since it was written — "Realistically zero: a name is published in a handful
+of sections at most, and this list is spent first of the three for that
+reason." The comment was right. What nobody had asked was the different
+question: *is the key named anywhere a change to its name would fail?*
+
+That is the finding worth keeping. A value no input can make interesting is
+exactly the value that gets no test, and a key with no test is a key that can
+be renamed, misspelled or dropped without a single assertion noticing. The
+two properties are not related — one is about the number, the other is about
+the string — and the first one quietly excused the second for as long as
+nobody wrote the rename down.
+
+### 57.3 The tests, and what each one catches
+
+`each_list_reports_its_own_omissions` builds a `SectionResponse` by hand with
+a 10-character budget and three lists sized so the three counts come back
+**3, 2 and 1** — deliberately distinct, because the thing most likely to be
+wrong in a six-field hand-written struct literal is which local went into
+which field. Verified by mutation: swapping `other_sections` and
+`available_headings` in the `ListsOmitted` literal fails the test, and the
+message prints the whole struct, so the reader sees `other_sections: 2,
+available_headings: 3` rather than a bare `left: 2, right: 3`.
+
+`a_budget_that_fits_cuts_nothing` asserts the case every assertion about a
+cut leaves untested and nearly every real read takes: a budget large enough
+for all three lists leaves all three whole and `any()` false. It also says
+that being spent first does not let `other_sections` starve the other two.
+
+The two integration assertions check the key's **presence and its zero**, at
+the 200 budget and at the ceiling. `serde_json` indexes a missing key to
+`Null`, and `assert_eq!(meta[k], json!(0))` fails on `Null`, so one assertion
+covers both the key disappearing and the number going wrong. Verified by
+mutation in the shape that prompted this section — renaming only
+`META_OMITTED_OTHER_SECTIONS`' value to `manpage-rag/omitted_other_sections`
+fails with
+
+```text
+assertion `left == right` failed: {"man-rag/max_chars":200,
+"man-rag/omitted_chars":0,"man-rag/omitted_headings":37,
+"man-rag/omitted_see_also":40,"man-rag/truncated":true,
+"manpage-rag/omitted_other_sections":0}
+  left: Null
+ right: Number(0)
+```
+
+which is the defect printed in full: five keys under one prefix and one under
+the other, in the order a client would receive them. (The map is one line in
+the real output; it is wrapped above to fit this file's width, and nothing
+else about it is edited.) That run predates §56, when `manpage-rag/` was
+still the hypothetical. The mutation has since become the real rename, and
+the assertion survived it.
+
+### 57.4 Not settled
+
+* **The non-zero path is still only reachable synthetically.** `fit_lists`
+  now has a test that drops `other_sections` entries, but only because the
+  test hands it a budget and a list no corpus produces. Nothing asserts the
+  behaviour a client could actually observe, because there isn't any. That is
+  the right state and it is worth naming: the test defends the wiring and the
+  key's name, not a path through the server.
+* **`fit_list` stops at the first entry that does not fit** rather than
+  skipping it and trying the next. `a_budget_that_fits_cuts_nothing` and the
+  prefix assertions in the new test both document the behaviour; neither
+  argues for it. A long first cross reference can therefore cost a short
+  second one its place, and whether that is right has never been decided —
+  §30.5 chose the order of the three lists and said nothing about the rule
+  inside one.
+* **Whether the prefix should be renamed at all is not this section's
+  call.** The rename belongs to another branch and another decision. What
+  this section claims is narrower: whichever way that goes, the six keys now
+  move or stay together, and the suite says so. The dual-emit option — publish
+  both prefixes for one release, as that branch already does for
+  `MAN_RAG_INDEX` and `MAN_RAG_LOG` — was put to that session and is its
+  user's to weigh, not recorded here as a decision.
+* **The eighth section-number collision, and the first that cost nothing.**
+  This section was written as 56. The rename branch had already pushed a
+  `## 56` and its session said so before either of us had the other's
+  commit, so the renumber here was a `sed` over an unpushed file instead of
+  a renumber after a merge. Every earlier instance — §44, §45, §49, §51
+  twice, §53/§54 three ways, §55 — was found by a merge or by a sibling
+  merging first. This one was found by a message. That is not the fix
+  §51.7 named and it does not scale, since it depends on two sessions
+  happening to be talking; but it is the first evidence that the cost of
+  the defect is in the *discovery being late*, not in the numbering, which
+  is worth knowing before anybody prices the CI check.
+* **§51.7's check is aimed at the wrong moment, and that follows from the
+  bullet above.** If the defect is late discovery rather than collision,
+  then a CI check comparing a branch's highest `## N` against `main`'s
+  fires after the number is already written into the prose, the commit
+  messages and every cross-reference — it buys *earlier than a merge*, not
+  *early*. The one instance that cost nothing was caught before any of
+  that, by two sessions talking. What would actually have paid is a check
+  at allocation time, and no git workflow offers that hook: nothing
+  observes the moment somebody types `## 57`. So the check is still worth
+  writing and is still unwritten, but it should be priced as a cheaper
+  renumber rather than as a fix. That reframing came from the rename
+  session reading the bullet above; it is better than what this section
+  first said and is recorded as theirs.
+* **A sentence that counts itself cannot be corrected, only rewritten.**
+  The bullet below first gave one total for the old key names in this
+  section, and that total included the bullet's own text — so every edit to
+  the sentence changed the number the sentence asserted, and two successive
+  corrections were each wrong by the time they were written. The fix is not
+  a better count: it is counting two things neither of which the counting
+  sentence contains, which is why it now reports full key names and bare
+  prefixes separately. Worth a bullet because §20 is about numbers nobody
+  can attribute and this is a different failure with the same symptom — a
+  number that was correct when measured and false when published, where
+  the act of publishing it is what made it false. The rename session,
+  reading the correction, called it self-reference as a measurement defect,
+  and neither of us has seen it in this file before.
+* **This section's prose quotes the old key names on purpose.** Eleven of
+  them are written out in full and four more mention the bare prefix. §57
+  is about a state at `bd6a3df`, so those names are history here rather
+  than current ones, and the `manpage-rag/` occurrences are a mutation's
+  output rather than a proposal. A mechanical rename cannot tell a name from a
+  name being discussed — the rename session reports its own script mangling
+  four of its sentences that way — and in the two Rust files the 17
+  assertions *should* move while the 3 comments beside them want reading
+  first, as most of these do not move at all.
+
+  One instance is worth naming because it is about to become fragile.
+  `MAN_RAG_INDEX` and `MAN_RAG_LOG`, in the dual-emit bullet below, are
+  **correct as written and must not move**: the sentence names them as the
+  old spellings that branch keeps reading, so renaming them would make it
+  claim the opposite of what it says. They survived that branch's first
+  pass by accident — its rule table had nine entries, all hyphenated or
+  snake_case, and none matched an uppercase `MAN_RAG_`, which is the gap it
+  recorded in its own §56.3 — a forward reference, since §56 is #45 and
+  that has not merged — after finding three *other* prose mentions stale
+  for hours: §20.2 on `MAN_RAG_BUILD` and §49.6 and §49.8 on
+  `MAN_RAG_INDEX`, each sitting beside crate paths the same pass had
+  rewritten in the same sentence. All three are fixed on `main` now, so a
+  reader checking those sections finds `MANPAGE_RAG_BUILD` and
+  `MANPAGE_RAG_INDEX`; the names above are what they said while stale. A
+  rule now exists, so the next pass will reach this sentence, and the
+  correct answer for it is still no. Grep `MAN_RAG_` case-sensitively when
+  rebasing, and check any environment variable against the code that reads
+  it rather than against this file, which was the half that was wrong —
+  done once already: on the merged tree `main.rs` reads `MANPAGE_RAG_INDEX`
+  first and still reads `MAN_RAG_INDEX` with a line on stderr, so the
+  sentence above is describing live behaviour, not a memory of it. Whoever
+  rebases this section over the rename decides that sentence by sentence;
+  the bullet on the rebase below is what that came to.
+* **The rename that prompted this did not drop a key.** That session
+  verified its own pass by grep: `man-rag/` is 0 in `crates/` and 0 in
+  `DESIGN.md` after it. So nothing here catches a defect that happened —
+  the assertion catches the *next* one, and the printed `_meta` object in
+  its failure message names the defect outright rather than reporting a
+  bare count mismatch. A test written for a change that already went right
+  is the cheapest kind to write and the easiest kind to skip.
+* **`\s` in `git grep -E` does not fail loudly, and what it returns
+  instead depends on the directory you point it at.** Found while checking
+  a peer's test count, and it is the verification tool rather than the
+  thing verified. `git grep` runs POSIX
+  ERE, where `\s` is not a class, so it degrades to a literal `s`. In
+  `^\s*#\[(tokio::)?test\]` the `*` then makes that literal optional, and
+  the pattern silently becomes "anchored at column 0". Measured at
+  `df21a17`:
+
+  | pattern | matches |
+  | --- | --- |
+  | `^\s*#\[(tokio::)?test\]` | 157 |
+  | `^s*#\[(tokio::)?test\]` (literal, no backslash) | 157 |
+  | `^#\[(tokio::)?test\]` (column 0 only) | 157 |
+  | `^\s+#\[(tokio::)?test\]` | 0 |
+  | `^[[:space:]]+#\[…\]` (indented only) | 188 |
+  | `^[[:space:]]*#\[…\]` (the truth) | **345** |
+
+  157 + 188 = 345, so the degraded pattern found every unindented test
+  attribute and no indented one: every test inside a `mod tests` block is
+  invisible to it. `git grep -P` gives 345, as does this shell's `grep`,
+  which is a `ugrep` wrapper and does implement `\s` — so whether the
+  pattern works depends on which of three engines the same four characters
+  reach, and nothing in the command says which.
+
+  The first version of this bullet said the quantifier decides whether the
+  failure is loud — `\s+` giving the zero that gets noticed, `\s*` the 157
+  that does not. **That is wrong, and the peer whose zero it was corrected
+  it.** Its pattern was `\s*`, the 157 row, and it got 0 because it had
+  scoped the search to a subtree where every test sits inside a `mod tests`
+  and nothing is at column 0. Scope decides, not the quantifier. The same
+  four characters, at `df21a17`:
+
+  | scope | `\s*` | `[[:space:]]*` |
+  | --- | --- | --- |
+  | `crates/manpage-embed/src` | 0 | 24 |
+  | `crates/manpage-index/src` | 0 | 100 |
+  | `crates/manpage-mcp-server/tests` | **49** | **49** |
+  | the repository | 157 | 347 |
+
+  Re-measured on this branch after §56's rename rather than left at
+  `df21a17`, so a reader can re-run it. The three sub-scope rows are
+  identical to the pre-rename ones; only the repository total moved, by the
+  two tests this section adds.
+
+  The third row is the one that should worry anybody. In an integration-test
+  directory, where attributes sit at column 0, the broken pattern is
+  **exactly right** — not plausible, correct — while remaining broken for
+  every `mod tests` in the workspace. So one command is silently zero in two
+  places, confidently 46% in a third and indistinguishable from correct in a
+  fourth, and which you get depends on the indentation of the code you point
+  it at, a property with nothing to do with what you are counting.
+
+  That also sharpens the rule this section arrived at by way of replacing
+  the peer's. A counting pattern that has not been run against a
+  known-positive input has not been tested, whatever number it returned —
+  but the control has to contain an *indented* instance, or be run in the
+  scope the measurement will use. A positive control in
+  `crates/manpage-mcp-server/tests` returns 49 and passes while the pattern
+  is wrong everywhere else. The control that cleared this file's own figure was
+  a diff known to add exactly two tests, both of them inside a `mod tests`,
+  which is why it would have failed had the engine not supported `\s`. That
+  was luck in the choice of input, and it is recorded as luck.
+
+  One more control was offered, this file called it a coincidence, and that
+  was wrong. The peer noted that `[[:space:]]*` gives 345 and the suite
+  reports 345 passing. This bullet replied that the two differ by a
+  doc-test: 345 attributes against **346** passing at `df21a17`, 347
+  against 348 here. The doc-test is real — one, in `manpage_parser`, at
+  `crates/manpage-parser/src/lib.rs - (line 9) - compile`, re-checked after
+  the rename and still line 9 — but the command the
+  peer named is `cargo test --workspace --all-targets`, and
+  `cargo test --help` says of that flag, in its own parentheses, "Test all
+  targets (does not include doctests)". Verified here. So the doc-test is
+  excluded from both sides and 345 = 345 holds; the 346 is the default
+  invocation, which includes it. Both numbers were right and this bullet
+  compared two invocations without checking which one the other had used.
+
+  Which is the fifth figure today that was right or wrong by accident
+  rather than by method, and the only one that occurred inside a
+  *correction*. The principle the correction was built on survives its own
+  example and is the thing to keep: a control that agrees is not the same
+  as a control that agrees for the right reason. What that demands here is
+  the clause naming `--all-targets`' exclusion, without which a reader who
+  assumes the default invocation reaches exactly the wrong conclusion, as
+  this bullet did.
+
+  **The refinement that does survive is about the environment, not the
+  doc-test.** `345 attributes = 345 passing` holds only where *both* sets
+  of weights are present, and there are three states rather than two. This
+  bullet first said the no-weights figure was 329, subtracting the 16
+  attributes in `tests/embed.rs` and `tests/store.rs`, which open with
+  `#![cfg(have_onnx_model)]`. The peer found a seventeenth: `src/minilm.rs`
+  carries one test attribute and `mod minilm` sits behind
+  `#[cfg(have_rerank_model)]` at `src/lib.rs:90`, so the whole module and
+  its test vanish with the reranker. Verified here — `minilm.rs` 1,
+  `passage.rs` 15, `pool.rs` 4, `store.rs` 4, which is the 24 this machine
+  reports for that lib.
+
+  | checkout | gates set | attributes that compile |
+  | --- | --- | --- |
+  | `ci.yml`'s `test` job | neither | **328** |
+  | `ci.yml`'s `with-weights` job | `have_onnx_model` only | **344** |
+  | a developer machine | both | **345** |
+
+  All three rows are of `bd6a3df`, before this branch. On the rebased tree
+  the developer row is **347** and the suite reports **348** passing, the
+  extra one being `manpage_parser`'s doc-test, both measured here; the two
+  added attributes are this section's own unit tests on `fit_lists`, which
+  land in `manpage-mcp-server`'s lib, a target that had no tests at all and
+  so has no row in the 328 decomposition below. The other two rows move to
+  330 and 346 by the same arithmetic, which is exactly the kind this bullet
+  goes on to call unsatisfying — nobody has run them.
+
+  328 + 16 = 344, + 1 = 345. The middle row is not an invention: the job
+  runs `./scripts/fetch-models.sh encoder` and deliberately does not fetch
+  the 86 MiB reranker, which `ci.yml` records as §53.6's doing. So even the
+  job whose name says it has the weights is one test short of this file's
+  345, and nothing in `cargo test --workspace --all-targets` says which of
+  the three rows it is standing in.
+
+  The 328 is now measured rather than derived, which the rule above asked
+  for and this bullet could not supply: the peer read it off a green CI run
+  whose no-weights job reports 656, the suite run twice — `--lib --bins
+  --tests` and then `--all-targets` — each half summing to 328 as
+  23 + 6 + 9 + 2 + 100 + 60 + 49 + 64 + 15. Recording it as arithmetic was
+  the honest call at the time; the run existed and neither of us had read it.
+
+  And the seventeenth attribute is not an arbitrary off-by-one. It is
+  §53.6's finding — the `have_rerank_model` gate being coarser than the
+  test it guards — reappearing as a discrepancy in someone else's
+  arithmetic four sections later. The gate too coarse to describe is the
+  one too easy to forget when counting.
+
+  Which gives the three instances one shape. **Scope** decides (the
+  directory), **environment** decides (which of 254 MiB of weights are on
+  disk), and **invocation** decides (`--all-targets` versus plain
+  `cargo test`). Three properties that change the answer, none of which
+  appears in the command that produced it. That is one finding with three
+  instances, not three findings, and it is why the pair a reader should be
+  given is always a count *and* the tree it was counted on.
+
+* **Rebasing this section over the rename cost two decisions and one
+  near-miss, and the near-miss was the environment rung arriving by
+  accident.** Git's rename detection carried the new `mod tests` from
+  `crates/man-mcp-server/src/tools.rs` into `crates/manpage-mcp-server/`
+  with no conflict — but it moves *files*, not the contents of lines that
+  exist only on one side, so `use man_index::query::SectionText;` and
+  `use man_parser::Section;` arrived unchanged and would not have compiled.
+  `tests/server.rs` conflicted honestly and was resolved to the new prefix.
+
+  The near-miss: this worktree reached its weights through two symlinks at
+  `crates/man-embed/models/`, which are gitignored, so the rename left them
+  where they were. Two consequences, neither announced. `crates/man-embed/`
+  still existed — holding nothing but those two links — and `members =
+  ["crates/*"]` globbed it, so `cargo` refused to load the workspace at
+  all; that one is loud. The quiet one is what would have happened next:
+  `crates/manpage-embed/models/` had no weights, so `have_onnx_model` and
+  `have_rerank_model` would both have gone unset and **17 tests would have
+  stopped existing** — the 345 rung silently becoming the 328 rung, on a
+  developer machine, with a green suite reporting it. That is the table
+  above happening to the person who wrote the table, and it was caught only
+  because the loud failure came first. With an explicit member list instead
+  of the glob there would have been no loud failure to catch it.
+
+  And a third one, mine, on the way out: the merge was committed with the
+  hand-fixed `tools.rs` still unstaged. `git add` had been called on the
+  two conflicted paths and on nothing else, so the commit carried the
+  auto-merged file — the one that still said `use man_index::` and does not
+  compile — while every gate had run against the working tree, which did.
+  A green 348 would have certified a commit it never built. Caught by
+  `git status` printing one ` M` line after the commit, not by any check
+  that was looking for it; amended before anything was pushed.
+
+  Three near-misses in one rebase, and they are the same shape: a symlink,
+  an unstaged file, and — the rename session's own, from `create_dir_all`
+  succeeding on a directory nothing was ever built in — a path that isn't
+  there. In each case something true is reported about a tree that is not
+  the tree in question, and the report is a success. The check that would
+  have caught two of the three costs nothing: ask which tree the number came
+  from. That is what anchoring the ladder above to `bd6a3df` is for, and it
+  is the question I did not ask of my own commit — the figure was right, the
+  tree it was measured on was not the one it was about to vouch for.
+* **This is still the only audit of its kind.** The question "which published
+  names does no test name?" was asked once, about one `_meta` map, because a
+  rename was coming. Nothing asks it about tool field names, error codes, or
+  the `man://` URI grammar, all of which are equally published and equally
+  reachable only through assertions somebody thought to write.
