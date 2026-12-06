@@ -44,8 +44,17 @@ pub struct Fields {
     /// refusing to open a perfectly good index over a filter it does not
     /// need would be the worse failure. Unlabelled, it filters nothing and
     /// the claims filter in [`crate::ManIndex::search`] keeps answering
-    /// correctly; the next full reindex writes the field and turns the
-    /// clause on.
+    /// correctly.
+    ///
+    /// Turning the clause on takes a *new directory*, not a new pass. The
+    /// schema is written once, when the directory is created, so no number
+    /// of reindexes — forced ones included — can add this field to an index
+    /// that has none: [`fields_of`] resolves `None` every time, every
+    /// document is written without the field, and such an index confines
+    /// post-hoc forever. This comment used to end "the next full reindex
+    /// writes the field and turns the clause on", which is false, and §53
+    /// is the measurement that found it out through the identical sentence
+    /// about `entry_id`.
     pub environments: Option<tantivy::schema::Field>,
     /// Which flag entry this document is, for the documents that are one.
     ///
@@ -57,8 +66,11 @@ pub struct Fields {
     /// `None` for an index written before the field existed, for the reason
     /// [`Fields::environments`] gives: the schema lives in the directory,
     /// so the field cannot be added to an index in place. Such an index
-    /// keeps answering and reports no matched entry; the next full reindex
-    /// writes the field.
+    /// keeps answering and reports no matched entry — and keeps reporting
+    /// none until its tantivy directory is deleted and rebuilt. A forced
+    /// pass over the directory it already has rewrites every document
+    /// without the field, which is what §53 measured on a live index: 113
+    /// seconds, 16,292 pages updated, `matched_flag` still null.
     pub entry_id: Option<tantivy::schema::Field>,
 }
 
