@@ -10396,3 +10396,210 @@ worth naming as a trend rather than a one-off.
   hand in §42.2 and asserted nowhere. This is §25.9's configuration problem
   arriving in the test suite: the two interesting rows need weights on disk,
   and CI has none.
+## 43. The tokenizer was read from the build directory, and the comment describing that risk had already dismissed it
+
+§20 is about a server that keeps its build for a whole session, and the
+failure there is a server answering from old code. This is the adjacent
+fault with a worse ending: a server that cannot answer at all. It was found
+the same way — by installing one and starting it — and the fix is #29,
+merged as `1b09586`.
+
+The short version: the weights are compiled into the binary and
+`tokenizer.json` was read at startup from a path fixed at compile time, so
+the binary was whole and depended on the directory it had been built in
+still existing. `cargo install` is enough to break that. The doc comment on
+the function that did it had already named the hazard and dismissed it in
+the same sentence, which is the shape §20.3 is about, and that comment was
+additionally attached to the wrong item. The tokenizer is now carried in the
+binary. §43.5 is the finding, and it is about the verification rather than
+the code: the evidence that the fix worked was gathered and *then* made
+false, by me, in the cleanup step.
+
+### 43.1 What it looked like
+
+A release binary built from a temporary checkout, installed over
+`~/.cargo/bin/man-mcp-server`, and started by the client:
+
+```
+Error: tokenizing failed: No such file or directory (os error 2)
+```
+
+Exit 1, zero bytes on stdout, no frame served — so the client reports the
+connection closed rather than a tool error, and nothing in the message names
+a path or says which file. The binary was 62.14 MiB with `Metal.framework`
+linked and both models compiled in. Nothing was wrong with it. The file it
+wanted had never been in it.
+
+The temporary checkout had been removed after the install, which is the
+proximate cause and the least interesting part. The durable version of the
+same fault was already in place and had been for some time: the server this
+project had been running all along resolved its tokenizer into
+`.claude/worktrees/man-rag-mcp-query-tools-62db48/crates/man-embed`, a
+disposable worktree. It would have failed identically the first time that
+directory was reaped, with nobody having rebuilt anything and nothing to
+point at.
+
+### 43.2 The weights are in the binary and the tokenizer was not
+
+Two mechanisms sat next to each other in `man-embed`, and only one of them
+survives the build:
+
+- the ONNX graphs, through `include!(concat!(env!("OUT_DIR"), …))` — 126.93
+  MiB of encoder and 86.80 MiB of reranker, resolved at compile time and
+  linked in;
+- `tokenizer.json`, through
+  `std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(…)` — 694.72 KiB,
+  resolved at compile time and *read at run time*.
+
+`env!` in both, so both look alike in the source. The first bakes in
+contents and the second bakes in a filename, and a filename is only as good
+as the machine and directory it was written on. 694.72 KiB out of 213.72 MiB
+of model data decided whether the process could start.
+
+That asymmetry is also why the failure is late and total rather than
+degraded. §10.1 measures a server that loses its semantic half and keeps
+answering — 47.8% recall@6 against hybrid's 65.2% — and `retrieval:
+"lexical"` (§41.4) is how it says so. None of that machinery was reachable:
+`open_semantic` returns `Result`, the missing file is an `Err`, and the
+error propagates out of startup. The graceful path existed for a model that
+was never compiled in, not for one compiled in whose tokenizer went missing.
+
+### 43.3 The comment had it, and dismissed it in the same sentence
+
+The paragraph that was there:
+
+> The tokenizer is read from the source tree, which is where this project
+> is run from. A binary moved away from its checkout would need the path
+> passed in; nothing does that yet, so nothing takes it.
+
+Both sentences are true as stated and the conclusion is wrong, because
+"moved away from its checkout" is a description of `cargo install`, which is
+how this server reaches a client at all: a stdio binary on `PATH`, started
+by the client, running from nowhere in particular. The hazard was understood
+well enough to write down, then measured against the only arrangement it had
+ever been tried in — the same shape as §20.2's `../../.git/HEAD`, and the
+lesson §20.3 exists to record.
+
+That deployment step is itself undocumented, which is the small reason this
+survived review: `cargo install` appears nowhere in `README.md`, and before
+this section it appeared nowhere in this file either. The sentence above was
+reasoning about how the project is run from the only description of that
+available, which was the source tree.
+
+The same `///` block held a second defect, found while editing it rather
+than by looking: it was one unbroken comment spanning two headlines, so
+`open_semantic`'s summary and this paragraph were both attached to
+`open_reranker`, and `open_semantic` — the function the server actually
+calls — was undocumented. Rustdoc had been publishing the semantic half's
+summary on the reranker for as long as the two functions had been in that
+order. Nothing reads rustdoc for this crate, which is why it survived; it is
+recorded because a comment on the wrong item is worse than no comment, and
+this one was load-bearing for the decision above.
+
+### 43.4 Carried rather than read, and what that costs
+
+`BgeSmall::from_bytes` and `MiniLmCrossEncoder::from_bytes` take the file's
+bytes; both openers `include_bytes!` the `tokenizer.json` beside the weights
+they already link. `new(&Path)` stays, because the tests, examples and
+sweeps genuinely do run from a checkout and should keep pointing at one —
+and because they are the callers for which a path is the honest interface.
+
+The cost is 2 × 694.72 KiB in a 62.14 MiB binary, and the property bought is
+that there is no runtime path left to be wrong. A build in a throwaway
+directory is now harmless, which it was not, and that is the whole point:
+this is not a fix for a mistake in the build procedure, it is the removal of
+a build procedure that could be mistaken.
+
+The test is `the_carried_tokenizer_encodes_as_the_one_beside_the_weights`:
+`from_bytes` on the compiled-in copy and `new` on the file produce
+bit-identical vectors for four passages. Exactly equal, not within a
+tolerance — one model, one process, one input, so the same kernels run in
+the same order and agreement is bit for bit or the inputs differ. A
+tolerance would pass a tokenizer that merely resembled the file, which is
+the failure worth catching. It inherits §25.9's problem and does not fix it:
+the test is behind `cfg(have_onnx_model)`, so CI never runs it.
+
+### 43.5 The evidence was valid, and then I made it false
+
+The first build of this change was verified before it was installed and
+after: stamp, `Metal` linkage, a full `tools/list` and `resources/list` dump
+diffed against the previous build, byte-identical surfaces. All of it true
+when gathered. Then the temporary worktree was deleted as cleanup, and every
+one of those checks became a statement about a binary that no longer worked.
+The report that went out said installed and verified, and the next thing
+that happened was the client failing to connect.
+
+The order was the error, and it is not the same error as §20.3's. §20.3 is
+about establishing provenance before comparing numbers — knowing *which*
+build a number came from. This is about a check's lifetime: the evidence
+named the right build and was gathered in the right order, and a later
+action in the same session invalidated it. A verification is a claim about a
+system at a time, and cleanup is a change to the system.
+
+So the fix was verified in the order that can fail: build, install, **delete
+the build directory**, and only then start the server. Exit 0, handshake
+served, `0.1.0+7abbf7a37421`. Then a prose query with the build directory
+still gone — "how do I stop a transfer from using all my bandwidth", sharing
+no words with the page — returning `curl(1) OPTIONS` at 0.04450339078903198
+and `CURLOPT_MAX_RECV_SPEED_LARGE(3)` second, with `retrieval: "hybrid"`.
+Startup alone would not have been enough: it proves the file parsed, not
+that the encoder it configures still works.
+
+`strings` over the installed binary matches no `models/bge-small…` or
+`models/ms-marco…` path, which is the direct statement of the property and
+the cheapest thing to check. It is checked by hand here and asserted
+nowhere.
+
+### 43.6 What this does not fix
+
+- **`open_reranker` has no callers.** The only call site of either opener is
+  `man_embed::open_semantic` at `crates/man-mcp-server/src/index.rs:47`;
+  `open_reranker` is referenced by nothing outside its own definition and
+  the doc links to it. That is §25 working as decided — reranking measured
+  worse on both sets, at every window — and it means the `include_bytes!`
+  added to `open_reranker` is correct and unreachable, and that
+  `rerank_model: null` in `man://index/stats` is the honest report rather
+  than a symptom. The server nonetheless links 86.80 MiB of reranker
+  whenever the weights are on disk, which §25.10 already covers.
+- **The two `tokenizer.json` files are byte-identical** — both
+  `653b717dc3bce8f7eaf587008bf1f150`, 711,396 bytes each, because
+  bge-small-en-v1.5 and ms-marco-MiniLM-L-6-v2 are both BERT WordPiece over
+  the same vocabulary. So the binary now carries 1.36 MiB to hold 694.72 KiB
+  of distinct data. Deduplicating it means one `include_bytes!` shared
+  between two models that are not otherwise related, and asserting a
+  coincidence of two upstream exports; at this size that trade is not worth
+  making, but the duplication is a fact and not an oversight.
+- **A cross-reference was wrong in the comment this section is about.**
+  The paragraph reattached to `open_semantic` in #29 cited "§10.5's numbers"
+  for the lexical column of the labelled set; §10.5 is *Environments: one
+  corpus, many resolutions* and the numbers are §10.1's. It was carried over
+  verbatim while fixing the attachment, which is how a stale citation
+  survives an edit of its own paragraph — corrected to §10.1 here.
+  `.github/workflows/ci.yml:44` cites the same §10.5 for "the measurements
+  that need weights", so this looks like a renumbering rather than a typo.
+  That one is left alone: this section is not an audit of the file's
+  cross-references, and a sweep for others belongs in its own change.
+- **Nothing prevents the pattern returning.** `env!("CARGO_MANIFEST_DIR")`
+  joined to a path is still the right thing in tests, examples and sweeps,
+  and there is no check that distinguishes those from library code on a
+  serving path. A reviewer is the only guard.
+- **`~/.cargo/.crates.toml` records an install source that no longer
+  exists**, since the builds for this were done in temporary worktrees.
+  Cosmetic, and the measure of the fix is exactly that it is now cosmetic:
+  before this change, a dangling recorded path and a dead server were the
+  same fact.
+
+### 43.7 Not settled
+
+- Whether the reranker's weights should be compiled in at all. §25 settled
+  that the server does not rerank and §25.10 records what remains; what is
+  not settled is why a build the server runs links 86.80 MiB it cannot
+  reach, when the sweeps that do use it build their own binaries anyway.
+- Whether path-independence can be asserted rather than inspected. The
+  honest test is an installed binary started with its build directory gone,
+  which is a shell script and a release build, not a `#[test]` — and CI has
+  no weights (§25.9), so the interesting configuration is the one it cannot
+  construct.
+- Whether `open_semantic` should degrade instead of failing when the
+  tokenizer cannot be loaded. It cannot happen now, which is an argument
+  that the question is moot and also the argument that was made last time.
