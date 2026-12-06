@@ -8959,6 +8959,12 @@ them.
 
 ### 38.2 The first call a model makes on a cold index blames the caller
 
+> **§41.6 settles this, and not by choosing a code.** §38.10 draws the
+> distinction this subsection needed: a cold index is a tool that ran and
+> failed, which is the case `isError: true` is reserved for, and the
+> resource door keeps `-32002`. The three candidate codes §38.16 weighs
+> were answers to the wrong question. Nothing is built yet.
+
 An index that has never been reindexed:
 
 | call | answer |
@@ -9098,6 +9104,12 @@ bug report, and an ignored one is a wrong answer" — reached by following the
 server's own instructions.
 
 ### 38.6 Two resources of one process disagree about whether the semantic half exists
+
+> **§41 settles this.** `semantic` is replaced by a `retrieval` mode
+> derived once in `Index` and read by both doors, so the disagreement this
+> subsection is named for cannot be constructed. §41.5 answers the closing
+> sentence here — where `vectors` is unreadable, the answer does not depend
+> on it. Nothing is built yet.
 
 `SearchOut.semantic` and `man://index/stats` both speak to whether a prose
 question can be answered semantically. They contradict each other in both
@@ -9261,6 +9273,11 @@ and the suspicion is still a suspicion: a caller reaching `-f` by accident is
 easy, and the two share one indistinguishable answer.
 
 ### 38.10 A caller's mistake arrives on two channels, and `-32602` means three things
+
+> **§41.6 takes the second half of this.** Row seven — "this server has no
+> index" on `-32602` — moves to the `isError` channel this subsection
+> identifies. The first three rows, the argument mistakes arriving with no
+> code, are rmcp's own behaviour and stay open.
 
 | call | channel |
 | --- | --- |
@@ -9829,10 +9846,12 @@ where there is no schema to put it in.
 Five of §38's findings need a decision and have none:
 
 * §38.2, the cold-index `-32602`. §38.16 argues all three candidate codes are
-  wrong in different ways.
+  wrong in different ways. **Settled by §41.6:** all three are, and the
+  question was which channel rather than which code.
 * §38.6, `semantic` reporting a build property while `man://index/stats`
   reports a corpus one. The honest per-query field does not exist in
-  `SearchRequest`.
+  `SearchRequest`. **Settled by §41**, which publishes the composite a
+  caller actually branches on and leaves the per-query field open.
 * §38.9, `near` empty by construction for short flags. Changing
   `CONTAINMENT_FLOOR` or `edit_budget` is a retrieval decision, not a
   mechanical one.
@@ -9881,3 +9900,235 @@ the `logging`/HTTP-transport claims in §1 are also untouched.
 * **None of this pass's wall clocks is a baseline,** and it took none worth
   quoting: the character counts and the before/after read sizes are the
   durable numbers, measured once each on the clone described in §38.1.
+
+## 41. One boolean carried three facts and published the least useful of them, and the cold index was never an error-code question
+
+§39.7 left five findings open. Two of them are one finding, and this section
+settles both. It decides and builds nothing: every change named below is a
+decision with a shape, and §41.8 says what has not been checked.
+
+This is §41 and not §40 because a pass on §39.7's fifth bullet — the clamp
+constants written twice — was in flight when this was written and is
+numbered before it. The number holds whichever of the two lands first.
+
+The two findings are §38.6, where `search_man.semantic` and
+`man://index/stats` contradict each other in both directions, and §38.2,
+where the first call a model makes on an unbuilt index answers
+`-32602 no environment named host` about an argument the caller did not
+send. They look unrelated. They are the same mistake: a fact about the
+server's own state, encoded as something else — a capability flag read as an
+answer, and a parameter error read as a verdict on the caller.
+
+### 41.1 `semantic` is honestly derived and documents itself correctly
+
+Worth establishing first, because it is not a bug in the usual sense. The
+field is `Index::has_semantic()`, set in one place:
+
+| step | file |
+| --- | --- |
+| `man_embed::open_semantic(dir)` returns `None` under `cfg(not(have_onnx_model))` | `man-embed/src/lib.rs:148` |
+| otherwise it loads the tokenizer and calls `VectorStore::open(dir/vectors)` | `man-embed/src/lib.rs:153` |
+| `Index::new` records `semantic.is_some()` beside the store it attached | `man-mcp-server/src/index.rs:59` |
+
+`index.rs`'s own comment says why it is done there: "The store is attached
+and the flag recorded in the same place, so the two cannot come to disagree
+about whether this server has a semantic half." That is §39.2's rule — the
+thing that must agree is named once — applied correctly here before §39.2
+gave the rule a name. And the field's description says "False when this build has
+no embedding model", which is exactly what it means.
+
+So nothing here is wrong except the choice of fact. `VectorStore::open`
+succeeds on a store with nothing in it, which is how §38.6 measured
+`semantic: true` beside `vectors: 0`: a corpus indexed by a checkout with no
+weights, served by one with them. The flag answers *could this process embed
+a query*. A caller reading it off a search response takes it to mean
+*did both halves answer this*, and the two differ in precisely the
+configuration this project's CI produces.
+
+### 41.2 Three facts, one field
+
+The reason this has no obvious home is that there are three facts and one
+boolean, and the boolean holds the one a caller needs least:
+
+| fact | changes when | published where |
+| --- | --- | --- |
+| this build can embed a query at all | never, within a process | `SearchOut.semantic` |
+| this index holds vectors to search | every reindex | `man://index/stats.vectors` |
+| the semantic retriever contributed to *this* answer | every query | nowhere |
+
+"Sometimes this server is lexical and sometimes it is hybrid" is the first
+two conjoined, and the conjunction is what nothing reports. `semantic: true`
+with `vectors: 0` is the exact state where fact one says hybrid and the
+server is lexical. §38.6's row one is the mirror: a process reporting 93.9%
+semantic recall that cannot perform a single semantic retrieval, because
+`semantic_recall` and `embedding_model` describe *the index as it was built*
+and are read as *what this server can do*.
+
+### 41.3 Where it belongs was settled when `build` was put on the answer
+
+`SearchOut::build` carries the argument in its own description, put there
+for §20's reason, and it is the argument here too:
+
+> a fact about *which server answered* belongs with the answer, because a
+> response that has been written down somewhere cannot be asked about later.
+
+That rules out the two places this would otherwise go. `initialize` is
+wrong: a client reads the capability text once and caches it for the
+session, and a `reindex_man_pages` call in the middle of that session
+changes the answer underneath it — the field would be stale in exactly the
+case §38.2 is about, where the recovery is a reindex. `man://index/stats`
+alone is wrong for §30.3's reason, restated by `build` above: a caller that
+recorded a search answer cannot go back and ask what retrieved it.
+
+So it goes on the search response, next to `build`, and `man://index/stats`
+keeps it too — not instead.
+
+### 41.4 `retrieval`, derived once and read by both resources
+
+Replace `semantic: bool` with a named mode:
+
+| field | value |
+| --- | --- |
+| `retrieval` | `"hybrid"`, `"lexical"`, or `"none"` |
+| `retrieval_reason` | `null` for `"hybrid"`; otherwise one fixed sentence naming the cause |
+
+`"none"` is reachable through one door only, and §41.6 is why: a search
+against an index with no pages does not return an answer carrying
+`retrieval: "none"`, it fails. `man://index/stats` does answer on a cold
+index — it is one of the two doors §38.2 found still open — so that is where
+the value appears. §41.8 records that an enum with a value unreachable
+through one of its two doors is not a clean shape.
+
+A named mode rather than two booleans, and the reason is §38.6 itself. A
+caller branches once, on "can I trust a prose query against this server".
+Publishing `semantic` and `vectors` side by side asks the caller to compute
+the conjunction, which is to relocate this defect into the caller rather
+than fix it — and the caller has less to go on, since §38.6 established that
+`vectors` is `null` in the process where the question is live.
+
+Derived once, in `Index`, beside the flag it replaces, and read by both
+`search_man` and `man://index/stats`. That is the shape §39.2 used for the
+list budget and §26.9 for a codec: two doors onto one fact, one function
+behind them. §38.6 is titled "two resources of one process disagree"; this
+is the construction under which they cannot.
+
+`man://index/stats` also needs its two index-provenance fields qualified, or
+row one of §38.6 survives the fix: `embedding_model` and `semantic_recall`
+are facts about the index as last built, and belong under a name that says
+so rather than beside a `retrieval` describing the process. That is prose
+and a field name, not a behaviour change.
+
+### 41.5 The derivation needs nothing the process cannot read
+
+§38.6's closing sentence is "The honest field is unreadable exactly where it
+matters" — `vectors` is `null` in the no-model process, because counting the
+store needs the store open, which needs the model. That is the obstacle to
+publishing `vectors` as the answer, and it is not an obstacle to this one:
+
+| this build has an encoder | `vectors` | `retrieval` | `retrieval_reason` |
+| --- | --- | --- | --- |
+| no | unreadable | `"lexical"` | this build has no embedding model |
+| yes | `0` | `"lexical"` | this index holds no vectors |
+| yes | `> 0` | `"hybrid"` | `null` |
+| either | — | `"none"` | this index holds no pages; call `reindex_man_pages` |
+
+Row one is the case where the count cannot be taken, and it is the case
+where the answer does not depend on it: a build with no encoder is lexical
+whatever is on disk. Where the count is needed the store is open and the
+count is available. The composite is total, and every branch reads only what
+the process actually holds.
+
+### 41.6 §38.2 was a channel question, and §38.10 had already answered it
+
+§38.16 left the cold index open as a choice between three error codes:
+`invalid_params` blames a caller who is correct, `internal_error` claims a
+server that is working, and a `hits: []`-shaped answer "means `search_man`
+answering successfully on a server that can answer nothing, which §19 would
+read as a silently widened answer".
+
+All three are answers to the wrong question. §38.10, one subsection later,
+established the distinction the 2025-11-25 spec actually draws: the protocol
+"keeps invalid tool arguments on the JSON-RPC error channel and reserves
+`isError: true` for a tool that ran and failed". A cold index is a tool that
+ran and failed. It is the case `isError` exists for.
+
+§38.10 found this server using each channel for the other's traffic — a
+missing required field arriving as `isError: true` with no code, and "this
+server has no index" arriving as `-32602`. Those are one defect mirrored,
+and §38.2 is the second half of it. Neither subsection looked at the other,
+which is §38.16's own sibling-path argument, inside one section.
+
+So:
+
+| door | now | decided |
+| --- | --- | --- |
+| the four page and search tools | `-32602 no environment named host` | `isError: true`, text naming the empty index and `reindex_man_pages` |
+| `resources/read man://1/tar` | `-32602 no environment named host` | `-32002`, which is what §11.2 and §26.12 already have the resource path doing |
+
+This also disposes of §19's objection without arguing with it. §19 is about
+answers that widen silently; a tool result carrying `isError: true` and a
+sentence naming the cause and the recovery is not silent and is not an
+answer. And it fixes what §38.2 called the worst part — "a model told
+`invalid_params` about an argument it did not send will try other
+arguments" — because the text it gets back names a call instead.
+
+This is why `retrieval: "none"` belongs to `man://index/stats` and not to a
+search response: once the cold index fails on the `isError` channel, a
+search answer reporting `"none"` is a state the server no longer reaches.
+Both still read the one derivation, so the resource and the failure text
+cannot come to disagree about why.
+
+### 41.7 What this costs, and what it replaces
+
+`semantic` is removed, not added to. `retrieval` plus a reason is about
+thirty characters more per search response than the boolean it replaces,
+which is §38.11's volume complaint and is close to a wash; §39.5 spent 1,128
+characters on `INSTRUCTIONS` for less.
+
+It is a breaking change to a machine-readable field, and §39.8 set this
+project's precedent for that: record the change and what the old meaning
+was, rather than versioning a `_meta` key or carrying two fields that say
+two things. A client reading `semantic` gets a missing field, which is the
+loud failure; a client reading it as "both halves answered" is wrong today
+and silently.
+
+`INSTRUCTIONS` has to say the new thing, and §38.13 is the standing warning
+about what happens when it does not.
+
+### 41.8 Not settled
+
+* **The per-query fact is still not published, and this section does not
+  publish it.** §38.16 named it correctly: the honest per-query field is
+  "did the semantic retriever return candidates", the retrievers know it,
+  and `SearchRequest` does not carry it back. `retrieval` as decided here is
+  a fact about the server's state, not about the answer — a caller asking
+  "can I trust a prose query" is asking the former, which is why this is the
+  field worth having first. Threading the latter back through
+  `SearchRequest` stays open, and §30.9's complaint applies: the one caller
+  this project has measured was not asked which it wanted.
+* **Whether rmcp 3.12.1 will return `isError: true` cheaply is unverified.**
+  The tools return `Result<Json<T>, ErrorData>` and an `Err` becomes a
+  protocol error, so §41.6 means returning a `CallToolResult` with
+  `is_error` set from four tools whose signatures currently cannot express
+  it. §38.10's other half — the argument mistakes arriving on the wrong
+  channel — is rmcp's own behaviour and is not in scope here at all. Neither
+  was tried. A pass that finds the first is expensive should say so and stop,
+  the way §39.7's fifth bullet is written to allow.
+* **`retrieval` has three values and one of them is reachable through a
+  single door.** §41.4 explains it and §41.6 forces it: the tools fail
+  before they could report `"none"`, so only `man://index/stats` ever says
+  it. Either the enum is two-valued with the empty index living wholly on
+  the failure channel, or `"none"` is honest about being a property of the
+  index rather than of a retrieval. Both readings fit the measured
+  behaviour and the second is a worse name.
+* **`retrieval: "none"` and an empty environment list are the same state
+  reported twice.** §38.2 notes `list_environments` already answers `[]`
+  unambiguously and that nothing points a caller at it. Three places now say
+  the index is empty — that array, `man://index/stats.pages`, and this —
+  which is better than the nothing a model currently finds and is not
+  obviously the right number of places.
+* **None of this is measured.** §38.6's two rows are the evidence that the
+  present field misleads, and they were measured on `062b573`. Everything
+  else here is a decision read off the code, and the code was read and not
+  run. The configuration that would demonstrate the fix is §38.6's own: a
+  corpus built with no weights, served by a build that has them.
