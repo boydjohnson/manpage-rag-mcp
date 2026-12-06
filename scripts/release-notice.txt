@@ -1,4 +1,4 @@
-man-mcp-server @VERSION@, built from @COMMIT@.
+manpage-mcp-server @VERSION@, built from @COMMIT@.
 
 This binary has model weights compiled into it. They are not this project's
 work and they keep their own licences. The full texts are in licenses/ beside
@@ -34,7 +34,7 @@ ms-marco-MiniLM-L6-v2 — the reranker, NOT in this binary
   section at all, so the text in licenses/ is the canonical one from
   apache.org rather than an upstream copy.
 
-man-mcp-server's own code is dual licensed, MIT OR Apache-2.0, at your
+manpage-mcp-server's own code is dual licensed, MIT OR Apache-2.0, at your
 option — LICENSE-MIT and LICENSE-APACHE beside this file, Copyright (c) 2026
 Boyd Johnson. Cargo.toml had declared that since the first commit and the
 repository carried the text of neither until DESIGN.md §54.5, which is the

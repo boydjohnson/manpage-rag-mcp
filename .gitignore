@@ -2,5 +2,5 @@ target/
 # Model weights are ~130 MiB and fetched, not committed. The README that says
 # how to fetch them is the one file here that must be tracked: build.rs names
 # it in the warning it prints when the weights are absent.
-crates/man-embed/models/*
-!crates/man-embed/models/README.md
+crates/manpage-embed/models/*
+!crates/manpage-embed/models/README.md

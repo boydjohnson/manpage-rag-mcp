@@ -1,13 +1,13 @@
 # Licences of the model weights
 
-`man-mcp-server` compiles model weights into its binary (DESIGN.md §47), so a
+`manpage-mcp-server` compiles model weights into its binary (DESIGN.md §47), so a
 release redistributes somebody else's work and has to carry the permission
 that makes that allowed. §54 is the check; these are the texts it found.
 
 Neither upstream *model* repository on Hugging Face ships a licence file —
 both declare a licence in their card metadata only, which is why each text
 here records where it actually came from. The digests are of the bytes in
-this directory; `cargo test -p man-embed --test licences` asserts they still
+this directory; `cargo test -p manpage-embed --test licences` asserts they still
 match, so an edit to a licence text fails the suite rather than riding along
 in a release.
 
