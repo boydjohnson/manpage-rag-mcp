@@ -14133,7 +14133,38 @@ migration that finds the old location, and not before. "Nothing happens to
 your index yet, on purpose" is a better answer than a migration bolted onto
 a rename.
 
-### 56.5 Not settled
+### 56.5 The cold cache cost two seconds, which retires the sentence this rename rewrote
+
+`MODELS_DIR` moved, so `hashFiles('scripts/fetch-models.sh')` moved, so the
+weights cache key moved. That made this branch's own CI run the cold-cache
+path §53.6 listed as unmeasured, and run `47690073977` is the measurement:
+
+```
+Cache not found for input keys: models-encoder-ef9fa1dc…
+0 verified, 4 fetched, 0 failed
+```
+
+A real fetch of all four files from Hugging Face, and the step ran from
+`19:13:15` to `19:13:17`. **Two seconds.** `--check` then re-read them in
+under one, the entry was saved under the new key, and the guard saw 7 and 9
+with the renamed paths.
+
+That number is worth more than the tidiness of closing an item. `ci.yml`'s
+header rested its refusal on "a 127 MiB download per run", and §53.3
+retired that sentence by arguing the cache made the download rare. The
+argument was sound and the premise was wrong in the other direction too: on
+a GitHub runner the download is not expensive even when it happens. Datacentre
+bandwidth, not cleverness. §53.3 is right for a reason weaker than the one
+available.
+
+Two incidental facts from the same run. The job took 4m31s against 7m22s
+warm, which is the wrong way round and is the `rust-cache` restore-key
+hitting differently, not the weights — worth not reading as a speedup from a
+cold fetch. And both cache entries now exist, 74 MiB each, the old key on
+`main` and the new one on `refs/pull/45/merge`, so the first run on `main`
+after this merges pays the two seconds once more.
+
+### 56.6 Not settled
 
 * **`manpage-rag/omitted_other_sections` has no assertion behind it.** The
   other five keys have between 2 and 5 in `server.rs`; this one has none —
@@ -14142,11 +14173,6 @@ a rename.
   out of the rename so the diff stays mechanical. It is the one key a future
   substitution could drop with a green suite, which is the argument for
   fixing it rather than noting it.
-* **The next run of either workflow pays a cold weights cache.** The key is
-  `hashFiles('scripts/fetch-models.sh')` and the script's `MODELS_DIR` moved,
-  so the hash moved. §53.5's "0 fetched" was measured under the old key, and
-  the first run after this lands is the cold-cache path §53.6 says nobody has
-  measured. Free measurement, if somebody reads the log.
 * **A client configured against `man-mcp-server` breaks.** The binary,
   `serverInfo.name` and the release asset names all move. Nothing in the repo
   can fix a config outside it; the README install section is where this has
