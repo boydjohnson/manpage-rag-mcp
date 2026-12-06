@@ -377,14 +377,14 @@ pub struct SearchParams {
     #[serde(default)]
     pub headings: Vec<String>,
     /// How many hits to return. Default 6, clamped to 20.
-    ///
-    /// The range is in the schema as well as in this sentence, which
-    /// §26.5 is why: it was published as `{"minimum": 0}` with no maximum
-    /// while the real range was 1..=20, so a client that validated against
-    /// the schema sent legal values the server silently rewrote. A value
-    /// outside the range is still clamped rather than refused — the
-    /// decision `a_search_limit_is_clamped_rather_than_refused` records —
-    /// and `SearchOut::limit` says which value was applied.
+    //
+    // The range is in the schema as well as in this sentence, which
+    // §26.5 is why: it was published as `{"minimum": 0}` with no maximum
+    // while the real range was 1..=20, so a client that validated against
+    // the schema sent legal values the server silently rewrote. A value
+    // outside the range is still clamped rather than refused — the
+    // decision `a_search_limit_is_clamped_rather_than_refused` records —
+    // and `SearchOut::limit` says which value was applied.
     #[schemars(range(min = 1, max = 20))]
     pub limit: Option<usize>,
     /// Which manual to search. Omitted means this host's own.
@@ -400,35 +400,35 @@ pub struct SearchHitOut {
     pub flags: Vec<String>,
     /// Rank-derived, and **not a confidence**: not comparable between
     /// queries, and not a threshold to gate on.
-    ///
-    /// DESIGN.md §18.3 is why this sentence is here. `score_weight` is
-    /// `0.0`, so the number is reciprocal-rank throughout — it says where
-    /// this hit came in the list beside it and nothing about whether the
-    /// list is any good. A caller had already read it as a confidence and
-    /// been misled, and it was the one field in this schema with no
-    /// description at all (§26.10), beside a `build` that spends 705
-    /// characters explaining a past incident. Use the order, and `semantic`
-    /// below for whether the prose half answered.
+    //
+    // DESIGN.md §18.3 is why this sentence is here. `score_weight` is
+    // `0.0`, so the number is reciprocal-rank throughout — it says where
+    // this hit came in the list beside it and nothing about whether the
+    // list is any good. A caller had already read it as a confidence and
+    // been misled, and it was the one field in this schema with no
+    // description at all (§26.10), beside a `build` that spends 705
+    // characters explaining a past incident. Use the order, and `semantic`
+    // below for whether the prose half answered.
     pub score: f32,
     /// Resource URI for the chunk this hit came from, readable directly —
     /// and **null when the search named an environment**, because then there
     /// is no such URI to give.
-    ///
-    /// A URI names no environment by design (§7, restated in
-    /// `resources.rs`): it is the string an agent writes down and comes back
-    /// to, so its meaning cannot depend on an argument beside it. A read is
-    /// therefore answered from this host's own manual in its own resolution
-    /// order. §26.2 measured what that costs when the two promises are put
-    /// together: a hit from a tree registered as `container` handed back
-    /// `man://1/tar/OPTIONS`, and reading it returned the *host's* `tar` —
-    /// no error, a plausible body, the wrong machine's manual. That is the
-    /// one thing the environments mechanism exists to prevent.
-    ///
-    /// So the round trip is no longer promised where it cannot be kept. It
-    /// is withdrawn whenever `environment` was sent, including when the name
-    /// happens to be one the default order would have reached anyway: the
-    /// server cannot promise a URI lands in a named tree, and a URI that is
-    /// right by coincidence is not a contract.
+    //
+    // A URI names no environment by design (§7, restated in
+    // `resources.rs`): it is the string an agent writes down and comes back
+    // to, so its meaning cannot depend on an argument beside it. A read is
+    // therefore answered from this host's own manual in its own resolution
+    // order. §26.2 measured what that costs when the two promises are put
+    // together: a hit from a tree registered as `container` handed back
+    // `man://1/tar/OPTIONS`, and reading it returned the *host's* `tar` —
+    // no error, a plausible body, the wrong machine's manual. That is the
+    // one thing the environments mechanism exists to prevent.
+    //
+    // So the round trip is no longer promised where it cannot be kept. It
+    // is withdrawn whenever `environment` was sent, including when the name
+    // happens to be one the default order would have reached anyway: the
+    // server cannot promise a URI lands in a named tree, and a URI that is
+    // right by coincidence is not a contract.
     pub chunk_uri: Option<String>,
     pub snippet: String,
 }
@@ -438,29 +438,29 @@ pub struct SearchOut {
     pub hits: Vec<SearchHitOut>,
     /// Section filter values this index has no page in, as the caller spelled
     /// them.
-    ///
-    /// Populated only when the answer was otherwise empty, which is when it
-    /// is worth the lookup and when a caller most needs it: an empty hit
-    /// list had three causes — a filter that excluded the answer, a filter
-    /// that matches nothing anywhere, and a query with no match — and this
-    /// separates the middle one from the other two (§26.6). Empty where the
-    /// filters are all sections this index holds, so an empty list beside no
-    /// hits means the query is the thing to change.
-    ///
-    /// Not an error, because the only oracle is the corpus and the corpus
-    /// cannot tell a section that is not a section from a section this index
-    /// has no pages in. See [`sections_not_in_index`].
+    //
+    // Populated only when the answer was otherwise empty, which is when it
+    // is worth the lookup and when a caller most needs it: an empty hit
+    // list had three causes — a filter that excluded the answer, a filter
+    // that matches nothing anywhere, and a query with no match — and this
+    // separates the middle one from the other two (§26.6). Empty where the
+    // filters are all sections this index holds, so an empty list beside no
+    // hits means the query is the thing to change.
+    //
+    // Not an error, because the only oracle is the corpus and the corpus
+    // cannot tell a section that is not a section from a section this index
+    // has no pages in. See [`sections_not_in_index`].
     pub sections_not_in_index: Vec<String>,
     /// The environment this search was confined to, echoed, and null when it
     /// was not confined.
-    ///
-    /// §26.8's argument for `build` with the variable that actually changes
-    /// the text: two environments genuinely hold different prose for the
-    /// same `(name, section)`, and a recorded answer that does not say which
-    /// manual produced it cannot be checked later. Echoed rather than
-    /// resolved — it is the caller's argument back, not a claim about which
-    /// of the host's own trees answered when the argument was absent, which
-    /// the retrievers do not report.
+    //
+    // §26.8's argument for `build` with the variable that actually changes
+    // the text: two environments genuinely hold different prose for the
+    // same `(name, section)`, and a recorded answer that does not say which
+    // manual produced it cannot be checked later. Echoed rather than
+    // resolved — it is the caller's argument back, not a claim about which
+    // of the host's own trees answered when the argument was absent, which
+    // the retrievers do not report.
     pub environment: Option<String>,
     /// The limit actually applied, after the default and the ceiling.
     pub limit: usize,
@@ -470,35 +470,36 @@ pub struct SearchOut {
     pub may_have_more: bool,
     /// What answered this: `hybrid` or `lexical`, with the reason beside
     /// it when it is not both.
-    ///
-    /// This replaced `semantic: bool` at DESIGN.md §42, and §38.6 is why.
-    /// That flag was `cfg(have_onnx_model)` and the vector store opening —
-    /// *could this process embed a query* — and its own description invited
-    /// a caller to read it as *did both halves answer this*. The two differ
-    /// whenever a corpus indexed without the weights is served by a build
-    /// that has them, where the old field said `true` beside a `vectors: 0`
-    /// in `man://index/stats`.
-    ///
-    /// Flattened, so the two fields sit beside `build` rather than nested
-    /// under a name a caller has to know about first. `man://index/stats`
-    /// carries the same two from the same derivation (`derive_retrieval`),
-    /// which is what makes §38.6's disagreement unconstructible rather than
-    /// merely fixed.
+    //
+    // This replaced `semantic: bool` at DESIGN.md §42, and §38.6 is why.
+    // That flag was `cfg(have_onnx_model)` and the vector store opening —
+    // *could this process embed a query* — and its own description invited
+    // a caller to read it as *did both halves answer this*. The two differ
+    // whenever a corpus indexed without the weights is served by a build
+    // that has them, where the old field said `true` beside a `vectors: 0`
+    // in `man://index/stats`. §10 is the measurement of how much worse a
+    // lexical-only answer is.
+    //
+    // Flattened, so the two fields sit beside `build` rather than nested
+    // under a name a caller has to know about first. `man://index/stats`
+    // carries the same two from the same derivation (`derive_retrieval`),
+    // which is what makes §38.6's disagreement unconstructible rather than
+    // merely fixed.
     #[serde(flatten)]
     pub retrieval: RetrievalState,
     /// The commit this server was built from, `-dirty` if the tree was not
     /// clean. `unknown` where there was no git to ask.
-    ///
-    /// On every search response rather than only in `man://index/stats`,
-    /// and DESIGN.md §20 is why: a stdio server keeps the build it was
-    /// spawned with for the client's whole session, so a caller can record
-    /// fourteen measurements from a process that is hours stale and have no
-    /// way to notice. It happened, and it cost two sessions three rounds.
-    ///
-    /// The cost is about a dozen characters per response, which is the same
-    /// trade `semantic` above already makes: a fact about *which server
-    /// answered* belongs with the answer, because a response that has been
-    /// written down somewhere cannot be asked about later.
+    //
+    // On every search response rather than only in `man://index/stats`,
+    // and DESIGN.md §20 is why: a stdio server keeps the build it was
+    // spawned with for the client's whole session, so a caller can record
+    // fourteen measurements from a process that is hours stale and have no
+    // way to notice. It happened, and it cost two sessions three rounds.
+    //
+    // The cost is about a dozen characters per response, which is the same
+    // trade `semantic` above already makes: a fact about *which server
+    // answered* belongs with the answer, because a response that has been
+    // written down somewhere cannot be asked about later.
     pub build: &'static str,
 }
 
@@ -514,29 +515,29 @@ pub struct SectionParams {
     /// rather than the whole page, which is what makes this tool safe to
     /// call on a page you have not seen: `available_headings` comes back
     /// either way, so the second call can ask for what it needs.
-    ///
-    /// A heading this page does not have comes back in
-    /// `headings_not_found` rather than going nowhere quietly (§26.6).
+    //
+    // A heading this page does not have comes back in
+    // `headings_not_found` rather than going nowhere quietly (§26.6).
     #[serde(default)]
     pub headings: Vec<String>,
     /// Characters of body text across the whole response — not per
     /// heading, so asking for five headings does not buy five budgets.
     /// Default 8,000, at most 40,000, and no less than 200.
-    ///
-    /// The lists beside the bodies — `available_headings`, `see_also` and
-    /// `other_sections` — share a second budget of the same size, so the
-    /// response's text is bounded at twice this number. §26.4 is why they
-    /// are bounded at all: before it, the knob reached the bodies and
-    /// nothing else, so `get_man_section{name: "zshall", max_chars: 200}`
-    /// returned 34 characters of body inside a 10,525-character response
-    /// and reported `truncated: false`. A bound that governs 0.3% of what
-    /// arrives is harder to use than no bound, because a caller cannot
-    /// tell it from an absence.
-    ///
-    /// At the default this changes nothing for any page measured: zshall's
-    /// 170 headings and 60 cross references come to about 6,000 characters
-    /// together, under the 8,000 they share. It bites when a caller asks
-    /// for little, which is when it should.
+    //
+    // The lists beside the bodies — `available_headings`, `see_also` and
+    // `other_sections` — share a second budget of the same size, so the
+    // response's text is bounded at twice this number. §26.4 is why they
+    // are bounded at all: before it, the knob reached the bodies and
+    // nothing else, so `get_man_section{name: "zshall", max_chars: 200}`
+    // returned 34 characters of body inside a 10,525-character response
+    // and reported `truncated: false`. A bound that governs 0.3% of what
+    // arrives is harder to use than no bound, because a caller cannot
+    // tell it from an absence.
+    //
+    // At the default this changes nothing for any page measured: zshall's
+    // 170 headings and 60 cross references come to about 6,000 characters
+    // together, under the 8,000 they share. It bites when a caller asks
+    // for little, which is when it should.
     #[schemars(range(min = 200, max = 40_000))]
     pub max_chars: Option<usize>,
     pub environment: Option<String>,
@@ -565,27 +566,27 @@ pub struct SectionOut {
     pub sections: Vec<SectionTextOut>,
     /// Headings that were asked for and that this page does not have, as
     /// the caller spelled them.
-    ///
-    /// §26.6: `headings: ["EXIT STATUS", "NOSUCHHEADING"]` returned the one
-    /// section with no mention that the second went nowhere, so a filter
-    /// that excluded the answer and a filter that names nothing looked the
-    /// same. Matching is tolerant of spelling — `exit codes` finds `EXIT
-    /// STATUS` — so a heading listed here was not merely spelled oddly: the
-    /// page has nothing it could mean. Empty when every heading landed, and
-    /// empty when none was asked for.
-    ///
-    /// A heading the budget had no room for is *not* listed here; it is
-    /// what `truncated` reports.
+    //
+    // §26.6: `headings: ["EXIT STATUS", "NOSUCHHEADING"]` returned the one
+    // section with no mention that the second went nowhere, so a filter
+    // that excluded the answer and a filter that names nothing looked the
+    // same. Matching is tolerant of spelling — `exit codes` finds `EXIT
+    // STATUS` — so a heading listed here was not merely spelled oddly: the
+    // page has nothing it could mean. Empty when every heading landed, and
+    // empty when none was asked for.
+    //
+    // A heading the budget had no room for is *not* listed here; it is
+    // what `truncated` reports.
     pub headings_not_found: Vec<String>,
     /// The `section` value asked for, when this index has no page in it at
     /// all — a list because the two tools report this the same way, holding
     /// at most one entry here.
-    ///
-    /// §26.6: a mistyped section arrived as `page_found: false`, which this
-    /// response documents as meaning the page is not installed here, so a
-    /// caller was told `tar` is absent because it misspelled a section. The
-    /// two are now distinguishable. See [`sections_not_in_index`] for why
-    /// this is a field and not a refusal.
+    //
+    // §26.6: a mistyped section arrived as `page_found: false`, which this
+    // response documents as meaning the page is not installed here, so a
+    // caller was told `tar` is absent because it misspelled a section. The
+    // two are now distinguishable. See [`sections_not_in_index`] for why
+    // this is a field and not a refusal.
     pub sections_not_in_index: Vec<String>,
     /// The headings this page has, in page order, so a caller can ask again
     /// for one it did not know to ask for.
@@ -607,50 +608,51 @@ pub struct SectionOut {
     /// Cross references the budget had no room for.
     pub omitted_see_also: usize,
     /// The budget actually applied, after the default and the clamp.
-    ///
-    /// §26.5: the resource path put `man-rag/max_chars` in its `_meta`
-    /// because §24.3 argued a response that applied a bound should say
-    /// which bound it applied, and this path echoed nothing, so both ends
-    /// of its clamp were silent. A caller that asked for 400,000
-    /// characters and was told the bound bit could not tell whether its
-    /// own budget or the server's ceiling did the cutting.
+    //
+    // §26.5: the resource path put `man-rag/max_chars` in its `_meta`
+    // because §24.3 argued a response that applied a bound should say
+    // which bound it applied, and this path echoed nothing, so both ends
+    // of its clamp were silent. A caller that asked for 400,000
+    // characters and was told the bound bit could not tell whether its
+    // own budget or the server's ceiling did the cutting.
     pub max_chars: usize,
     /// True when this response stops short of the page — a body cut, or a
     /// list cut, or both.
-    ///
-    /// It used to mean a cut body alone, which is §26.4's complaint in one
-    /// field: the lists were the larger part of the bytes and nothing
-    /// reported them at all, so `truncated: false` on a 10,525-character
-    /// `zshall` response was true about the bodies and wrong about the
-    /// response. Each section's `omitted_chars` and the three
-    /// `omitted_*` counts say where.
+    //
+    // It used to mean a cut body alone, which is §26.4's complaint in one
+    // field: the lists were the larger part of the bytes and nothing
+    // reported them at all, so `truncated: false` on a 10,525-character
+    // `zshall` response was true about the bodies and wrong about the
+    // response. Each section's `omitted_chars` and the three
+    // `omitted_*` counts say where.
     pub truncated: bool,
     /// The environment this page was read from, echoed, and null when none
     /// was named.
-    ///
-    /// This and `build` below are on all three page tools for the reason
-    /// §24.5 left open and §26.8 restated: `build` was on `SearchOut` and
-    /// in `man://index/stats` and nowhere else, so a caller that recorded a
-    /// `get_man_section`, `lookup_flag` or `get_see_also` answer could not
-    /// attribute it to a commit — which is §20's failure exactly, surviving
-    /// on these three because §20 was written while looking at search. §27
-    /// did search's half of the environment echo and said so.
-    ///
-    /// For `environment` the argument is stronger than it was for `build`,
-    /// because two environments genuinely hold different prose for the same
-    /// `(name, section)`: before this, a response from a tree registered as
-    /// `container` was indistinguishable from the host's — `page_name:
-    /// "tar"`, `section: "1"`, and nothing else to tell them apart.
-    ///
-    /// Echoed rather than resolved, in §27's words: it is the caller's
-    /// argument back, not a claim about which of the host's own trees
-    /// answered when the argument was absent, which the retrievers do not
-    /// report.
+    //
+    // This and `build` below are on all three page tools for the reason
+    // §24.5 left open and §26.8 restated: `build` was on `SearchOut` and
+    // in `man://index/stats` and nowhere else, so a caller that recorded a
+    // `get_man_section`, `lookup_flag` or `get_see_also` answer could not
+    // attribute it to a commit — which is §20's failure exactly, surviving
+    // on these three because §20 was written while looking at search. §27
+    // did search's half of the environment echo and said so.
+    //
+    // For `environment` the argument is stronger than it was for `build`,
+    // because two environments genuinely hold different prose for the same
+    // `(name, section)`: before this, a response from a tree registered as
+    // `container` was indistinguishable from the host's — `page_name:
+    // "tar"`, `section: "1"`, and nothing else to tell them apart.
+    //
+    // Echoed rather than resolved, in §27's words: it is the caller's
+    // argument back, not a claim about which of the host's own trees
+    // answered when the argument was absent, which the retrievers do not
+    // report.
     pub environment: Option<String>,
     /// The commit this server was built from, `-dirty` if the tree was not
-    /// clean, `unknown` where there was no git to ask. See
-    /// [`SearchOut::build`] for why it travels with the answer, and
-    /// `environment` above for why these two arrived together.
+    /// clean. `unknown` where there was no git to ask.
+    //
+    // Why it travels with the answer is `SearchOut::build`'s comment, and
+    // why these two arrived together is `environment`'s above.
     pub build: &'static str,
 }
 
@@ -676,16 +678,15 @@ pub struct FlagParams {
     /// Characters of body text across the whole response — not per entry,
     /// so a flag documented forty times does not buy forty budgets.
     /// Default 8,000, at most 40,000, and no less than 200; the same three
-    /// numbers `get_man_section` takes, because one body has one budget
-    /// (DESIGN.md §24).
-    ///
-    /// This tool had no bound at all until §26.3 measured it: `java -XX`
-    /// returned 186 entries and 72,408 characters, about 18,000 tokens,
-    /// from the tool the server's own instructions call the cheap one, with
-    /// nothing in the response saying it was large and no parameter
-    /// available to have asked for less. `near` was capped at 8 and `exact`
-    /// at nothing, so the server bounded the speculative half of the answer
-    /// and not the authoritative one.
+    /// numbers `get_man_section` takes, because one body has one budget.
+    //
+    // This tool had no bound at all until §26.3 measured it: `java -XX`
+    // returned 186 entries and 72,408 characters, about 18,000 tokens,
+    // from the tool the server's own instructions call the cheap one, with
+    // nothing in the response saying it was large and no parameter
+    // available to have asked for less. `near` was capped at 8 and `exact`
+    // at nothing, so the server bounded the speculative half of the answer
+    // and not the authoritative one.
     #[schemars(range(min = 200, max = 40_000))]
     pub max_chars: Option<usize>,
     pub environment: Option<String>,
@@ -746,11 +747,11 @@ pub struct FlagOut {
     /// from; a resemblance list is a correction to accept.
     pub near_by_prefix: bool,
     /// The budget actually applied, after the default and the clamp.
-    ///
-    /// Echoed for §26.5's reason, which this tool has the chance to get
-    /// right from the start: a caller that asks for 400,000 characters and
-    /// is told the bound bit cannot otherwise tell whether its own budget
-    /// or the server's ceiling did the cutting.
+    //
+    // Echoed for §26.5's reason, which this tool has the chance to get
+    // right from the start: a caller that asks for 400,000 characters and
+    // is told the bound bit cannot otherwise tell whether its own budget
+    // or the server's ceiling did the cutting.
     pub max_chars: usize,
     /// True when the budget stopped this response short — a body cut, an
     /// entry left out, or both.
@@ -759,10 +760,11 @@ pub struct FlagOut {
     /// spent before they were reached. Ask again with a larger `max_chars`,
     /// or with a more specific flag.
     pub omitted_matches: usize,
-    /// The environment this flag was looked up in, echoed. See
-    /// [`SectionOut::environment`].
+    /// The environment this flag was looked up in, echoed, and null when
+    /// none was named.
     pub environment: Option<String>,
-    /// The commit this server was built from. See [`SectionOut::build`].
+    /// The commit this server was built from, `-dirty` if the tree was not
+    /// clean. `unknown` where there was no git to ask.
     pub build: &'static str,
 }
 
@@ -778,10 +780,11 @@ pub struct SeeAlsoParams {
 pub struct SeeAlsoOut {
     pub page_found: bool,
     pub refs: Vec<ManRefOutJson>,
-    /// The environment this page's references were read from, echoed. See
-    /// [`SectionOut::environment`].
+    /// The environment this page's references were read from, echoed, and
+    /// null when none was named.
     pub environment: Option<String>,
-    /// The commit this server was built from. See [`SectionOut::build`].
+    /// The commit this server was built from, `-dirty` if the tree was not
+    /// clean. `unknown` where there was no git to ask.
     pub build: &'static str,
 }
 
@@ -795,38 +798,35 @@ pub struct ReindexParams {
     /// Re-read and re-embed everything, rather than skipping files whose
     /// fingerprint and claims are unchanged. Slow by design, and how slow
     /// depends on this build: without the embedding model a forced pass over
-    /// this host's 16,292 pages is about a minute against five seconds
-    /// (DESIGN.md §28.2), and with it the re-embed dominates — §3.7.12 puts
-    /// that at two hours. `man://index/stats` says which build this is.
+    /// this host's 16,292 pages is about a minute against five seconds, and
+    /// with it the re-embed dominates and the pass takes hours.
+    /// `man://index/stats` says which build this is.
     #[serde(default)]
     pub force: bool,
     /// Reindex one environment's roots instead of every root. Cheaper, and
     /// the only safe way to refresh a registered tree without walking the
-    /// host's manual (DESIGN.md §10.5).
+    /// host's manual.
     pub environment: Option<String>,
-    /// How many progress notifications to send, per phase.
-    ///
-    /// Nothing is sent at all unless this request carries a progress
-    /// token, so this sets the granularity of progress rather than asking
-    /// for it. Clamped to 1..=1000 and echoed back as `reports`, so a
-    /// clamp is visible in the response rather than only by diffing two.
-    ///
-    /// Per phase because a pass is three of them and they are not
-    /// comparable: parsing pages, embedding passages, and building the
-    /// vector index. An upper bound rather than a promise — a pass with
-    /// fewer units of work than this sends fewer reports, the encoder
-    /// finishes passages a batch at a time and cannot report inside one,
-    /// and the server sends at most one notification every 500ms however
-    /// many the pass offers.
-    ///
-    /// The range is in the schema as well as in the sentence above, which
-    /// §38.4 is why: this parameter arrived with §37 publishing
-    /// `{"minimum": 0}` and no maximum, which is §26.5's finding on
-    /// `limit` and `max_chars` word for word — "a bound applied and not
-    /// advertised, in the one place a program would look" — on a parameter
-    /// added after those two were fixed. A value outside the range is still
-    /// clamped rather than refused, the decision §30.5 records, and
-    /// `ReindexOut::reports` says which value was applied.
+    /// Progress notifications per phase, an upper bound rather than a
+    /// promise: a shorter pass sends fewer. Default 100, clamped to
+    /// 1..=1000 and echoed back as `reports`. Only has an effect when the
+    /// request carries a progress token.
+    //
+    // Per phase because a pass is three of them and they are not
+    // comparable: parsing pages, embedding passages, and building the
+    // vector index. Three reasons a pass sends fewer than asked: it has
+    // fewer units of work than reports, the encoder finishes passages a
+    // batch at a time and cannot report inside one, and the server sends
+    // at most one notification every 500ms however many the pass offers.
+    //
+    // The range is in the schema as well as in the sentence above, which
+    // §38.4 is why: this parameter arrived with §37 publishing
+    // `{"minimum": 0}` and no maximum, which is §26.5's finding on `limit`
+    // and `max_chars` word for word — "a bound applied and not advertised,
+    // in the one place a program would look" — on a parameter added after
+    // those two were fixed. A value outside the range is still clamped
+    // rather than refused, the decision §30.5 records, and
+    // `ReindexOut::reports` says which value was applied.
     #[schemars(range(min = 1, max = 1000))]
     pub reports: Option<usize>,
 }
@@ -926,14 +926,14 @@ pub struct ForgetOut {
     pub forgotten: bool,
     /// What forgetting did and when: the pages are unreachable at once, and
     /// they leave the index at the next reindex.
-    ///
-    /// The sentence this replaces had the two halves the wrong way round,
-    /// and §28.4 measured it. Naming the environment is the *only* route to
-    /// a registered tree's pages — it `extends` nothing, so `host` never
-    /// claims them — and the name stops resolving on this call, so the same
-    /// requests go from two search hits to `-32602 no environment named …`
-    /// in the same minute. The pages are still in the index while that is
-    /// true: the next reindex is when they leave it.
+    //
+    // The sentence this replaces had the two halves the wrong way round,
+    // and §28.4 measured it. Naming the environment is the *only* route to
+    // a registered tree's pages — it `extends` nothing, so `host` never
+    // claims them — and the name stops resolving on this call, so the same
+    // requests go from two search hits to `-32602 no environment named …`
+    // in the same minute. The pages are still in the index while that is
+    // true: the next reindex is when they leave it.
     pub note: String,
 }
 

@@ -3156,3 +3156,88 @@ async fn a_uri_from_the_old_encoding_fails_with_the_new_spelling() -> anyhow::Re
     );
     Ok(())
 }
+
+/// The published schemas carry operational text and not the design record.
+///
+/// Every description on the wire is paid for in the context window of every
+/// session that connects, before a single question is asked. DESIGN §38
+/// measured 28,881 characters of `tools/list`, of which 11,357 were
+/// paragraphs citing a DESIGN section or a rustdoc link — history that is
+/// excellent next to the field and worthless to the caller, who cannot act
+/// on it.
+///
+/// The rule this test enforces is the one that cut it: a field's first
+/// paragraph is `///` and reaches the schema, and the rationale below it is
+/// `//` and stays in the source. Nothing was deleted. §26.5's complaint
+/// recurred in #22 because no test guarded the schema, so the rule is a
+/// test rather than a convention.
+#[tokio::test]
+async fn the_published_schemas_do_not_carry_the_design_record() -> anyhow::Result<()> {
+    /// Every `description` in a schema, however deeply nested.
+    fn descriptions(node: &Value, found: &mut Vec<String>) {
+        match node {
+            Value::Object(fields) => {
+                for (key, value) in fields {
+                    match (key.as_str(), value) {
+                        ("description", Value::String(text)) => found.push(text.clone()),
+                        _ => descriptions(value, found),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| descriptions(item, found)),
+            _ => {}
+        }
+    }
+
+    let served = Served::new().await?;
+    let tools = served.client.list_all_tools().await?;
+
+    let mut published: Vec<(String, String)> = Vec::new();
+    for tool in &tools {
+        let mut found = Vec::new();
+        descriptions(&serde_json::to_value(&tool.input_schema)?, &mut found);
+        if let Some(schema) = tool.output_schema.as_ref() {
+            descriptions(&serde_json::to_value(schema)?, &mut found);
+        }
+        published.extend(found.into_iter().map(|text| (tool.name.to_string(), text)));
+    }
+    assert!(
+        !published.is_empty(),
+        "no schema descriptions were found at all, so this test proves nothing"
+    );
+
+    // A citation is the signature of a paragraph written for a maintainer:
+    // a DESIGN section number, or a rustdoc link that resolves nowhere once
+    // it leaves the crate.
+    let offenders: Vec<&(String, String)> = published
+        .iter()
+        .filter(|(_, text)| text.contains("DESIGN") || text.contains('§') || text.contains("[`"))
+        .collect();
+    assert!(
+        offenders.is_empty(),
+        "{} schema description(s) cite the design record. Keep the first \
+         paragraph as `///` and demote the rationale to `//`:\n{}",
+        offenders.len(),
+        offenders
+            .iter()
+            .map(|(tool, text)| format!(
+                "  {tool}: {}…",
+                text.chars().take(90).collect::<String>().replace('\n', " ")
+            ))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+
+    // And a ceiling, so the next field added cannot quietly undo this. The
+    // figure is not a target to grow into: §38's measurement was 28,881 and
+    // the trim left 19,906, so this leaves room for a tool and not for the
+    // prose to come back.
+    const SCHEMA_BUDGET: usize = 22_000;
+    let on_the_wire = serde_json::to_string(&tools)?.len();
+    assert!(
+        on_the_wire <= SCHEMA_BUDGET,
+        "tools/list is {on_the_wire} characters, over the {SCHEMA_BUDGET} budget"
+    );
+
+    Ok(())
+}
