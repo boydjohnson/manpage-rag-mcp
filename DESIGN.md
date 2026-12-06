@@ -15280,11 +15280,19 @@ with the code rather than with the prose. The prose is not wrong enough
 to chase — a relative `XDG_DATA_HOME` is already a broken environment —
 but the test should not be made to vouch for it.
 
-**The README no longer calls the three targets equals.** It now says
-which one has been unpacked and run end to end, that the other two have
-been built and never started, and to prefer `cargo install --path` on
-those. That does not test them. It stops the document asserting
-something nobody checked, which was the defect.
+**The README no longer calls the three targets equals.** §50.7 unpacked
+all three, matched each recorded `.sha256`, found the same five entries in
+each and a substituted `NOTICE` in each, and confirmed the architectures
+with `lipo -archs`. One binary was then *executed*: the arm64 macOS one,
+handshaken outside any build tree. §50.8 records that no Intel Mac has run
+the cross-compiled asset. The README described the three as equals and now
+states that asymmetry. It does not test the other two.
+
+The first draft of this bullet said the other two had been "built and never
+started". The second half is right and the first half is not: §50.7
+inspected all three thoroughly, and saying "built" throws that away, which
+would leave a reader thinking less is known than is. Inspected and not
+executed is the distinction, and it is the one the README now draws.
 
 ### 58.8 Still not settled
 
@@ -15293,15 +15301,23 @@ something nobody checked, which was the defect.
   new test asserts only that the path is absolute there. The honest
   position is that Windows is untried in the sense that matters, while
   the code compiles for it and nothing in the README says so.
-* **Two of three release targets are untested.** Writing that down is
-  not running them. Unpacking the `x86_64-unknown-linux-gnu` archive
-  inside the Linux job that already exists would close it, and that is a
-  release-workflow change rather than this one.
+* **Only one of three release assets has ever been executed.** §50.7
+  inspected all three and ran one. The Linux leg could close itself: the
+  job builds the archive and could unpack it and start the binary in the
+  same step, on the same runner, for the cost of a few lines. The x86_64
+  macOS leg cannot be closed here at all — §50.8 has no Intel Mac in
+  reach, and a cross-compiled binary nothing has started is exactly what
+  that bullet says it is.
+* **Attestation and `publish` have still never run.** Not a new finding;
+  §50.8's third bullet. Both are gated on `github.event_name == 'push'`,
+  so the first time either executes will be the real release. §58.10
+  removes the input that appeared to control this and leaves the gates
+  alone, so that remains true.
 * **This host's index is still at the old name.** The migration is the
   single `mv` the fallback now prints, and it has not been run. It is
   the owner's to run, not the code's to do on its behalf.
 
-### 58.9 What these four corrections have in common
+### 58.9 What these corrections have in common
 
 §56.3, §58.6, §58.6.1 and §58.7's Linux bullet are four in a row where
 the defect was a claim about a *mechanism* — why something is covered,
@@ -15324,3 +15340,45 @@ citation link-checker over a commit's diff — proposed, not built — would
 have caught none of these four, because every reference in them
 resolves. The thing that catches them is executing what the sentence is
 about.
+
+§58.10 is the fifth, and it arrived before this section was finished — the
+rule caught a sentence of mine on its way out rather than after it had been
+believed for a while. That is the only one of the five that cost nothing,
+which is the argument for the rule and not for the prose above it.
+
+### 58.10 `release.yml`'s `dry_run` input controlled nothing
+
+Checking whether a dispatch was a safe rehearsal — before recommending one
+— turned up a control that did not work. `release.yml` declared
+
+```yaml
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and check the artifacts, publish nothing"
+        type: boolean
+        default: true
+```
+
+and the string `dry_run` appeared nowhere else in the file. The only two
+conditions in it are `github.event_name == 'push'`, on `Attest the archive`
+and on the `publish` job. So the input drew a checkbox in the Actions UI,
+defaulted it to ticked, and changed nothing whichever way it was left.
+
+It failed safe — a dispatch publishes nothing with the box ticked or clear
+— which is why §50's three dry runs went by without anyone noticing. A
+control ignored in the safe direction is still a control that lies, and the
+next person to clear it expecting a publish would get a green run and no
+release.
+
+Deleted rather than wired up. Wiring it would mean letting a dispatch
+publish, and on a dispatch `GITHUB_REF_NAME` is the branch — §50.6 already
+records what that string does to a filename, and `action-gh-release`
+pointed at it would cut a release named after a branch. The event gate is
+the right mechanism; §50.7 called `publish` "skipped as designed", so the
+design was never in question. Only the knob bolted on beside it was.
+
+This is the fifth in §58.9's series and the first caught by the rule rather
+than after the fact. The sentence being checked was mine, unsent: "dry-run
+it first, that is what the input is for." Checking it cost one `grep -n
+dry_run .github/workflows/release.yml`, and the sentence did not survive.
