@@ -14136,6 +14136,19 @@ directory.
 
 Both comments now say so, and name the measurement rather than the intention.
 
+> **Correction.** They named the wrong one. Both comments cited "§53", the
+> number this section carried while it was written, and neither was updated
+> when the collision in §55.6 moved it to §55: every cross-reference in this
+> file was renumbered and the two in Rust were not. So from #43's merge until
+> this commit — across #45's rename, which carried both lines into
+> `manpage-index/src/schema.rs` untouched — the comments whose whole purpose
+> is to point at a measurement pointed at §53, the CI-weights section, which
+> says nothing about either field. The claim above was true about content and
+> false about provenance. Nothing was positioned to catch it: §45.4's guard
+> compares the *published* MCP descriptions against this file, and these are
+> rustdoc on a schema field, published to `cargo doc` and invisible to that
+> test.
+
 ### 55.5 Two operational notes from the same run
 
 **The server's index root is not the directory it indexes.** `ManServer::open`
