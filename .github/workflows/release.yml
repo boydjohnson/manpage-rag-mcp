@@ -220,3 +220,15 @@ jobs:
             dist/SHA256SUMS
           fail_on_unmatched_files: true
           generate_release_notes: true
+          # Without this a `v0.1.0-rc1` tag publishes as a full release and
+          # becomes the repository's Latest, which is the one thing a release
+          # candidate must not be. `action.yml` at the `v3` tag says
+          # `prerelease` "Defaults to false" and `make_latest` "Uses GitHub
+          # api default if not provided" — and the API's default is true. Read
+          # there rather than assumed; §58.11.
+          #
+          # Semver puts a hyphen after the patch number for exactly this
+          # distinction, so the tag name is the whole test: `v0.1.0-rc1` has
+          # one, `v0.1.0` does not. `make_latest` needs no value of its own,
+          # because a prerelease cannot be marked latest either way.
+          prerelease: ${{ contains(github.ref_name, '-') }}

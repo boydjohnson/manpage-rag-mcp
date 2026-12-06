@@ -15310,9 +15310,10 @@ executed is the distinction, and it is the one the README now draws.
   that bullet says it is.
 * **Attestation and `publish` have still never run.** Not a new finding;
   §50.8's third bullet. Both are gated on `github.event_name == 'push'`,
-  so the first time either executes will be the real release. §58.10
-  removes the input that appeared to control this and leaves the gates
-  alone, so that remains true.
+  and a tag push is a push, so `v0.1.0-rc1` is what executes them for the
+  first time — which is the argument for cutting a candidate rather than
+  a release. §58.10 removed the input that appeared to control this and
+  left the gates alone, so this stays true until a tag exists.
 * **This host's index is still at the old name.** The migration is the
   single `mv` the fallback now prints, and it has not been run. It is
   the owner's to run, not the code's to do on its behalf.
@@ -15382,3 +15383,39 @@ This is the fifth in §58.9's series and the first caught by the rule rather
 than after the fact. The sentence being checked was mine, unsent: "dry-run
 it first, that is what the input is for." Checking it cost one `grep -n
 dry_run .github/workflows/release.yml`, and the sentence did not survive.
+
+### 58.11 An rc tag would have published as the repository's Latest release
+
+Cutting `v0.1.0-rc1` meant asking what a tag actually does, and
+`release.yml` would have done the wrong thing with it. The `publish` step
+passed `files`, `fail_on_unmatched_files` and `generate_release_notes` and
+nothing else. `action.yml` at the `v3` tag — read rather than recalled,
+because §58.9's rule covers exactly this kind of sentence — says:
+
+| input | documented default |
+| --- | --- |
+| `prerelease` | "Defaults to false" |
+| `make_latest` | "Uses GitHub api default if not provided" |
+
+and the API's default for `make_latest` is true. `gh release list` returns
+nothing, so `v0.1.0-rc1` would have displaced no existing release — it
+would simply have *become* the repository's first and Latest one. That is
+what an install line resolves to, and what `gh release download` without a
+tag picks. A candidate that had not yet run on a second machine would have
+been the thing a new arrival got.
+
+The gate is the tag name, because semver already carries the distinction: a
+hyphen after the patch number is what makes a version a pre-release.
+`prerelease: ${{ contains(github.ref_name, '-') }}` is true for
+`v0.1.0-rc1` and false for `v0.1.0`. It needs no companion `make_latest`,
+since the same `action.yml` says drafts and prereleases cannot be set as
+latest either way — one input, not two, and the second would only be
+another thing to keep true.
+
+Sixth in §58.9's series, and the second caught before it cost anything.
+Also the second defect in `release.yml` found by asking what a control does
+rather than reading what it is called; §58.10 was the first. Both were in
+the half of the file that only a tag reaches, which is the half three dry
+runs could not have exercised — §50's dry runs were honest and the gates
+made them blind, so the untested surface was never prose, it was a
+conditional.
