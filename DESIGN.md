@@ -12246,9 +12246,9 @@ Run `47675105731`, the same workflow with §49.2's and §49.3's fixes, on the
 branch carrying them.
 
 `macos-latest` resolves. Both macOS legs were assigned runners within four
-seconds and cleared six steps each, which also puts the pinned fetch and its
-`--check` on a macOS runner for the first time. So §49.2's guess was right,
-and the earlier failure was the label and nothing deeper.
+seconds, and both went on to build and archive, which also puts the pinned
+fetch and its `--check` on a macOS runner for the first time. So §49.2's
+guess was right, and the earlier failure was the label and nothing deeper.
 
 The leg that had passed then failed, and not for any reason in §49.5's pin
 bump, which was the first guess and the wrong one. `GITHUB_REF_NAME` is the
@@ -12273,19 +12273,65 @@ hidden it: run on `main`, which is also slash-free.
 The fix flattens the ref for the file name and leaves `NOTICE` quoting the
 real one.
 
-### 49.7 Not settled
+### 49.7 The third run: three artifacts, and one of them runs here
 
-* **No macOS artifact has been produced yet.** §49.6 got both legs as far
-  as `Build` and no further, because the same run carried the ref-name
-  defect. That `macos-latest` schedules is settled; that it finishes,
-  archives and uploads is not.
-* **Cross-compiling `x86_64-apple-darwin` with `metal`** is a thing the SDK
-  supports and nothing here has yet finished doing.
+Run `47677109451`, the ref-name fix on the same branch. Every leg green,
+`publish` skipped as designed, and three archives on disk for the first time:
+
+| asset | archive | binary |
+| --- | --- | --- |
+| `aarch64-apple-darwin` | 93.41 MiB | 183.33 MiB |
+| `x86_64-apple-darwin` | 93.56 MiB | 186.24 MiB |
+| `x86_64-unknown-linux-gnu` | 82.00 MiB | 148.79 MiB |
+
+Each archive's recorded `.sha256` matches what `shasum` computes here, each
+holds the same five entries — the binary, `NOTICE`, `models/README.md`,
+`models/bge-small-en-v1.5/config.json` and
+`models/bge-small-en-v1.5/1_Pooling/config.json` — and each `NOTICE` has its
+`@VERSION@` and `@COMMIT@` substituted. `lipo -archs` confirms `arm64` and
+`x86_64` respectively, so **the cross-compile works**: that bullet leaves
+"Not settled".
+
+The arm64 archive was extracted on this machine, outside any build tree, and
+handshaken. It answered `initialize` in 1.7 s, listed its eight tools, and
+returned
+
+```
+"page_name":"clock","score":0.04040800407528877
+```
+
+— the same seventeen digits every local build has returned since §47. Nothing
+on `stderr`. This is the first time a release artifact has been *executed*
+rather than inspected, and it is the one thing §47's whole investigation was
+for: a binary built on a machine that no longer exists, run from a directory
+that was never its `OUT_DIR`, loading its weights anyway. The score matching
+is a second fact, since this binary was built with `metal` and the local ones
+with `flex`; where that arithmetic actually ran was not determined.
+
+Two strings in the binary look like the defect and are not, which is worth
+recording because the next person to grep will find them:
+
+* `…/target/aarch64-apple-darwin/release/build/man-embed-…/out/model/model.rs`
+  is a panic location — the `file!()` of the generated source, baked in by
+  every `expect` in it. There is no `.bpk` string anywhere in the binary at
+  all, which is the check that matters.
+* `rerank_model` is a serde field name in the index metadata, next to
+  `embedding_model` and `updated_at`. It is the index format, not weights.
+
+### 49.8 Not settled
+
+* **Neither macOS binary has run on an x86_64 Mac.** The arm64 one runs
+  here (§49.7); the cross-compiled one is the right architecture and that is
+  all that is known about it. There is no Intel Mac in reach to settle it.
+* **A macOS binary is 34.5 MiB larger than the Linux one** and nothing here
+  explains the difference. `metal` against default features is the obvious
+  suspect and was not measured, so it stays a suspect.
 * **The attestation and the publish job remain unrun.** Both are gated on
   `github.event_name == 'push'`, so only a tag reaches them, and
   `gh attestation verify` has still never been pointed at anything.
 * **A cancelled job that never started looks like a configuration error only
   in the annotations API.** Neither `gh run view` nor the run's own log says
   anything. Worth remembering, not worth automating yet.
-* **No install path is documented** — unchanged from §48.7, and now there is
-  a verified Linux artifact to document one for.
+* **No install path is documented** — unchanged from §48.7, and now there
+  are three verified artifacts to document one for. This is the largest
+  thing left: the pipeline produces assets nobody is told how to use.

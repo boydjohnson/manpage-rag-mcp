@@ -77,7 +77,7 @@ jobs:
           # a configuration this repository can run (DESIGN.md §49.2), and
           # `macos-latest` is the only label GitHub guarantees resolves. The
           # x86_64 leg therefore cross-compiles, which the macOS SDK supports
-          # and which nothing here has yet proved (DESIGN.md §49.7).
+          # and which produced a verified x86_64 asset (DESIGN.md §49.7).
           - target: aarch64-apple-darwin
             runner: macos-latest
             features: metal
