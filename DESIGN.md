@@ -14382,17 +14382,45 @@ after this merges pays the two seconds once more.
   covered the code, nothing covered the document, and a green suite says
   nothing about either. §56.3's finding is the env-var instance; the limit is
   the whole rename's.
-* **Two verification greps in this section's own work matched nothing, for
-  the same reason.** `git grep -E` is POSIX ERE: `\b` and `\s` are not in it,
-  so `'\bMAN_RAG_'` and `'^\s*#\[test\]'` each returned zero and each looked
-  like a clean answer. The first made an env-var check vacuous, and the
-  second made a test-count walk report 0 tests at twelve consecutive commits
-  — an implausible number that was read as data for one minute. `[[:space:]]`
-  and a re-run gave 24 at every commit since #40. The pattern that silently
-  matches nothing is worse than the one that errors, and twice in one
-  afternoon is enough to write down: in `git grep`, use POSIX classes, and
-  treat a zero from a pattern with a backslash escape as a failed query until
-  proven otherwise.
+* **Two verification greps in this section's own work were silently wrong,
+  and the second is worse than a zero.** `git grep -E` is POSIX ERE: neither
+  `\b` nor `\s` is in it. `'\bMAN_RAG_'` matched nothing and made an env-var
+  check vacuous. `'^\s*#\[test\]'` is the instructive one, because `\s`
+  degrades to a literal `s`, `*` makes that optional, and the pattern
+  silently becomes **anchored at column 0** — it finds every unindented test
+  attribute and no indented one. Measured at `3ec7a45`:
+
+  | pattern | matches |
+  | --- | --- |
+  | `^\s*#\[(tokio::)?test\]` | 157 |
+  | `^s*#\[(tokio::)?test\]` (literal `s`) | 157 |
+  | `^#\[(tokio::)?test\]` (column 0 only) | 157 |
+  | `^\s+#\[(tokio::)?test\]` | 0 |
+  | `^[[:space:]]+#\[(tokio::)?test\]` (indented) | 188 |
+  | `^[[:space:]]*#\[(tokio::)?test\]` | **345** |
+
+  157 + 188 = 345, and 345 is also what `cargo test --workspace
+  --all-targets` reports passing, so the last row has an independent control
+  and the others do not.
+
+  What makes this dangerous is not the quantifier but the *scope*. The same
+  `\s*` command returned 0 against `crates/manpage-embed/src`, where every
+  test sits inside a `mod tests` and nothing is at column 0, and 157 against
+  the repository, where 157 unindented attributes exist. One command, one
+  quantifier, loud in one subtree and quiet in another: the zero got noticed
+  because a zero is implausible, and 157 — 46% of the truth — would have
+  been published. A plausible wrong number is the failure mode; an
+  implausible one is a lucky escape.
+
+  Three engines, same four characters: `git grep -E` gives 157, `git grep -P`
+  gives 345, and this machine's `grep` gives 345 because it is a `ugrep`
+  wrapper that implements `\s`. Nothing in the command says which engine it
+  reaches, so every `\s` count taken through a shell pipeline today was right
+  by luck rather than by method. The rule that survives is therefore not
+  about zeros: **a counting pattern that has not been run against a
+  known-positive input has not been tested, whatever number it returned.**
+  Use POSIX classes in `git grep`, and check the count against something that
+  knows the answer — a diff adding exactly two tests, or a suite total.
 * **One figure was attributed to the wrong cause, which is §20's failure
   exactly.** A run here showed `manpage-embed`'s lib at 24 and this branch
   reported it as one more than before §55. §55 adds no test and neither does
