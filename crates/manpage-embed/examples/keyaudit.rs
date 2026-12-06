@@ -34,12 +34,35 @@ fn main() {
     eprintln!("no model: see crates/manpage-embed/models/README.md");
 }
 
+/// The server's default index directory, both names, without depending on the
+/// server crate to learn them.
+///
+/// This duplicates `manpage-mcp-server`'s `default_index_in` on purpose: an
+/// example in `manpage-embed` should not pull in the binary crate for two
+/// string joins. It has to check both names for the same reason the server
+/// does — `ManIndex::open` calls `create_dir_all`, so a path that does not
+/// exist is silently created and every query then answers from an empty
+/// corpus. For an auditing tool whose whole output is scores, that is the
+/// worst available failure: it reports confidently about nothing.
+#[cfg(all(have_onnx_model, have_rerank_model))]
+fn default_index() -> String {
+    let data = std::env::var("HOME").unwrap() + "/Library/Application Support";
+    let current = format!("{data}/manpage-rag");
+    if std::path::Path::new(&current).exists() {
+        return current;
+    }
+    let legacy = format!("{data}/man-rag");
+    if std::path::Path::new(&legacy).is_dir() {
+        eprintln!("keyaudit: {current} does not exist; using {legacy}");
+        return legacy;
+    }
+    current
+}
+
 #[cfg(all(have_onnx_model, have_rerank_model))]
 fn main() -> anyhow::Result<()> {
-    let dir = std::path::Path::new(&std::env::args().nth(1).unwrap_or_else(|| {
-        std::env::var("HOME").unwrap() + "/Library/Application Support/man-rag"
-    }))
-    .to_path_buf();
+    let dir =
+        std::path::Path::new(&std::env::args().nth(1).unwrap_or_else(default_index)).to_path_buf();
     let which = std::env::args().nth(2).unwrap_or_else(|| "labelled".into());
     let limit: usize = std::env::args()
         .nth(3)

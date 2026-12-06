@@ -17,6 +17,7 @@ thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 blake3 = "1"
+etcetera = "0.11"
 regex = "1"
 walkdir = "2"
 libmandoc-rs = { version = "0.14", features = ["serde"] }
