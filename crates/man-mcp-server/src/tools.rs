@@ -62,10 +62,11 @@ async fn diagnose(index: &Index, named_environment: bool, error: ErrorData) -> F
 
 /// Hits a search may return at once, however large a `limit` is asked for.
 ///
-/// DESIGN.md §6 fixes the default at 6 and the ceiling at 20. The ceiling is
-/// the point: an agent that asks for 200 hits has usually mistaken search
-/// for enumeration, and twenty chunks of manual is already more context than
-/// the question that produced it.
+/// DESIGN.md §6 fixes the default and the ceiling; the two lines below are
+/// where they are fixed. The ceiling is the point: an agent that asks for
+/// two hundred hits has usually mistaken search for enumeration, and twenty
+/// chunks of manual is already more context than the question that produced
+/// it.
 const SEARCH_LIMIT_DEFAULT: usize = 6;
 /// The floor, which is only interesting because it is named.
 ///
@@ -392,16 +393,23 @@ pub struct SearchParams {
     /// Headings to confine the search to, e.g. `["OPTIONS"]`.
     #[serde(default)]
     pub headings: Vec<String>,
-    /// How many hits to return. Default 6, clamped to 20.
+    // The numbers this sentence used to carry — "Default 6, clamped to
+    // 20" — are `default`, `minimum` and `maximum` below, and a JSON Schema
+    // keyword needs no prose to introduce it. §26.5 put the range there;
+    // §40.5 found the prose still restating it with no test comparing the
+    // two, and §40.6 deleted the restatement rather than deriving it. This
+    // comment is `//` and not `///` for §38.11's reason: rustdoc here is
+    // the published description, and provenance a caller cannot act on is
+    // payload.
+    /// How many hits to return.
     ///
-    /// The range is in the schema as well as in this sentence, which
-    /// §26.5 is why: it was published as `{"minimum": 0}` with no maximum
-    /// while the real range was 1..=20, so a client that validated against
-    /// the schema sent legal values the server silently rewrote. A value
-    /// outside the range is still clamped rather than refused — the
-    /// decision `a_search_limit_is_clamped_rather_than_refused` records —
-    /// and `SearchOut::limit` says which value was applied.
-    #[schemars(range(min = SEARCH_LIMIT_MIN, max = SEARCH_LIMIT_MAX))]
+    /// A value outside the published range is clamped rather than refused —
+    /// the decision `a_search_limit_is_clamped_rather_than_refused` records
+    /// — and `SearchOut::limit` says which value was applied.
+    #[schemars(
+        extend("default" = SEARCH_LIMIT_DEFAULT),
+        range(min = SEARCH_LIMIT_MIN, max = SEARCH_LIMIT_MAX)
+    )]
     pub limit: Option<usize>,
     /// Which manual to search. Omitted means this host's own.
     pub environment: Option<String>,
@@ -535,9 +543,10 @@ pub struct SectionParams {
     /// `headings_not_found` rather than going nowhere quietly (§26.6).
     #[serde(default)]
     pub headings: Vec<String>,
+    // The three numbers are `default`, `minimum` and `maximum` below
+    // (§40.5, §40.6); the sentence used to repeat them.
     /// Characters of body text across the whole response — not per
     /// heading, so asking for five headings does not buy five budgets.
-    /// Default 8,000, at most 40,000, and no less than 200.
     ///
     /// The lists beside the bodies — `available_headings`, `see_also` and
     /// `other_sections` — share a second budget of the same size, so the
@@ -551,9 +560,12 @@ pub struct SectionParams {
     ///
     /// At the default this changes nothing for any page measured: zshall's
     /// 170 headings and 60 cross references come to about 6,000 characters
-    /// together, under the 8,000 they share. It bites when a caller asks
+    /// together, under the default they share. It bites when a caller asks
     /// for little, which is when it should.
-    #[schemars(range(min = SECTION_CHARS_MIN, max = SECTION_CHARS_MAX))]
+    #[schemars(
+        extend("default" = SECTION_CHARS_DEFAULT),
+        range(min = SECTION_CHARS_MIN, max = SECTION_CHARS_MAX)
+    )]
     pub max_chars: Option<usize>,
     pub environment: Option<String>,
 }
@@ -689,11 +701,13 @@ pub struct FlagParams {
     pub section: Option<String>,
     /// The flag, with or without its dashes: `--strip-components`, `-C`.
     pub flag: String,
+    // The three numbers are `default`, `minimum` and `maximum` below, and
+    // they are `get_man_section`'s own: one body has one budget (DESIGN.md
+    // §24), so both doors read one set of constants (§40.1, §40.6).
     /// Characters of body text across the whole response — not per entry,
-    /// so a flag documented forty times does not buy forty budgets.
-    /// Default 8,000, at most 40,000, and no less than 200; the same three
-    /// numbers `get_man_section` takes, because one body has one budget
-    /// (DESIGN.md §24).
+    /// so a flag documented forty times does not buy forty budgets. The
+    /// same budget `get_man_section` takes, because one body has one
+    /// budget (DESIGN.md §24).
     ///
     /// This tool had no bound at all until §26.3 measured it: `java -XX`
     /// returned 186 entries and 72,408 characters, about 18,000 tokens,
@@ -702,7 +716,10 @@ pub struct FlagParams {
     /// available to have asked for less. `near` was capped at 8 and `exact`
     /// at nothing, so the server bounded the speculative half of the answer
     /// and not the authoritative one.
-    #[schemars(range(min = SECTION_CHARS_MIN, max = SECTION_CHARS_MAX))]
+    #[schemars(
+        extend("default" = SECTION_CHARS_DEFAULT),
+        range(min = SECTION_CHARS_MIN, max = SECTION_CHARS_MAX)
+    )]
     pub max_chars: Option<usize>,
     pub environment: Option<String>,
 }
@@ -824,8 +841,9 @@ pub struct ReindexParams {
     ///
     /// Nothing is sent at all unless this request carries a progress
     /// token, so this sets the granularity of progress rather than asking
-    /// for it. Clamped to 1..=1000 and echoed back as `reports`, so a
-    /// clamp is visible in the response rather than only by diffing two.
+    /// for it. Clamped into the published range and echoed back as
+    /// `reports`, so a clamp is visible in the response rather than only by
+    /// diffing two.
     ///
     /// Per phase because a pass is three of them and they are not
     /// comparable: parsing pages, embedding passages, and building the
@@ -835,15 +853,20 @@ pub struct ReindexParams {
     /// and the server sends at most one notification every 500ms however
     /// many the pass offers.
     ///
-    /// The range is in the schema as well as in the sentence above, which
-    /// §38.4 is why: this parameter arrived with §37 publishing
-    /// `{"minimum": 0}` and no maximum, which is §26.5's finding on
-    /// `limit` and `max_chars` word for word — "a bound applied and not
-    /// advertised, in the one place a program would look" — on a parameter
-    /// added after those two were fixed. A value outside the range is still
-    /// clamped rather than refused, the decision §30.5 records, and
-    /// `ReindexOut::reports` says which value was applied.
-    #[schemars(range(min = REINDEX_REPORTS_MIN, max = REINDEX_REPORTS_MAX))]
+    /// A value outside the published range is clamped rather than refused,
+    /// the decision §30.5 records, and `ReindexOut::reports` says which
+    /// value was applied.
+    // §38.4: this parameter arrived with §37 publishing `{"minimum": 0}`
+    // and no maximum, which is §26.5's finding on `limit` and `max_chars`
+    // word for word — "a bound applied and not advertised, in the one
+    // place a program would look" — on a parameter added after those two
+    // were fixed. §40.5 then found the sentence above restating what the
+    // schema had begun publishing, which §40.6 deleted. `//` and not `///`
+    // for §38.11's reason.
+    #[schemars(
+        extend("default" = man_index::progress::DEFAULT_REPORTS),
+        range(min = REINDEX_REPORTS_MIN, max = REINDEX_REPORTS_MAX)
+    )]
     pub reports: Option<usize>,
 }
 

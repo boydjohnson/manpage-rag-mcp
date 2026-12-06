@@ -29,6 +29,26 @@ pub use index::Index;
 /// exhaustive — see [`ManServer::complete`].
 const COMPLETION_LIMIT: usize = 50;
 
+/// `40_000` as `40,000`, for the prose that states a bound it reads from a
+/// constant.
+///
+/// DESIGN.md §40.6. The alternative was letting the derived sentences say
+/// `40000`, which is what the schema publishes and not what this project's
+/// prose has ever said; the published text is worth keeping byte-identical
+/// to the hand-written text it replaces, because that is the only way to
+/// tell a fold from a rewrite.
+pub(crate) fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 #[derive(Clone)]
 pub struct ManServer {
     index: Index,
@@ -70,7 +90,7 @@ impl ServerHandler for ManServer {
             // this is the protocol-correct copy and not the useful one.
             concat!(env!("CARGO_PKG_VERSION"), "+", env!("MAN_RAG_BUILD")),
         ))
-        .with_instructions(INSTRUCTIONS.to_string())
+        .with_instructions(instructions())
     }
 
     async fn list_resources(
@@ -243,7 +263,17 @@ impl ManServer {
 /// for first and what the environments are, because those are the two things
 /// a caller gets wrong without being told. Everything else it can discover
 /// from the tool descriptions.
-const INSTRUCTIONS: &str = "\
+///
+/// Built rather than declared, because three of the numbers in it are the
+/// section budget's and belong to [`tools::SECTION_CHARS_MIN`] and its two
+/// neighbours. It was a `const &str` with those numbers typed into the
+/// prose until §40.6 counted how many places were saying them.
+fn instructions() -> String {
+    let floor = thousands(tools::SECTION_CHARS_MIN);
+    let ceiling = thousands(tools::SECTION_CHARS_MAX);
+    let default = thousands(tools::SECTION_CHARS_DEFAULT);
+    format!(
+        "\
 These tools answer questions from the manual pages installed on this \
 machine, not from memory. Prefer them over recalling flags: the pages here \
 are the versions actually installed, which is the point.
@@ -269,10 +299,10 @@ keeping in your notes because it stays valid. A URI names no environment, \
 so a search confined to one gets no URI at all rather than one that would \
 read this host's page instead; reach those pages through the tools, which \
 take the name. A read is bounded the way `get_man_section` is, in both \
-halves: 8,000 characters of body by default, and a second budget of the \
-same size over the heading and cross-reference lists beside it. The budget \
-is a URI parameter — `man://1/tar/OPTIONS?max_chars=20000`, clamped to \
-200..=40,000. A read that was cut short says so in its `_meta`: \
+halves: {default} characters of body by default, and a second budget of \
+the same size over the heading and cross-reference lists beside it. The \
+budget is a URI parameter — `man://1/tar/OPTIONS?max_chars=20000`, clamped \
+to {floor}..={ceiling}. A read that was cut short says so in its `_meta`: \
 `man-rag/truncated` for either half, `man-rag/omitted_chars` for the body, \
 and `man-rag/omitted_headings`, `man-rag/omitted_other_sections` and \
 `man-rag/omitted_see_also` for the lists — not only in the prose it \
@@ -335,4 +365,6 @@ measurably weaker against a `lexical` server, so record it with `build` for \
 the same reason: results from the two are not comparable. \
 `man://index/stats` carries the same two fields from the same derivation, \
 and adds `retrieval: \"none\"` for an index with nothing in it, which is \
-the one state a search cannot report because it fails first.";
+the one state a search cannot report because it fails first."
+    )
+}

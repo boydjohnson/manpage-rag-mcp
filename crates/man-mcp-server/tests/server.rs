@@ -2557,6 +2557,132 @@ fn prefix_flags_page() -> String {
 /// caller that reads only the prose is the caller §26.5 was about. The named
 /// expectations stay underneath, so the numbers are still pinned and a
 /// changed ceiling still fails here.
+/// `40_000` as `40,000`, independently of the server's own renderer.
+///
+/// DESIGN.md §40.6. The test states the typography rather than importing it,
+/// for §40.3's reason: a test that reads its expected value from the code
+/// under test asserts only that the code is self-consistent.
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// The prose doors and the schema state the same three numbers.
+///
+/// DESIGN.md §40.6. `get_man_section` and `lookup_flag` publish the section
+/// budget as `default`, `minimum` and `maximum`; the resource templates and
+/// `INSTRUCTIONS` state it in words, because a resource template publishes
+/// no schema and prose is the only machine-readable part that door has. Two
+/// statements of one budget is §39.2's shape again — one number, two doors —
+/// and this is the assertion that they agree.
+///
+/// It is what §40.5 found missing: the prose used to restate the numbers
+/// with nothing comparing it to the schema, and a perturbation of the
+/// ceiling left the sentences naming the old one while the suite stayed
+/// green.
+#[tokio::test]
+async fn the_prose_doors_state_the_bounds_the_schema_publishes() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let tools = served.client.list_all_tools().await?;
+
+    // Every integer parameter says what it does when it is omitted, not
+    // only what it refuses. `default` is a JSON Schema keyword and the
+    // sentences that used to carry the number no longer do (§40.6).
+    let mut defaulted = 0;
+    for tool in &tools {
+        let Some(properties) = tool.input_schema.get("properties") else {
+            continue;
+        };
+        let Some(properties) = properties.as_object() else {
+            continue;
+        };
+        for (argument, declared) in properties {
+            let integral = match declared.get("type") {
+                Some(Value::String(one)) => one == "integer",
+                Some(Value::Array(many)) => many.iter().any(|name| name == "integer"),
+                _ => false,
+            };
+            if !integral {
+                continue;
+            }
+            defaulted += 1;
+            assert!(
+                declared.get("default").and_then(Value::as_u64).is_some(),
+                "{}.{argument} publishes no default, so the value it uses when omitted is                  nowhere a program can read it: {declared}",
+                tool.name
+            );
+        }
+    }
+    assert!(
+        defaulted >= 4,
+        "only {defaulted} integer parameters were examined; the surface has four"
+    );
+
+    // The section budget, read off the tool that takes it.
+    let budget = tools
+        .iter()
+        .find(|listed| listed.name == "get_man_section")
+        .expect("get_man_section is listed")
+        .input_schema
+        .get("properties")
+        .and_then(|properties| properties.get("max_chars"))
+        .expect("get_man_section publishes max_chars")
+        .clone();
+    let number = |key: &str| {
+        budget
+            .get(key)
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| panic!("get_man_section.max_chars publishes no {key}: {budget}"))
+    };
+    let (floor, ceiling, default) = (
+        thousands(number("minimum")),
+        thousands(number("maximum")),
+        thousands(number("default")),
+    );
+    let range = format!("{floor}..={ceiling}");
+    let by_default = format!("{default} by default");
+
+    // Both resource templates, which have no schema to say it in.
+    let templates = served.client.list_all_resource_templates().await?;
+    assert!(!templates.is_empty(), "no resource templates are published");
+    for template in &templates {
+        let described = template.description.clone().unwrap_or_default();
+        assert!(
+            described.contains(&range),
+            "the {} template does not state the budget's range as {range}: {described}",
+            template.name
+        );
+        assert!(
+            described.contains(&by_default),
+            "the {} template does not state the budget's default as {by_default}: {described}",
+            template.name
+        );
+    }
+
+    // And `INSTRUCTIONS`, which says it for the read path in prose.
+    let instructions = served
+        .client
+        .peer_info()
+        .and_then(|info| info.instructions.clone())
+        .unwrap_or_default();
+    assert!(
+        instructions.contains(&range),
+        "INSTRUCTIONS does not state the budget's range as {range}"
+    );
+    assert!(
+        instructions.contains(&format!("{default} characters of body by default")),
+        "INSTRUCTIONS does not state the budget's default as {default}"
+    );
+    Ok(())
+}
+
 /// Every bound the schema publishes is clamped to, not refused.
 ///
 /// DESIGN.md §40. `the_published_schema_states_the_range_a_bound_is_clamped_to`

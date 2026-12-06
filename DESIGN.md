@@ -9902,7 +9902,10 @@ Five of §38's findings need a decision and have none:
   instance of that duplication rather than removing it, and folding it needs
   a const-expression or a macro that nobody has tried here. **Folded by §40:**
   `schemars` 1.2.3 interpolates whatever expression `min` and `max` are given,
-  so a const path works where a literal does and no macro was needed.
+  so a const path works where a literal does and no macro was needed. §40.6
+  folds the prose that restated the same numbers too — deleted where the
+  schema publishes them beside the sentence, derived where the door has no
+  schema.
 
 §38.12's three remaining smaller things, §38.15's seven matters of taste and
 the `logging`/HTTP-transport claims in §1 are also untouched.
@@ -9942,7 +9945,7 @@ the `logging`/HTTP-transport claims in §1 are also untouched.
   quoting: the character counts and the before/after read sizes are the
   durable numbers, measured once each on the clone described in §38.1.
 
-## 40. `schemars` 1.2.3 takes a const where it takes a literal, so each clamped range is now one number
+## 40. `schemars` 1.2.3 takes a const where it takes a literal, so each clamped range is one number, and the prose that restated it is derived or gone
 
 §39.7's five open findings were open because each needs a decision. The fifth
 was not like the others: it needed a measurement. The clamp ranges were
@@ -9953,7 +9956,10 @@ turned on one unverified fact, which §39.7 stated as "folding it needs a
 const-expression or a macro that nobody has tried here".
 
 It takes a const path. Nothing else was needed: no macro, no `const_format`,
-no new dependency, no change to the published schema. The four ranges are
+no new dependency, and — for the fold itself — no change to the published
+schema. §40.6 is a second pass on the same branch that does the same thing to
+the prose restatements §40.5 left standing, and that one does change the
+published schema, on purpose and in the direction §38.11 wants. The four ranges are
 declared once each now, and the project's own rule — the thing which must
 agree is named once, applied to the mime constants, to `SECTION_CHARS_*` and
 in §39.2 to `fit_lists` — reaches the one place in this file that had been
@@ -9996,6 +10002,15 @@ was ever in doubt; they are named so that two places can read one of them.
 
 ### 40.2 The published schema is byte-identical, in both configurations
 
+> **§40.6 changes it deliberately,** in a second pass on the same branch:
+> four `default` keys added, 683 characters of prose removed. This
+> subsection is the measurement for the constant fold alone, which is what
+> "identical" means here.
+>
+> The frame sizes below are **bytes**, not characters — `awk` counted them
+> in a C locale and the descriptions are full of em-dashes and `§`. The same
+> frame is 29,290 characters. §40.6 quotes both units.
+
 The check that matters here is not that the suite passes but that no caller
 sees a difference. `tools/list` was read off a built binary over stdio —
 `initialize`, `notifications/initialized`, `tools/list`, against an empty
@@ -10007,9 +10022,9 @@ baseline `9b2189f`:
 
 | binary | `cfg(have_onnx_model)` | `tools/list` frame | diff vs `9b2189f` | tests |
 | --- | --- | --- | --- | --- |
-| pre-change (debug) | unset | 29,379 chars | — (baseline) | 39, per §39.1 |
-| no-model release build | unset | 29,379 chars | **identical** | 40 passed |
-| model release build | set | 29,379 chars | **identical** | 40 passed |
+| pre-change (debug) | unset | 29,379 bytes | — (baseline) | 39, per §39.1 |
+| no-model release build | unset | 29,379 bytes | **identical** | 40 passed |
+| model release build | set | 29,379 bytes | **identical** | 40 passed |
 
 Eight tools, four integer parameters, and all four publish the same
 `{"minimum": …, "maximum": …, "format": "uint", "type": ["integer","null"]}`
@@ -10020,7 +10035,7 @@ being tested. Its test count is §39.1's rather than this pass's: the suite
 was not run on `9b2189f` here, only probed.
 
 The branch was then rebased onto `35a60dc`, which carries §41 and #25, and
-the probe re-run: 29,379 characters again, byte-identical to the `9b2189f`
+the probe re-run: 29,379 bytes again, byte-identical to the `9b2189f`
 dump. So neither of those two passes touched `tools/list` either, and the
 baseline above is still the right comparand.
 
@@ -10120,6 +10135,11 @@ Forty tests pass, in both configurations. The count was 39 after §39.
 
 ### 40.5 Two literals folded, eight prose copies left
 
+> **§40.6 folds all eight,** and corrects two claims below. The guess that a
+> prose fold "needs `const_format` or a proc macro" is false — `format!` in
+> `extend("description" = …)` is enough and needs no dependency — and the
+> count of eight was two short.
+
 What the fold removed, counted in `crates/man-mcp-server/src/` where the
 duplication §39.7 named lived:
 
@@ -10161,7 +10181,141 @@ dozen places that ask for 40,000 or 200 to exercise a bound rather than to
 assert one. The pins are the two that notice a constant moving, and they
 have `20` and `1_000` written where a later reader will see duplication.
 
-### 40.6 The floor is written once more, in `man-index`, and that one is not folded
+### 40.6 The prose copies, folded two ways, and the one mechanism that silently publishes an identifier
+
+§40.5 counted eight prose restatements of the four ranges and left them,
+on the argument that folding them needed either `const_format` or a macro.
+That was wrong about the mechanism and wrong about the shape. Measured, four
+mechanisms exist, two of them in `std`:
+
+| mechanism | published description | verdict |
+| --- | --- | --- |
+| `#[doc = concat!("…", stringify!(SECTION_CHARS_MAX))]` | `At most CEILING characters.` | **compiles and publishes the identifier's name.** No error, no warning |
+| `macro_rules!` round the field, `$max:literal`, `stringify!($max)` | `At most 40_000 characters.` | works; spells the literal's token, so `40,000` becomes `40_000`, and the field's 700 characters of prose move inside a macro invocation |
+| `#[schemars(extend("description" = CONST))]` | the const's value | works, and *replaces* the rustdoc description rather than extending it |
+| `#[schemars(extend("description" = format!(…)))]` | `At most 40,000 characters, derived.` | works: `JsonSchema::json_schema` is an ordinary runtime function, so the value can be any `String` expression |
+
+The first row is the finding worth keeping. `stringify!` does not expand a
+path to its value, and nothing objects: a careless fold publishes the word
+`CEILING` to every client. §40.5's guess that `const_format` was needed was
+also wrong — the fourth row needs no dependency at all.
+
+But the right fix was not to derive the tool descriptions. Two different
+doors needed two different answers.
+
+**The tool descriptions had the number published beside them already.** A
+`description` sits in the same `inputSchema` property object as `minimum`
+and `maximum`, and a JSON Schema keyword needs no prose to introduce it. So
+the restatement is deleted, not derived. What the sentence used to say is
+now in a `//` comment beside the field — `//` and not `///` deliberately,
+because rustdoc here *is* the published description and §38.11's complaint
+is that 8,417 characters of provenance cross the wire. The first draft of
+this fold wrote the provenance as `///` and grew `tools/list` by 749
+characters, which is the opposite of what §38.11 asks for; the measurement
+caught it.
+
+**The defaults had nowhere else to live, so they are published.** "Default
+6" and "8,000 by default" were the *only* statement of those numbers
+anywhere a program could read: `schemars` publishes no `default` for an
+`Option<usize>`, and §26.5's lesson applies to a default exactly as it
+applies to a bound. All four parameters now carry
+`extend("default" = …)` reading the same constant the code applies:
+
+| parameter | `default` | description before | after | |
+| --- | --- | --- | --- | --- |
+| `get_man_section.max_chars` | 8,000 | 969 | 918 | −51 |
+| `lookup_flag.max_chars` | 8,000 | 708 | 648 | −60 |
+| `reindex_man_pages.reports` | 100 | 1,217 | 882 | −335 |
+| `search_man.limit` | 6 | 495 | 218 | −277 |
+
+`reports`'s default is `man_index::progress::DEFAULT_REPORTS`, which this
+server reads and had never published; 100 is now in the schema rather than
+only in that crate.
+
+**The resource door had no schema, so there the prose *is* the
+machine-readable part.** A `ResourceTemplate` publishes a description and
+nothing else, so deleting the numbers from `templates()` or from
+`INSTRUCTIONS` would have removed the only statement of the budget a caller
+of that door can read — §26.5's finding, inverted. Those three strings are
+derived instead. `with_description` and `with_instructions` both take
+`impl Into<String>`, so `format!` is enough and no mechanism from the table
+above is needed: `INSTRUCTIONS` became `instructions()`, and the two
+templates interpolate `SECTION_CHARS_MIN`, `SECTION_CHARS_MAX` and
+`SECTION_CHARS_DEFAULT`.
+
+The numbers had to keep their typography to make the fold checkable, so
+`crate::thousands` renders `40_000` as `40,000`. That is the whole reason it
+exists: with `{}` the sentences would have read `200..=40000`, and a
+published-text change would have hidden inside a refactor.
+
+| what a caller reads | before | after |
+| --- | --- | --- |
+| `tools/list` frame | 29,290 chars / 29,379 bytes | **28,607 / 28,686** |
+| the four descriptions, together | 3,389 chars | **2,666** |
+| `instructions` at `initialize` | 4,801 chars / 4,819 bytes | **byte-identical** |
+| `resources/templates/list` frame | 797 chars | **byte-identical** |
+
+So the published surface lost 683 characters of prose, gained four `default`
+keys, and the two derived doors are byte-for-byte what they were.
+
+Probed off a built binary over stdio against an empty index directory, host
+`lebesgue`, release profile, in both of §38.1's configurations. The two
+agree with each other and with the debug probe to the byte, which is what
+should happen — none of this is behind a `cfg` — and is worth stating because
+§25.9's lesson is that a `cfg` nobody tests is a `cfg` nobody can speak for:
+
+| binary | `cfg(have_onnx_model)` | `tools/list` | templates | `instructions` | tests |
+| --- | --- | --- | --- | --- | --- |
+| no-model release build | unset | 28,607 chars | 797, identical | 4,801, identical | 41 passed |
+| model release build | set | 28,607 chars | 797, identical | 4,801, identical | 41 passed |
+
+Forty-one tests, up from 40 after the constant fold and 39 after §39.
+`cargo clippy -p man-mcp-server --all-targets` is clean in both.
+
+### 40.7 What now notices, and what is left
+
+`the_prose_doors_state_the_bounds_the_schema_publishes` reads the section
+budget's `default`, `minimum` and `maximum` out of `get_man_section`'s
+schema, renders them with the separators the prose uses, and asserts both
+resource templates and `INSTRUCTIONS` contain them — the tool door's
+machine-readable statement against the resource door's prose one, which is
+§39.2's two-doors shape applied to a sentence instead of a budget. It also
+asserts every integer parameter publishes a `default`, with the same
+`>= 4` floor §39.3 used, so a fifth parameter arriving without one fails
+here.
+
+Both halves were checked by perturbation, each reverted:
+
+| perturbation | result |
+| --- | --- |
+| `thousands` stops inserting separators | **fails:** "the manual page template does not state the budget's range as 200..=40,000: … clamped to 200..=40000" |
+| `reports` loses its `extend("default" = …)` | **fails:** "reindex_man_pages.reports publishes no default, so the value it uses when omitted is nowhere a program can read it" |
+
+The test states `200..=40,000` by reading the numbers from the schema and
+the separators from its own copy of the renderer, for §40.3's reason: a test
+that imports the formatter it is checking asserts only that the code agrees
+with itself.
+
+What remains in `crates/man-mcp-server/src/` after this, counted the same
+way §40.5 counted:
+
+| what | where | why it stays |
+| --- | --- | --- |
+| `"Default 6, clamped to 20"`, quoted | `tools.rs:362`, a `//` comment | the sentence this fold deleted, quoted as what was there. Frozen like `tools.rs:365`'s `1..=20` |
+| `40_000` → `40,000` | `thousands`'s own doc comment | an example of what the function does, not a claim about the budget |
+| `20,000` and `8,000`-era numbers | `resources.rs`, `tools.rs` §26.3/§26.4 narratives | measurements and history, true whatever the constants become |
+| `20`, `200`, `40_000`, `1_000`, `8_000`, `6` | the six constants | the declarations |
+| the same six numbers | `tests/server.rs` | §40.3's pins, deliberately independent |
+
+No sentence the server publishes now states a bound or a default as digits.
+Two sentences that did and were not in §40.5's count of eight —
+`tools.rs:515`'s "under the 8,000 they share" and `resources.rs:230`'s
+"where the tool stops at 8,000" — are rewritten to name the default rather
+than its value; the first of those was published, the second is internal.
+That the census missed both is the §40.4 lesson again: count before
+claiming a count.
+
+### 40.8 The floor is written once more, in `man-index`, and that one is not folded
 
 `SECTION_CHARS_MIN`'s doc comment says it is "`man-index`'s own floor
 (`SectionRequest::effective_max_chars`)". It is, and that crate writes it as
@@ -10180,34 +10334,41 @@ single constant would assert a relationship that does not hold. Recorded
 rather than repaired, and the server's floor silently drifting below
 `man-index`'s is a thing nothing would catch.
 
-### 40.7 Not settled
+### 40.9 Not settled
 
-* **The published descriptions still state the numbers by hand.** §40.5
-  counts eight of them across three files, and the §40.3 perturbation
-  demonstrated one going stale with the suite green. Whether to generate
-  them, rewrite them to stop quoting numbers, or leave them is entangled
-  with §38.11, which is about the same strings for a different reason.
+* **Which half of §38.11 §40.6 has taken.** §40.6 shortened the four
+  bounded parameters' descriptions by 723 characters and moved the new
+  provenance into `//` comments, which is a step in the direction §38.11
+  argues for without being its fix: the other four tools' descriptions are
+  untouched, and whether provenance belongs in a published description at
+  all is still the open question. §38.11 proposed a split — a short
+  `schemars` description beside the long rustdoc one — and §40.6's fourth
+  row shows that split is mechanically available
+  (`extend("description" = …)` replaces the rustdoc text outright). That it
+  is available makes it a decision rather than a possibility, and nobody has
+  taken it.
 * **The two numeric pins are load-bearing and look like duplication.**
   §40.3 argues they must stay, because after the fold nothing else in the
   tree states the four numbers independently. That argument is in this file
   and not in the tests; a future pass that reads `assert_eq!(…, json!(20))`
   beside a constant named `SEARCH_LIMIT_MAX` will see a copy to remove. The
   tests' own doc comments now say so, which is the weakest form of the fix.
-* **Nothing checks that the server's floor and `man-index`'s agree.** §40.6
+* **Nothing checks that the server's floor and `man-index`'s agree.** §40.8
   decided against one constant for a reason, and left no assertion in its
   place. A test that calls `get_man_section` with `max_chars: 0` and
   compares the body it gets against `man-index`'s own floor would be
   constructible; whether the two floors are meant to track each other at all
   is the question §40.6 could not answer.
-* **`range` accepting an arbitrary expression was verified by compiling one
-  shape.** Const paths of type `usize`, four of them, work. A const
+* **`range` accepting an arbitrary expression was verified by compiling four
+  shapes, all of them for `description` rather than for `range`.** Const paths of type `usize`, four of them, work. A const
   expression, an associated const, and a path from another crate were all
   read out of the derive's source as admissible and none was compiled. If
-  §40.6 is ever revisited, that is the thing to try first and it is one
+  §40.8 is ever revisited, that is the thing to try first and it is one
   build.
-* **No wall clock here is a baseline.** The durable numbers are the 29,379
-  characters of `tools/list` and the test count; the builds were
-  incremental on a machine running other work.
+* **No wall clock here is a baseline.** The durable numbers are the
+  `tools/list` frame sizes — 29,379 bytes before, 28,686 after — the four
+  description lengths, and the test count; the builds were incremental on a
+  machine running other work.
 
 ## 41. One boolean carried three facts and published the least useful of them, and the cold index was never an error-code question
 
