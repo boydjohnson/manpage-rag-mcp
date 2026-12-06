@@ -11179,7 +11179,12 @@ nowhere.
   added to `open_reranker` is correct and unreachable, and that
   `rerank_model: null` in `man://index/stats` is the honest report rather
   than a symptom. The server nonetheless links 86.80 MiB of reranker
-  whenever the weights are on disk, which §25.10 already covers.
+  whenever the weights are on disk, which §25.10 already covers. §30.10
+  states the no-caller fact itself, and more plainly than this bullet first
+  did — "the one function written to hand the server a reranker is dead" —
+  so that is the citation to follow. This section rediscovered it from the
+  outside, by asking why `man://index/stats` reported no model, which is
+  worth noting only because the answer was already written down.
 - **The two `tokenizer.json` files are byte-identical** — both
   `653b717dc3bce8f7eaf587008bf1f150`, 711,396 bytes each, because
   bge-small-en-v1.5 and ms-marco-MiniLM-L-6-v2 are both BERT WordPiece over
@@ -11194,10 +11199,26 @@ nowhere.
   corpus, many resolutions* and the numbers are §10.1's. It was carried over
   verbatim while fixing the attachment, which is how a stale citation
   survives an edit of its own paragraph — corrected to §10.1 here.
-  `.github/workflows/ci.yml:44` cites the same §10.5 for "the measurements
-  that need weights", so this looks like a renumbering rather than a typo.
-  That one is left alone: this section is not an audit of the file's
-  cross-references, and a sweep for others belongs in its own change.
+
+  This bullet then guessed that `.github/workflows/ci.yml:44`, which cites
+  the same §10.5 for "the measurements that need weights", was the same
+  renumbering artifact, and left it for a sweep. The sweep is #33, and the
+  guess was wrong twice over. That line entered in `30f66eb` (#2), and
+  §10.5 was already *Environments: one corpus, many resolutions* at that
+  commit, so no reference moved under anyone. And §10.5 does hold numbers:
+  it runs 722 lines and carries measurement tables of its own — recall@6
+  and MRR@6 with the arroy candidate-bitmap rows — so "(§9.x, §10.5)" reads
+  as "the measurement sections" and is defensible as written. What #29 got
+  wrong was citing §10.5 for the *lexical* column in particular. The
+  correction stands; the reason given for it here was too broad, which is
+  what comes of explaining one wrong citation by a theory about the file
+  instead of by the sentence it sat in.
+
+  #33's own correction is elsewhere, and is the sharper find: §38.15 cited
+  `§25.5` and `§29.7` for the `open_reranker` fact, and `§29.7` resolves to
+  nothing at all — §29 ends at §29.6. Written in backticks here because a
+  broken citation cannot be discussed without spelling it, and a sweep
+  reading this file should see a literal rather than a pointer to follow.
 - **Nothing prevents the pattern returning.** `env!("CARGO_MANIFEST_DIR")`
   joined to a path is still the right thing in tests, examples and sweeps,
   and there is no check that distinguishes those from library code on a
