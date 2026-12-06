@@ -13999,7 +13999,11 @@ text is the thing that travels.
   18:45 — each after a check that was correct when it ran, and the three
   checks ran before any of the three merged. #41 merged at 18:47 and took
   the number; this section renumbered to 54 when that merge arrived here,
-  and #43 is still open and still says 53.
+  and #43 renumbered to 55 after being told that 54 was taken. Both are
+  still open, so `main` may well receive 55 before 54 — the numbers record
+  the order the sections were written, not the order they land, which is
+  what they have always recorded and is the reason a reservation is the
+  thing missing rather than a sort.
 
   §51.7 already concluded that §45.5's check is insufficient and named the
   fix — a CI check that fails when the branch's highest `## N` is not
