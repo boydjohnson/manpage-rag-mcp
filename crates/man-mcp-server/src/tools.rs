@@ -87,9 +87,6 @@ pub(crate) const SECTION_CHARS_MAX: usize = 40_000;
 /// bound it would otherwise advertise and silently fail to apply.
 pub(crate) const SECTION_CHARS_MIN: usize = 200;
 
-/// Near matches offered when a flag is not found exactly.
-const NEAR_MATCHES_MAX: usize = 8;
-
 /// The most progress reports a reindex will send per phase.
 ///
 /// A ceiling on noise rather than a guard against harm. The real floor on
@@ -718,8 +715,36 @@ pub struct FlagOut {
     pub page_found: bool,
     pub exact: Vec<FlagMatchOut>,
     /// Offered only when `exact` is empty: flags documented on the page that
-    /// resemble the one asked for.
+    /// resemble the one asked for, or — for a flag of one or two characters
+    /// — that begin with it. `near_by_prefix` says which, and `near_found`
+    /// how many there were.
+    ///
+    /// A prefix family is offered whole or not at all: a sample of 828 is
+    /// not a correction (§43.3), so above eight the count is the answer and
+    /// this list is empty — except for a flag that is the one you asked for
+    /// but for case, which is a correction and is always offered (§43.4).
     pub near: Vec<FlagMatchOut>,
+    /// Candidates the near search found, before any cap or budget.
+    ///
+    /// DESIGN.md §43 added it because `near` alone cannot say how much it is
+    /// a sample of. Read it with `near_by_prefix`: a prefix family is
+    /// offered whole or not at all, so `near_found: 828` beside an empty
+    /// `near` means 828 flags on this page begin with what you asked for and
+    /// none of them is a correction — narrow the flag, or read the page's
+    /// `OPTIONS` with `get_man_section`. `near_found: 0` beside an empty
+    /// `near` means nothing on the page begins with it at all, which is a
+    /// different answer and used to be the same one.
+    pub near_found: usize,
+    /// Whether `near` holds flags that begin with what was asked for rather
+    /// than flags that resemble it.
+    ///
+    /// True only for a query of one or two bare characters. §38.9 proved
+    /// that neither resemblance rule can fire there — the edit budget is
+    /// zero below four characters and containment needs three of agreement
+    /// — so those queries get a rule of their own, and this field is how a
+    /// caller knows which rule answered. A prefix list is a menu to choose
+    /// from; a resemblance list is a correction to accept.
+    pub near_by_prefix: bool,
     /// The budget actually applied, after the default and the clamp.
     ///
     /// Echoed for §26.5's reason, which this tool has the chance to get
@@ -1118,10 +1143,16 @@ impl ManServer {
     #[tool(
         name = "lookup_flag",
         description = "Look up exactly what a flag does on a given page, e.g. \
-                       --strip-components on tar(1). Exact: this never guesses, \
-                       and when there is no such flag it offers the flags on that \
-                       page that resemble it. A flag family such as -XX can match \
-                       a hundred entries, so the response takes the same \
+                       --strip-components on tar(1). Exact: this never guesses. \
+                       When there is no such flag it offers the flags on that \
+                       page that resemble it, and for a flag of one or two \
+                       characters — too short to compare for resemblance — \
+                       the flags that begin with it instead, offered whole \
+                       when there are few enough to read. near_by_prefix \
+                       says which rule answered and near_found how many it \
+                       found, so an empty near with a large near_found means \
+                       narrow the flag rather than that nothing matched. A flag family such as -XX can match a \
+                       hundred entries, so the response takes the same \
                        max_chars budget get_man_section does and says how many \
                        entries it left out."
     )]
@@ -1156,15 +1187,21 @@ impl ManServer {
         // spend it on; sharing it rather than granting one each is simply
         // the claim the parameter makes.
         let (exact, spent, exact_cut, exact_omitted) = fit_flags(found.exact, max_chars);
-        let (near, _, near_cut, near_omitted) = fit_flags(
-            found.near.into_iter().take(NEAR_MATCHES_MAX).collect(),
-            max_chars.saturating_sub(spent),
-        );
+        // No second cap here. `near_flags` already returns at most
+        // `NEAR_FLAGS` of them and counts what it found before capping, so
+        // the `take(NEAR_MATCHES_MAX)` that used to sit here was the no-op
+        // §38.15 spotted — and with `near_found` published it would have
+        // been worse than a no-op, since two caps of eight would have made
+        // the count mean two different things.
+        let (near, _, near_cut, near_omitted) =
+            fit_flags(found.near, max_chars.saturating_sub(spent));
         Ok(Json(FlagOut {
             page_found: found.page_found,
             exact,
             near,
             max_chars,
+            near_found: found.near_found,
+            near_by_prefix: found.near_by_prefix,
             truncated: exact_cut || near_cut,
             omitted_matches: exact_omitted + near_omitted,
             environment: confined,

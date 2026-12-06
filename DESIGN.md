@@ -9256,6 +9256,13 @@ honestly; the response is 669× its own body.
 
 ### 38.9 `near` is empty by construction for the flags callers mistype most
 
+> **§43 fixes this, and keeps both floors.** The queries the floors exclude
+> got a prefix rule of their own and the response got the two fields this
+> subsection says it lacked: `near_found` and `near_by_prefix`. `-f` on
+> `g++-16` now answers `near_found: 828`, which is what separates it from a
+> page with nothing to offer. The closing suspicion about `flag: ""`
+> survives, narrowed from one answer in five to one in two (§43.7).
+
 | call | answer |
 | --- | --- |
 | `lookup_flag{name:"g++-16", flag:"-f"}` | `page_found: true, exact: [], near: [], omitted_matches: 0, truncated: false` |
@@ -9557,6 +9564,10 @@ defects misrepresents the surface.
   `headings_not_found` empty each time.
 
 ### 38.15 Taste, and what this does not call a defect
+
+> **§43.6 removes the fourth bullet's duplication.** `NEAR_MATCHES_MAX` is
+> gone; `near_flags` caps the list once and publishes what it found before
+> capping, which a second cap would have made ambiguous.
 
 Not ranked above because a caller is not misled by any of them:
 
@@ -9876,7 +9887,9 @@ Five of §38's findings need a decision and have none:
   caller actually branches on and leaves the per-query field open.
 * §38.9, `near` empty by construction for short flags. Changing
   `CONTAINMENT_FLOOR` or `edit_budget` is a retrieval decision, not a
-  mechanical one.
+  mechanical one. **Settled by §43,** which changed neither: the floors are
+  right and the queries below them needed a different rule, not a lower
+  floor.
 * §38.11, the 8,417 characters of provenance in the tool schema. The proposed
   split — a short `schemars` description beside the long rustdoc one — is
   unverified against `schemars` 1.2.3 and risks two descriptions that drift.
@@ -10396,3 +10409,163 @@ worth naming as a trend rather than a one-off.
   hand in §42.2 and asserted nowhere. This is §25.9's configuration problem
   arriving in the test suite: the two interesting rows need weights on disk,
   and CI has none.
+
+## 43. A flag too short to compare for resemblance gets a rule of its own, and the count is the part that could not have been a rule
+
+§38.9 proved that `near` is empty for any flag of two bare characters or
+fewer with no exact match, and it proved it by arithmetic on two constants
+rather than by measuring anything. It also said what the defect was not: both
+floors are right for what §11.6 measured them against, and "the defect is not
+the floors; it is that `lookup_flag`'s description promises … for a case where
+it structurally cannot, and that the response has no field to say so."
+
+This section takes that at its word. Neither floor moved. The queries the
+floors exclude got a rule of their own, the response got the two fields it was
+missing, and the description stopped promising what it could not do. The part
+worth reading is §43.3, where the obvious version of the new rule turned out
+to be wrong and the measurement is what said so.
+
+### 43.1 What was driven
+
+One tree, `search_man.build` reporting `d0277ecc16a6` — no `-dirty`, and
+tracking `HEAD`, which it does because #25 landed between §42 and this
+section. §42.1 had to attribute its measurements by branch for exactly that
+reason; this one can name the stamp.
+
+Both configurations, because §25.9 asks: the suite passes in each (44 tests,
+41 before) and both release binaries were driven over stdio against the
+`cp -Rc` clone of the live index. Every row of §43.5 is **identical** in the
+two, which is the expected answer and worth one line rather than a table:
+`near_flags` is in `man-index`'s lexical half and nothing in it is behind
+`cfg(have_onnx_model)`.
+
+### 43.2 The floors are not the defect, and this does not move them
+
+`CONTAINMENT_FLOOR` is still 3 and `edit_budget` is still `min(n/4, 3)`.
+§39.7 called changing them "a retrieval decision, not a mechanical one", and
+§38.9 had already argued the decision should be no: an unfloored containment
+makes every single-letter flag a hit for any query containing that letter,
+and a fixed edit budget is wrong at both ends. §11.6 measured both.
+
+What those two rules have in common is that they answer *what did you mean
+instead*. Below three characters there is nothing for them to work with, and
+the honest reading is not that the floors are too high but that a
+one-character query is a different question: `-f` is not a misspelling of
+anything, it is a prefix. So the rule for those queries is prefix matching,
+ranked shortest first, on the ground that the shortest flag beginning with
+`f` is the likeliest thing a caller typing `-f` meant.
+
+### 43.3 A sample of 828 is not a correction
+
+The first implementation offered eight prefix matches, capped by the same
+`NEAR_FLAGS` the resemblance list uses. Driven against `g++-16` — §38.9's own
+example, and §11.6's worst case at 3,099 documented flags — it offered these:
+
+```
+file.F03 4   file.F90 4   file.F95 4   file.FTN 4
+-fpu 4       file.FOR 4   file.FPP 4   file.F08 4
+```
+
+Seven of the eight are not flags. `g++-16` documents file suffixes in the
+same tagged list as its options, so they are entries with terms like
+`file.F03`, and `f` prefixes them as surely as it prefixes `-fno-rtti`. The
+list is noise wearing the shape of an answer, and a caller acting on it would
+be worse off than with the empty list §38.9 complained about: an empty list
+is at least not a suggestion.
+
+So a prefix family is offered **whole or not at all**. At or below eight it is
+a menu a caller can read; above eight the count is the answer:
+
+| page | flag | `near` | `near_found` | what a caller learns |
+| --- | --- | --- | --- | --- |
+| `g++-16` | `-f` | 0 entries | **828** | 828 flags here begin with `f`; narrow it or read `OPTIONS` |
+| `libcurl-symbols` | `-c` | 0 entries | **1115** | the same, for every flag on the page |
+| `tar` | `-xf` | 0 entries | **0** | nothing here begins with `xf` at all |
+
+The three rows used to be one row. §38.9's complaint was that `-f` on a page
+with hundreds of `-f` flags answered identically to a page with nothing to
+offer; the count is what separates them, and no change to a matching rule
+could have done it. That is the part of this that is not a retrieval decision.
+
+### 43.4 The rescue the prefix rule nearly dropped
+
+`g++-16` with `-W` returns `exact: []` and one near match. It has always done
+so, and nothing documented why: `near_flags` lowercases both sides and the
+exact lookup does not, so the page's `-w` arrives as a distance-0 near miss.
+A case-insensitive correction, delivered by accident, and the measurement in
+§43.3 is what showed it existed.
+
+The prefix rule would have destroyed it. `W` is a family of 498 on that page,
+498 is past the point where a family is offered, and the one entry worth
+offering would have gone with the rest. So a flag that *is* the query but for
+case is treated as a correction rather than a menu item and is always
+offered:
+
+| call | `near` | `near_found` | `near_by_prefix` |
+| --- | --- | --- | --- |
+| `lookup_flag{name:"g++-16", flag:"-W"}` | `-w` | 498 | `true` |
+
+This is the second time in four sections that reading the code found a
+behaviour nobody had written down — §42.5 was `is_ready` — and both times the
+existing behaviour was right and unpublished rather than wrong.
+
+### 43.5 What the response says now
+
+Live index clone, both binaries, identical in each:
+
+| page | flag | `exact` | `near` | `near_found` | `near_by_prefix` |
+| --- | --- | --- | --- | --- | --- |
+| `g++-16` | `-f` | 0 | 0 | 828 | `true` |
+| `libcurl-symbols` | `-c` | 0 | 0 | 1115 | `true` |
+| `g++-16` | `-W` | 0 | 1 | 498 | `true` |
+| `tar` | `-xf` | 0 | 0 | 0 | `true` |
+| `tar` | `-x` | 1 | 0 | 0 | `false` |
+| `rsync` | `--bwlimits` | 0 | 1 | 1 | `false` |
+| `tar` | `--strip-component` | 0 | 1 | 1 | `false` |
+| `g++-16` | `-fno-rtt` | 0 | 1 | 1 | `false` |
+
+Rows six and seven are §11.6's original defect and the case it was fixed for;
+both are unchanged, which is what the second new test asserts. Timing is
+unchanged too and §11.6's figures still stand: 2 ms on `tar`, 10–26 ms warm
+on `g++-16`, and a cold first call on `g++-16` at 293 ms, which is page cache
+rather than work.
+
+### 43.6 The second cap that was a no-op, removed
+
+§38.15 listed `NEAR_MATCHES_MAX = 8` in `tools.rs` as duplicating
+`NEAR_FLAGS = 8` in `meta.rs`, with the `take(8)` built on it therefore doing
+nothing. It is deleted, and the reason it could not stay is `near_found`: two
+caps of eight behind one published count would make the count mean two
+different things depending on which of them bit. A field that reports what a
+bound left out cannot sit downstream of a bound nobody names.
+
+### 43.7 Not settled
+
+* **`flag: ""` is still not refused, and is now one of two things rather than
+  one of five.** §26.13 suspected it should be `invalid_params` and could not
+  construct a caller reaching it; §38.9 confirmed the behaviour and left the
+  suspicion standing. Measured here: `flag: ""` and `flag: "--"` answer
+  `near_found: 0, near_by_prefix: false` — and so does `flag: "--zzzzzz"`, a
+  long flag nothing resembles. So the collision §38.9 named is narrowed and
+  not gone, and the remaining pair is the one a caller is least likely to hit
+  by accident. Whether an empty flag should be refused outright is still a
+  question about callers.
+* **Eight is where a menu stops being a menu, and nothing measured that.**
+  §43.3 justifies offering a family whole or not at all, and the threshold it
+  uses is `NEAR_FLAGS`, which was chosen for the resemblance list. A family
+  of nine is not meaningfully less readable than one of eight. The number is
+  inherited rather than derived, which is the same objection §11.6 answered
+  for the two floors by measuring them, and this one is unmeasured.
+* **Shortest-first is a guess about intent.** A caller typing `-f` is offered
+  the shortest flags beginning with `f`, on the argument that a short query
+  suggests a short answer. Nothing tests that against what callers actually
+  want next, and §30.9's complaint applies as it has every time: the one
+  caller this project has measured was not asked. An alternative worth
+  nothing until someone wants it is ranking a prefix family by whether the
+  entry is a flag at all, which §43.3's eight rows show would have been the
+  better ranking for the list this section decided not to offer.
+* **`near_found` counts candidates, not flags.** It counts rows that passed
+  the rule, which on `g++-16` includes the file-suffix entries §43.3 found.
+  828 is therefore an honest count of a slightly wrong population, and the
+  fix is in the parser's notion of what a flag entry is, not here. §5.2 and
+  §26.13 are where that question lives.

@@ -246,9 +246,33 @@ pub struct FlagResponse {
     /// Offered only when `exact` is empty: flags on the same page that look
     /// close to what was asked for.
     pub near: Vec<FlagMatch>,
+    /// Candidates the near search found, before the list was capped.
+    ///
+    /// DESIGN.md §43. `near` is at most eight entries, and until this field
+    /// existed a caller could not tell eight of eight from eight of 828 —
+    /// which is what `-f` on `g++-16` is.
+    pub near_found: usize,
+    /// Whether `near` holds flags that *begin with* what was asked for
+    /// rather than flags that resemble it.
+    ///
+    /// True only for a query of one or two bare characters, which neither
+    /// resemblance rule can act on (§38.9). The distinction matters to a
+    /// caller: a prefix list is a menu to choose from, where a resemblance
+    /// list is a correction to accept.
+    pub near_by_prefix: bool,
     /// Set when the page exists but documents no such flag, which is a
     /// different answer from "no such page".
     pub page_found: bool,
+}
+
+/// What [`crate::meta::Meta::near_flags`] found.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NearFlags {
+    pub matches: Vec<FlagMatch>,
+    /// Candidates before the cap. See [`FlagResponse::near_found`].
+    pub found: usize,
+    /// See [`FlagResponse::near_by_prefix`].
+    pub by_prefix: bool,
 }
 
 /// `get_see_also`.

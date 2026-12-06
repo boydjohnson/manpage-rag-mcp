@@ -1362,10 +1362,10 @@ PRAGMA foreign_keys = ON;
     /// 127 is bsdtar's, not the ceiling; `g++-16` documents 3,099 — but
     /// three thousand short-string Levenshteins measure at 7.7 ms, and this
     /// only runs when nothing matched exactly.
-    pub fn near_flags(&self, page_id: i64, flag: &str) -> Result<Vec<FlagMatch>> {
+    pub fn near_flags(&self, page_id: i64, flag: &str) -> Result<crate::query::NearFlags> {
         let bare = flag.trim_start_matches('-').to_lowercase();
         if bare.is_empty() {
-            return Ok(Vec::new());
+            return Ok(crate::query::NearFlags::default());
         }
         let mut statement = self.conn.prepare(
             "SELECT DISTINCT e.entry_id, f.flag FROM entries e
@@ -1383,10 +1383,44 @@ PRAGMA foreign_keys = ON;
         // caller who typed a piece of the flag was closer to right than the
         // one who typed it wrong.
         let allowed = edit_budget(bare.chars().count());
+        // A query of one or two bare characters can satisfy neither rule,
+        // and DESIGN.md §38.9 proved it rather than measuring it: the edit
+        // budget is `min(n/4, 3)`, which is 0 below four characters, so only
+        // distance 0 survives — and distance 0 is the exact match that
+        // already failed. Containment needs three characters of agreement.
+        // So `-f` on a page with 828 flags beginning `f` offered nothing,
+        // and said so in a response indistinguishable from a page with
+        // nothing to offer.
+        //
+        // §43 does not move either floor; §38.9 established that both are
+        // right for what §11.6 measured them against. It gives the queries
+        // the floors exclude a rule of their own: what a one-character flag
+        // resembles is the flags that begin with it. Ranked shortest first,
+        // because the shortest flag starting with `f` is the likeliest
+        // thing a caller typing `-f` meant.
+        let by_prefix = allowed == 0 && bare.chars().count() < CONTAINMENT_FLOOR;
         let mut ranked: Vec<(u8, usize, usize, String)> = Vec::new();
         for (entry_id, stored) in candidates {
             let other = stored.trim_start_matches('-').to_lowercase();
             if other.is_empty() {
+                continue;
+            }
+            if by_prefix {
+                if other.starts_with(&bare) {
+                    // Distance 0 for a flag that *is* the query but for
+                    // case, 1 for one that merely begins with it. The
+                    // difference decides which survives a family too large
+                    // to offer — see below — and it keeps a behaviour the
+                    // measurement found rather than designed: `-W` on
+                    // `g++-16` has no exact entry, because the page
+                    // documents `-w`, and `near_flags` lowercases both
+                    // sides where the exact lookup does not. So the
+                    // case-insensitive rescue was already here, delivered
+                    // by the distance-0 path, and §43 would have dropped
+                    // it on the floor.
+                    let distance = usize::from(other != bare);
+                    ranked.push((0, distance, other.chars().count(), entry_id));
+                }
                 continue;
             }
             // Containment needs three characters of agreement. Without
@@ -1411,13 +1445,39 @@ PRAGMA foreign_keys = ON;
         ranked.sort_unstable();
         ranked.dedup_by(|a, b| a.3 == b.3);
 
+        // Counted before anything is dropped, and this is the half of §38.9
+        // that no rule change could fix: a list of eight says nothing about
+        // whether it is eight of eight or eight of 828, and a caller cannot
+        // tell from the list.
+        let found = ranked.len();
+        // A prefix list is offered only when it is the whole of what begins
+        // with the query, because a sample of it is not an answer. §43.3
+        // measured why: 828 of `g++-16`'s flag entries begin with `f`, and
+        // they are not eight hundred flags a caller might have meant — the
+        // page documents file suffixes in the same list, so the top of any
+        // ranking of them is `file.F03` and `file.F90`. Eight arbitrary
+        // rows out of 828 is noise wearing the shape of an answer, where
+        // `near_found: 828` beside an empty list is a fact a caller can act
+        // on. A resemblance list is unaffected: it is already a correction
+        // rather than a menu, and the cap on it is §11.6's.
+        let menu = !by_prefix || found <= NEAR_FLAGS;
         let mut out = Vec::new();
-        for (.., entry_id) in ranked.into_iter().take(NEAR_FLAGS) {
-            if let Some(found) = self.flag_match(&entry_id)? {
-                out.push(found);
+        for (_, distance, _, entry_id) in ranked.into_iter().take(NEAR_FLAGS) {
+            // A flag that differs from the query only in case is a
+            // correction and is always offered; the rest of a prefix family
+            // is a menu and is offered only whole.
+            if !menu && distance != 0 {
+                continue;
+            }
+            if let Some(matched) = self.flag_match(&entry_id)? {
+                out.push(matched);
             }
         }
-        Ok(out)
+        Ok(crate::query::NearFlags {
+            matches: out,
+            found,
+            by_prefix,
+        })
     }
 
     fn flag_query(&self, sql: &str, page_id: i64, argument: &str) -> Result<Vec<FlagMatch>> {
