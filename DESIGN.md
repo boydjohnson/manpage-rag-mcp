@@ -1800,6 +1800,13 @@ to, and one whose meaning depends on an argument carried beside it is not
 that. Another environment's pages are reached through the tools, which take
 the name.
 
+> **§38.12 corrects the example above.** `mount(8)` on this host documents its
+> exit status inside `DESCRIPTION`, so `man://8/mount/EXIT_STATUS` is a read
+> that answers `-32002`. The underscore convention it illustrates is right and
+> the URI is not one this host can serve; `man://1/tar/EXIT_STATUS` is. The
+> same example is in `resources.rs` and in the template description a client
+> reads.
+
 ## 8. Decisions taken on the earlier open questions
 
 1. **Embedding granularity: finer than a chunk, resolved back to a chunk.**
@@ -5378,6 +5385,15 @@ client turned up a third defect of the same family, and the three together
 are one shape: this path states things about itself that it does not then
 do.
 
+> **§38.3 is a fourth, and it is §24.2's own.** The budget this section asked
+> for arrived; §26.4 then found it governed the bodies and not the lists, and
+> §30.5 fixed that — on the tool. A resource read still bounds bodies alone,
+> so `man://1/zshall?max_chars=200` returns 9,881 characters and its `_meta`
+> says `truncated: false, omitted_chars: 0`. This path's shape, "states
+> things about itself that it does not then do", survived the section named
+> for it, and §24.3's `_meta` is now the machine-readable form of the false
+> statement.
+
 ### 24.1 A type advertised and not applied
 
 `resources/list` declares `man://index/stats` as `application/json` and both
@@ -6057,6 +6073,13 @@ absence here because the bound is real and governs almost nothing.
 
 ### 26.5 The tool path does not say which budget it applied
 
+> **§38.4 records this defect on a parameter added afterwards.**
+> `reindex_man_pages.reports` publishes `{"minimum": 0}` with no maximum while
+> its real range is 1..=1,000 — this subsection's sentence about `limit`, word
+> for word. `limit` and both `max_chars` now carry the range in their schemas;
+> the parameter §37 added does not, and `reports: 0` is rewritten to 1.
+
+
 Separately from the above: `SectionOut` has no field naming the `max_chars`
 that was used, while the resource path puts `man-rag/max_chars` in `_meta`
 precisely because §24.3 argued it should. `search_man` echoes `limit` "after
@@ -6343,6 +6366,17 @@ machine-readable half of every response may be the half nobody reads.
 Stated because a critique that lists only defects misrepresents the surface,
 and because these were the places I most expected to find something.
 
+> **§38 qualifies two of these.** The clean refusal for an unknown
+> environment is also what a *cold* index answers for a request that named no
+> environment at all — `-32602 no environment named host`, on five of the
+> seven doors a caller has (§38.2) — so the code is right about the parameter
+> and wrong about whose fault it is. And §19's failure mode does recur, on the
+> one tool with no parameter struct for `deny_unknown_fields` to attach to:
+> `list_environments{environment: "node-v20.18.0"}` returns all sixteen
+> (§38.5). The `deny_unknown_fields` message is as good as this says, and
+> §38.10 adds where it is delivered — as `isError: true` with no error code,
+> rather than as the protocol error an invalid argument is.
+
 * **An unknown environment is a clean refusal, everywhere.** `search_man`,
   `get_man_section`, `lookup_flag`, `get_see_also` and `reindex_man_pages`
   all return `-32602 no environment named no-such-env`. §19's failure mode
@@ -6365,6 +6399,17 @@ and because these were the places I most expected to find something.
   searchable terms".
 
 ### 26.13 Suspected and not verified
+
+> **§38 settles three of these.** `lookup_flag{flag: ""}` is confirmed as
+> behaviour, and §38.9 adds the case that makes it matter: `near` is empty by
+> construction for any flag of two bare characters or fewer, so `-f` on a page
+> documenting 3,099 flags gives the same answer. The dangling `extends` does
+> not reproduce on a real host — sixteen environments on the live index, all
+> resolving — and reproduces at once on a scratch index, which is the
+> manpath-reading cause guessed at here, so it can close (§38.14). The
+> `chunk_uri` round trip is checked as a property in §38.14: 300 hits' URIs
+> and 649 URIs printed by page resources, all readable.
+
 
 * **The cost of `force`.** `ReindexParams.force` tells a caller "on this host
   a forced pass is a quarter of an hour against seconds". §10.5 puts the full
@@ -7153,6 +7198,19 @@ character somebody puts in a heading is not in the live index yet.
 
 ### 29.5 What this leaves
 
+> **§38.7 confirms the finding and corrects the instance.** `EXIT STATUS` can
+> be pasted into the URI it completes: `decode_heading` maps `_` to a space
+> and leaves a literal space alone, so `man://1/tar/EXIT STATUS` reads. What
+> breaks is a heading carrying a literal `_` — `EXPORT_OK` is offered where
+> `EXPORT%5FOK` is required. Both reasons given here for leaving it have since
+> expired: `lib.rs` is nobody's branch, and the codec is on main and called
+> three times in `resources.rs`, once to list a page's headings *encoded* in
+> the error a caller gets for pasting an unencoded one. §38.7 adds a second
+> defect in the same handler: the `{heading}` completer ignores an
+> already-resolved `{section}`, so three of the sixteen values offered for
+> `man://1/tar/{heading}` are `tar(n)`'s and unreadable.
+
+
 * **The completions still disagree, and the file is not this branch's.**
   `complete` in `man-mcp-server/src/lib.rs` serves the resource template's
   `{heading}` argument and `get_man_section`'s `headings` argument from the
@@ -7389,6 +7447,15 @@ do not leave a contradiction in the paragraph where the finding was found —
 applies, so that paragraph now names all four tools and both fields.
 
 ### 30.4 The only unbounded tool, and what the bound governs (§26.3)
+
+> **§38.8 measures the claim below: it is 57%, not the whole.** "This budget
+> governs the response rather than a part of it" holds for the entries and not
+> for the frame. At the default, `java -XX` is 7,994 characters of body inside
+> 13,432 of `structuredContent` and a 27,812-byte JSON-RPC frame, because
+> §26.11's double serialisation sends all of it twice; at the documented
+> ceiling, 147,372 bytes — twice §26.3's 72,408, the figure this bound was
+> added for.
+
 
 §26.3 measured `java -XX` at 186 entries and 72,408 characters, about
 18,000 tokens, from the tool the instructions call the cheap one, with
@@ -7650,6 +7717,16 @@ note it fails on the note.
 
 ### 30.8 Left standing, with the argument
 
+> **§38.6 measures the `man://index/stats` half.** "May not be able to
+> reproduce" is too soft: a no-model process serving the live index reports
+> `embedding_model: "bge-small-en-v1.5"` and `semantic_recall.mean: 0.939`
+> while every `search_man` beside it answers `semantic: false`. The reverse is
+> new and worse — a model-build process over a corpus holding zero vectors
+> answers `semantic: true`. §38.13 adds that the `sections` and `headings`
+> halves left standing here are still promised unconditionally by
+> `INSTRUCTIONS`, which is the text a caller actually reads.
+
+
 I was asked to leave a finding standing if one was better left, and one of
 §26.6's three halves is, along with two consequences of decisions above.
 
@@ -7685,6 +7762,14 @@ I was asked to leave a finding standing if one was better left, and one of
   `resources.rs`. Both are outside these files.
 
 ### 30.9 What this did not settle
+
+> **§38 measures two of these.** `java -XX` through the fixed server is §38.8:
+> 29 entries at the default against the twenty the arithmetic predicted, with
+> the bound governing 57% of the payload. The reason given here for not
+> measuring it — the live index being read-only for the change — is answered
+> by an APFS copy-on-write clone, 1.3 GB in 11 ms (§38.1). The heading a
+> budget drops entirely is still unconstructed; §38.16 restates it.
+
 
 * **`java -XX` through the fixed server.** Every bound measured here is on a
   fixture. The live index is read-only for this change and running a server
@@ -8651,6 +8736,12 @@ This came out of driving the server over stdio rather than from an open item
 in §34.5 or §36.5, the same way §26 found its dead fields: a response read
 back against what it claims to be, rather than against a test's expectations.
 
+> **§38.4 is this section's `reports` parameter, read as a schema.** The
+> mechanism built here is sound and §38.14 says so after watching 28
+> phase-named notifications over 122.9 s. What came with it is §26.5
+> republished: `reports` publishes `{"minimum": 0}` with no maximum while its
+> real range is 1..=1,000, so `reports: 0` is silently rewritten to 1.
+
 ### 37.1 One notification in 124.6 seconds, and it arrived first
 
 A scoped pass with a `progressToken`, counting what reached the client:
@@ -8816,3 +8907,670 @@ at most a thousand, and receives eighteen.
 * `reports` is per phase, so a caller asking for 100 can receive 300. The
   alternative is a budget split across phases by cost, which needs a cost
   model the pass does not have until it is over.
+
+## 38. A cold index blames the caller, a page read is bounded at 0.34% of itself, and a third of the tool schema is this file
+
+§26 read the surface back from a client. This section reads it back as the
+*model* reads it: the text that arrives at `initialize`, the schemas a model
+plans a call from, the first call it makes, and what each response lets it
+conclude. That is a different instrument from §26's, and it found a different
+class of thing — not dead fields but true sentences in the wrong place, and
+fixed defects that never reached the door beside the one they were fixed in.
+
+Three of the twelve findings below are earlier findings of this project,
+unrepaired in a sibling path or republished by the change that fixed
+something else. §26.4's bound did not reach the resource that shares its text
+(§38.3). §26.5's unpublished range came back on the parameter §37 added
+(§38.4). §19's accepted-and-discarded parameter survives on the one tool with
+no parameter struct to deny with (§38.5). §24.4 concluded that defects hide
+where the instruments are not pointed; this is the same conclusion with the
+word *sibling* in it, and §38.15 argues it is cheaply mechanisable.
+
+### 38.1 What was driven, and in which configuration
+
+Two release binaries, both built from `062b573`, the commit
+`search_man.build` echoes. §25.9's rule is three configurations; two are
+enough here because nothing below is behind `cfg(have_rerank_model)`.
+
+| binary | `cfg(have_onnx_model)` | how |
+| --- | --- | --- |
+| `man-mcp-server-nomodel` | unset | a fresh worktree's `models/` holds only `README.md` |
+| `man-mcp-server-model` | set | the encoder symlinked in from the main checkout for the run, then removed |
+
+Four indexes, so that nothing wrote to the live one:
+
+| index | contents | built by |
+| --- | --- | --- |
+| clone of the live index | 16,292 pages, 114,814 chunks, 16 environments | the host's own history |
+| 34-page fixture | `/usr/share/man/man7` + `tar.1`, `ls.1`, `cp.1` | `man-mcp-server-model` |
+| the same corpus again | 34 pages, 227 chunks, **0 vectors** | `man-mcp-server-nomodel` |
+| empty directory | nothing | nothing |
+
+The live index was cloned with `cp -Rc` — APFS copy-on-write, so 1.3 GB in
+11 ms — which is the cheap answer to §30.9's "the live index is read-only for
+this change and running a server against it would open its sqlite file for
+writing". It is read-only no longer; it is copied, and §26.3's `java -XX` is
+measurable again (§38.8).
+
+Host throughout: `arm64` macOS, the machine whose manual §26 and §37 measured
+— the same 16,292 pages and 16 environments, which is what identifies it here;
+neither of those sections names its hardware and this one cannot name it for
+them.
+
+### 38.2 The first call a model makes on a cold index blames the caller
+
+An index that has never been reindexed:
+
+| call | answer |
+| --- | --- |
+| `search_man{query:"tar"}` | `-32602 no environment named host` |
+| `get_man_section{name:"tar"}` | `-32602 no environment named host` |
+| `lookup_flag{name:"tar", flag:"-x"}` | `-32602 no environment named host` |
+| `get_see_also{name:"tar"}` | `-32602 no environment named host` |
+| `resources/read man://1/tar` | `-32602 no environment named host` |
+| `list_environments{}` | `{"environments": []}` |
+| `resources/read man://index/stats` | `pages: 0, chunks: 0, environments: 0` |
+
+Five of the seven doors a model has are shut, and the error names
+`environment` — an argument none of those five calls sent. `invalid_params`
+is the protocol's way of saying the caller got a parameter wrong, and §19's
+whole argument for preferring it is that *the server knows the caller is
+wrong*. Here it does not: the caller is correct and the server is empty.
+
+The two honest answers are the two a model is least likely to ask for first.
+`list_environments` returning an empty array is unambiguous and nothing
+points a caller at it; `man://index/stats` says `pages: 0` and the
+`INSTRUCTIONS` mention it only as the place the build is carried.
+
+Nothing tells a caller the index has to be built. `INSTRUCTIONS` never says
+so, and `reindex_man_pages`'s description — "Re-walk the manual and **update**
+the index. Incremental by default" — reads as maintenance to a reader who has
+no index to update. So the recovery is available, costs one call, and is
+described in the vocabulary of a thing that has already happened.
+
+This is the worst finding in the section because it is the only one that
+costs a caller the whole server rather than one answer, and because the
+failure teaches the wrong lesson: a model told `invalid_params` about an
+argument it did not send will try other arguments.
+
+### 38.3 §26.4's bound did not reach the door beside it
+
+`get_man_section` and `man://{section}/{name}` return the same text through
+two doors. §26.4 found that the budget governed the bodies and not the lists,
+§30.5 fixed it, and the fix went to the tool.
+
+Live index clone, `man-mcp-server-nomodel`, one run:
+
+| read | chars of text | `_meta` / fields |
+| --- | --- | --- |
+| `man://1/zshall` | 9,881 | `max_chars: 8000, truncated: false, omitted_chars: 0` |
+| `man://1/zshall?max_chars=200` | **9,881** | `max_chars: 200, truncated: false, omitted_chars: 0` |
+| `get_man_section{name:"zshall", max_chars:200}` | 707 | `truncated: true, omitted_headings: 154, omitted_see_also: 60` |
+| `man://1/tar?max_chars=50` | 1,651 | `max_chars: 200, truncated: false` |
+| `man://1/tar?max_chars=999999` | **1,651** | `max_chars: 40000, truncated: false` |
+
+`SectionRequest.max_chars` reaches the bodies, which for zshall is 34
+characters, and `render_page` then prints the 170-entry `## Headings` list,
+the `## Also in` list and the 60-entry `## See also` list with no budget at
+all. 34 of 9,881 is 0.34% — §26.4's own figure for the defect it was named
+for, in the sibling path, to the second decimal.
+
+Two things make this worse than §26.4 was. The `_meta` says
+`truncated: false, omitted_chars: 0`, so the response positively asserts that
+nothing was left out, which §26.4's `truncated: false` also did — but §24.3
+put that `_meta` there specifically so a program could branch on truncation
+instead of reading a parenthesis, and it is now a machine-readable false
+statement rather than a prose one. And the clamp echo works perfectly:
+`?max_chars=50` reports `200` and `?max_chars=999999` reports `40000`, so
+§26.5's fix is present and honest about a number that governs 2% of what
+arrived.
+
+`INSTRUCTIONS` states the equivalence outright: "A read is bounded the way
+`get_man_section` is — 8,000 characters of body by default". The clause "of
+body" is exactly accurate and the clause before it is false, which is the
+most expensive way to be half right: a caller reading the sentence takes the
+equivalence and the qualifier reads as a restatement of it.
+
+### 38.4 §26.5's unpublished range came back on the parameter §37 added
+
+`reports` arrived with §37 and #22. Its schema, read out of `tools/list`:
+
+| parameter | published schema | real range |
+| --- | --- | --- |
+| `search_man.limit` | `{"minimum": 1, "maximum": 20}` | 1..=20 |
+| `get_man_section.max_chars` | `{"minimum": 200, "maximum": 40000}` | 200..=40,000 |
+| `lookup_flag.max_chars` | `{"minimum": 200, "maximum": 40000}` | 200..=40,000 |
+| `reindex_man_pages.reports` | **`{"minimum": 0}`** | **1..=1,000** |
+
+Measured against the fixture: `reports: 0` is echoed back as `1`,
+`reports: 5000` as `1000`. §26.5's own words for the three rows above it,
+before they were fixed, apply to the fourth unchanged: "The numbers are in
+the prose descriptions and absent from the machine-readable part, so a caller
+that validates against the schema sends legal values the server does not
+honour." It called that "a bound applied and not advertised, in the one place
+a program would look."
+
+The range is stated in `reports`'s own description, which is 716 characters
+long and argues carefully for why the bound is per phase. §26.5's lesson was
+not that the bound should be documented; it was that prose is not where a
+validating client looks. The repair is one `#[schemars(range(min = 1, max =
+1000))]`, and the three parameters it would be copied from sit in the same
+file — which is the part worth recording. This is not a defect that needed
+finding twice.
+
+### 38.5 §19's discarded parameter survives where there is no struct to deny with
+
+| call | result |
+| --- | --- |
+| `list_environments{}` | 16 environments |
+| `list_environments{environment:"node-v20.18.0"}` | **16 environments**, `isError: false` |
+| `list_environments{nonsense:1, environment:"xxx"}` | **16 environments**, `isError: false` |
+| `forget_environment{name:"x", nonsense:1}` | refused: unknown field `nonsense`, expected `name` |
+| `register_environment{name:"x", roots:["/usr"], nonsense:1}` | refused: unknown field `nonsense`, expected `name` or `roots` |
+| `get_see_also{name:"tar", nonsense:1}` | refused: unknown field `nonsense`, expected one of `name`, `section`, `environment` |
+
+`list_environments` is the one tool that takes no `Parameters<T>`, so
+`deny_unknown_fields` — which §19 added to every parameter struct and §26.12
+confirmed works — has nothing to attach to. rmcp drops the arguments and the
+tool runs.
+
+The reason this is a finding and not a curiosity is which argument it drops.
+`INSTRUCTIONS` says "Every tool takes an optional `environment`". Three of
+the eight do not (§38.13), and on this one the claim is worse than false: the
+argument is accepted, discarded, and the answer silently widens from one
+environment to sixteen. That is §19's failure mode — "a rejected call is a
+bug report, and an ignored one is a wrong answer" — reached by following the
+server's own instructions.
+
+### 38.6 Two resources of one process disagree about whether the semantic half exists
+
+`SearchOut.semantic` and `man://index/stats` both speak to whether a prose
+question can be answered semantically. They contradict each other in both
+directions.
+
+| index | process | `man://index/stats` | `search_man.semantic` |
+| --- | --- | --- | --- |
+| live clone, fully embedded | no-model | `embedding_model: "bge-small-en-v1.5"`, `semantic_recall.mean: 0.939`, `worst: 0.64`, `vectors: null` | **`false`** |
+| 34-page corpus, **0 vectors** | model | `embedding_model: "bge-small-en-v1.5"`, `chunks: 227`, `vectors: 0` | **`true`** |
+
+Row one is §30.8's open item, which filed it as "`man://index/stats` still
+reports an embedding model and a semantic recall this process may not be able
+to reproduce, and that is `resources.rs`. Both are outside these files." It
+is measured now, and "may not be able to reproduce" is too soft: the process
+reporting 93.9% recall over a 50-deep window cannot perform a single
+semantic retrieval, and says so in the next response.
+
+Row two is new and it is the one that misleads. `semantic`'s description
+reads "False when this build has no embedding model, so only the lexical half
+answered", from which a caller takes `true` to mean both halves answered. The
+field is `Index::has_semantic()`, which is `man_embed::open_semantic()`
+returning `Some`, which happens whenever `cfg(have_onnx_model)` is set —
+`VectorStore::open` is called and its contents are never consulted. So
+`semantic: true` means *this process could embed a query*, not *anything
+answered*. The configuration that separates the two is this project's own CI
+shape: a corpus indexed by a checkout with no weights, served by one with
+them.
+
+`vectors` is the field that would settle it, and it is `null` in the process
+that needs the answer and a number in the process that does not — because
+counting the store needs the store open, which needs the model. The honest
+field is unreadable exactly where it matters.
+
+### 38.7 A completion for `{heading}` ignores `{section}`, and §29.5's blocker has expired
+
+`complete` dispatches on the argument's name, with a documented argument for
+why: "the names those templates bind — `section`, `name`, `heading` — are the
+same names the tools take, so the reference adds nothing to decide with."
+That is sound for choosing *which* completer runs. The completer it chooses
+then ignores a resolved argument that is available and load-bearing.
+
+Completing `man://{section}/{name}/{heading}`, live clone:
+
+| `context.arguments` | values |
+| --- | --- |
+| `{name:"tar"}` | `BUGS`, `BUGS, IDEAS, FEEDBACK`, `CATEGORY`, `COMPATIBILITY`, `DESCRIPTION`, `ENVIRONMENT`, `EXAMPLES`, `EXIT STATUS`, `HISTORY`, `KEYWORDS`, `NAME`, `OPTIONS`, `SECURITY`, `SEE ALSO`, `STANDARDS`, `SYNOPSIS` |
+| `{name:"tar", section:"1"}` | identical |
+| `{name:"tar", section:"n"}` | identical |
+
+Reading each back as `man://1/tar/<value>`: **three of sixteen fail.**
+`CATEGORY`, `KEYWORDS` and `BUGS, IDEAS, FEEDBACK` are headings of `tar(n)`,
+the Tcl page. `complete_headings` takes `name` and `environment` out of
+`context.arguments` and never `section`, so a client that has already filled
+in `{section}` — which is the only way it reaches the `{heading}` argument of
+this template — is offered values that cannot complete the URI it is building.
+Per-environment completion was argued for on exactly this ground: "`node(1)`
+means a different page in each toolchain, and offering every environment's
+names at once would be a list nothing can act on." The same sentence holds
+for sections of one name, and `section` is in the same map the code already
+reads twice.
+
+§29.5 is the other half, and it needs a correction. It says completing
+`{heading}` "offers `EXIT STATUS`, with a space in it, which cannot be pasted
+into the URI the completion is for". It can:
+
+| URI | read |
+| --- | --- |
+| `man://1/tar/EXIT STATUS` | **OK** |
+| `man://1/tar/SEE ALSO` | **OK** |
+| `man://3pm/NetAddr::IP::Lite/EXPORT_OK` | `-32002 … it has … EXPORT%5FOK` |
+| `man://3pm/NetAddr::IP::Lite/EXPORT%5FOK` | OK |
+
+`decode_heading` maps `_` to a space and leaves a literal space alone, so the
+unencoded completion for a space round-trips by accident. The case that
+actually breaks is a heading carrying a literal `_`, `%` or `?` — §29.3's
+1,142 colliding headings — and §29.5 named the one example that works. The
+finding stands and its instance was wrong, which is §30.11's shape: naming a
+failure mode is not an instrument for it.
+
+What has changed since §29.5 is its reason for standing: "it is not fixed
+here because another branch owns that file; the fix is small now that there is
+a codec to call." Both clauses have expired. `lib.rs` is nobody's branch now,
+and `man_parser::uri::encode_heading` is on main and called three times in
+`resources.rs` — including by `no_such_section`, which lists a page's
+headings *encoded* in the error a caller gets for pasting an unencoded one.
+The server corrects the mistake in the error message and makes it in the
+completion.
+
+### 38.8 §30.9's arithmetic, measured: the budget governs 57% of the payload
+
+§30.9 left `java -XX` unmeasured and said so plainly: "the arithmetic says
+186 entries averaging 389 characters should come back as about twenty
+entries, and arithmetic is not a measurement." Live clone,
+`man-mcp-server-nomodel`, one run:
+
+| `max_chars` | entries | body chars | `structuredContent` | whole JSON-RPC frame | `truncated` | `omitted_matches` |
+| --- | --- | --- | --- | --- | --- | --- |
+| 200 | 2 | 198 | 686 | 1,556 | `true` | 184 |
+| default 8,000 | 29 | 7,994 | 13,432 | **27,812** | `true` | 157 |
+| 40,000 | 168 | 39,992 | 71,266 | **147,372** | `true` | 18 |
+
+The arithmetic was close on the count — 29 rather than twenty — and the bound
+reports itself correctly at every budget. What it does not do is what §30.4
+claimed for it: "Keeping an entry's metadata only when its body was kept
+bounds the two together, so this budget governs the response rather than a
+part of it." Metadata is 5,438 of 13,432 characters at the default, so the
+budget governs 57% of the structured payload — better than §26.4's 0.3% by
+two orders of magnitude, and not the whole.
+
+The wire is the part worth recording. §26.11 found that every payload crosses
+twice — rmcp sends the same JSON as a `content` text block *and* as
+`structuredContent` — and that doubling is what turns a 40,000-character
+budget into a 147,372-byte frame. §26.3's reported defect, the one that made
+this tool take a budget at all, was 72,408 characters. A caller that reads
+the schema, sees `maximum: 40000`, and asks for the documented ceiling now
+receives twice the thing that was filed as the defect.
+
+The same shape, smaller, on the tool §30.5 fixed: `get_man_section{name:
+"zshall"}` at the default is 34 characters of body, 4,721 of lists, 10,704 of
+`structuredContent` and a 22,729-byte frame. Every bound in it reports
+honestly; the response is 669× its own body.
+
+### 38.9 `near` is empty by construction for the flags callers mistype most
+
+| call | answer |
+| --- | --- |
+| `lookup_flag{name:"g++-16", flag:"-f"}` | `page_found: true, exact: [], near: [], omitted_matches: 0, truncated: false` |
+| `lookup_flag{name:"g++-16", flag:"-fno-rtti"}` | `exact: 1` |
+| `lookup_flag{name:"rsync", flag:"--bwlimits"}` | `near: 1` |
+| `lookup_flag{name:"rsync", flag:"--"}` | `page_found: true, exact: [], near: []` |
+| `lookup_flag{name:"tar", flag:""}` | `page_found: true, exact: [], near: []` |
+
+The first row is the finding. §26.13 counts `g++-16` at 3,099 documented
+flags, hundreds of them beginning `-f`, and the response is
+indistinguishable from the fourth and fifth rows — from a page with nothing
+to offer, and from a query that is not a flag.
+
+The mechanism is read rather than run, and it is arithmetic on two constants
+in `meta.rs`. `CONTAINMENT_FLOOR` is 3 and the test is
+`min(len(bare), len(other)) >= 3`, so containment cannot fire for a query of
+one or two bare characters whatever is stored. `edit_budget(n)` is
+`min(n/4, 3)`, which is 0 for n ≤ 3, so only distance 0 survives — and
+distance 0 is the exact match that already failed before `near_flags` was
+called. Therefore: **for any flag of two bare characters or fewer with no
+exact match, `near` is provably empty.** `-f`, `-x`, `-l`, `-v`: the kind of
+flag a manual documents most and a caller asks for most.
+
+Both floors were measured and §11.6 records the measurement, and both are
+right for what they were measured against — an unfloored containment makes
+every single-letter flag a hit for any query containing that letter. The
+defect is not the floors; it is that `lookup_flag`'s description promises
+"when there is no such flag it offers the flags on that page that resemble
+it" for a case where it structurally cannot, and that the response has no
+field to say so. `exact: []` beside `page_found: true` is documented as "how
+this tool says there is no such flag" and `fit_flags` is careful that a bound
+can never produce it; the near-miss floors can, and nothing guards that.
+
+§26.13 suspected `flag: ""` should be `invalid_params` and could not
+construct a caller reaching it by accident. It is confirmed as behaviour here
+and the suspicion is still a suspicion: a caller reaching `-f` by accident is
+easy, and the two share one indistinguishable answer.
+
+### 38.10 A caller's mistake arrives on two channels, and `-32602` means three things
+
+| call | channel |
+| --- | --- |
+| `search_man{query:"tar", limit:"6"}` | `result{content:[text], isError: true}`, **no code** |
+| `search_man{}` (missing `query`) | `result{content:[text], isError: true}`, **no code** |
+| `search_man{query:"tar", Sections:["1"]}` | `result{content:[text], isError: true}`, **no code** |
+| `tools/call "no_such_tool"` | `-32602 tool not found` |
+| `search_man{query:"tar", environment:"nope"}` | `-32602 no environment named nope` |
+| `search_man{query:""}` | `-32602 the query has no searchable terms` |
+| `search_man{query:"tar"}` on an empty index | `-32602 no environment named host` |
+| `resources/read man://1/nosuchpage` | `-32002` |
+| `resources/read man://1/tar?foo=1` | `-32602` |
+
+The first three are the three commonest mistakes a model makes — a wrong
+type, a missing required field, a misspelled field name — and they are the
+three that do not arrive as protocol errors. 2025-11-25 keeps invalid tool
+arguments on the JSON-RPC error channel and reserves `isError: true` for a
+tool that ran and failed; these ran nothing and report no code at all. §26.12
+recorded that "`deny_unknown_fields` works and the error names the
+alternatives, which is better than most of this surface's prose" — the
+message is as good as that says and it is delivered on the channel for
+something else, which §26 had no reason to look at because it was reading
+message text.
+
+The other direction is the same defect mirrored. `-32602` carries "your value
+is wrong" (rows 5 and 6), "that tool does not exist" (row 4, which is rmcp's
+choice and should be `-32601`), and "this server has no index" (row 7, §38.2).
+A caller cannot branch on it, so the question §19 settled for parameter
+*names* is open for parameter *kinds*: the code says a caller is at fault and
+is wrong about that one time in three.
+
+The resource path does keep its codes apart, and §26.12 was right to say so;
+rows 8 and 9 are `resource_not_found` and `invalid_params` exactly as §11.2
+intends.
+
+### 38.11 Thirty-two kilobytes of prose before the first answer
+
+The doc comments on the parameter and output structs are published verbatim
+as JSON Schema `description`. They are therefore the most-read text in the
+project after `INSTRUCTIONS`, and they are written for a reader of this file.
+
+| | chars |
+| --- | --- |
+| `instructions` at `initialize` | 3,673 (596 words) |
+| `tools/list`, compact JSON | 28,881 |
+| — of which `inputSchema` | 7,399 |
+| — of which `outputSchema` | 19,030 |
+| — paragraphs citing a DESIGN § or a rustdoc link | **8,417 (31.8% of schema bytes)** |
+| unresolvable rustdoc links (`[`SectionOut::build`]` and kin) | 7 |
+
+Longest single field descriptions:
+
+| field | chars |
+| --- | --- |
+| `get_man_section.outputSchema.environment` | 1,076 |
+| `search_man.outputSchema.hits[].chunk_uri` | 1,064 |
+| `get_man_section.inputSchema.max_chars` | 969 |
+| `search_man.outputSchema.sections_not_in_index` | 718 |
+| `reindex_man_pages.inputSchema.reports` | 716 |
+| `search_man.outputSchema.build` | 705 |
+
+The last row is §26.10's: it named "a `build` that spends 705 characters
+explaining a past incident" as the contrast case for a `score` with no
+description at all. `score` was given its description, the 705 characters
+were left, and §30.3's attribution work then put `build` on three more tools
+— by reference, which is the cheap form, but the references are
+`[`SectionOut::build`]` and a model cannot resolve one. `get_see_also.build`
+reads, in full: "The commit this server was built from. See
+[SectionOut::build]."
+
+Every number here is a cost a caller pays once per session and cannot decline,
+and §6's claim for the surface is "small, orthogonal, token-frugal". The
+responses are frugal. The catalogue is 32.5 KB, about 8,000 tokens, a third
+of it the history of its own repairs.
+
+The repair is not "write less". §26.6's two sentences about
+`sections_not_in_index` are what make the field usable and they belong in the
+schema. What does not is the paragraph after them explaining which section
+measured the defect and which decision reversed it — the *provenance*, which
+is this file's job. A `#[doc(hidden)]`-style split, or a `schemars` attribute
+carrying a short description beside the long rustdoc one, would cut the 8,417
+characters without losing a sentence a caller uses.
+
+### 38.12 Five smaller things, measured
+
+* **The published template's own worked example does not exist on this host.**
+  `man://8/mount/EXIT_STATUS` appears in `resources.rs`, in the
+  `resources/templates/list` description a client reads, and in §7. Reading
+  it: `-32002 mount(8) has no such section; it has NAME, SYNOPSIS,
+  DESCRIPTION, SEE_ALSO, BUGS, HISTORY`. macOS's `mount(8)` documents its
+  exit status inside `DESCRIPTION`. The example is doing the one job an
+  example has — showing the underscore convention — and a model that follows
+  it gets a not-found on its first read.
+* **`man://banana/tar` says the page does not exist.** The answer is
+  `-32002`, "this host's manual has no page named `tar`" — and `tar` is
+  installed. This is §26.6's confusion — "a caller is told `tar` is absent
+  because it misspelled a section" — in the resource path, where §30.6's
+  `sections_not_in_index` cannot reach because a read has no field to put it
+  in. The error text is the place: it could say which half is wrong, which is
+  what §11.2 asks of an error and what `no_such_section` already does.
+* **`ReindexOut` carries neither `build` nor `environment`,** and six of its
+  ten fields — `indexed`, `updated`, `skipped`, `failed`, `scope`,
+  `duration_ms` — have no description at all. §30.3's argument for putting
+  `build` on the page tools was that "a caller that recorded a
+  `get_man_section` answer could not attribute it to a commit". §31 through
+  §36 are six sections of recorded reindex numbers; this is the one response
+  whose entire purpose is to be written down and compared later, and it is
+  the one that cannot be attributed. A caller also cannot learn from the
+  schema what distinguishes `indexed` from `updated`, or that `scope` is the
+  environment name — `null` when `paths` were given, `"probe"` when
+  `environment` was.
+* **`search_man`'s description still promises the URI §27 withdrew.** It
+  reads "Returns ranked chunks with a snippet and a readable URI for each";
+  with `environment` set, every `chunk_uri` is `null`. §27 withdrew the
+  promise from the field, where it is now explained in 1,064 careful
+  characters, and left it in the 194-character sentence a model reads before
+  deciding whether to call the tool at all.
+* **`register_environment` stores and echoes the caller's relative path.**
+  `register_environment{name:"probe", roots:["./corpus"]}` answers
+  `roots: ["./corpus"]`, and `list_environments` then prints it beside
+  discovered environments reporting absolute roots. The validation §26.12
+  praised is `root.is_dir()`, resolved against a working directory the server
+  never names in any response.
+
+Two things in §1 that the built server does not do, both found by asking it:
+
+* `logging/setLevel` is `-32601` and no `logging` capability is declared;
+  `notify_log_message` appears nowhere in the workspace. §1's first bullet
+  offers "`stderr` **or** MCP logging notifications" as the two routes for
+  diagnostics. There is one.
+* The `rmcp` dependency is `features = ["server", "transport-io"]`. There is
+  no Streamable HTTP transport compiled in, so §1's second bullet — optional,
+  `127.0.0.1`, DNS-rebinding validation on — describes a configuration that
+  cannot be selected. "Optional" may be doing the work of "planned"; it does
+  not read that way beside three bullets describing what is there.
+
+And one in the header: it targets MCP `2026-07-28`. Asked for a version it
+does not know, the server answers `2025-11-25`; asked for `2024-11-05`, it
+echoes it back. `2025-11-25` is the highest version this binary will name, so
+the target names an intention and the table under it does not say so.
+
+### 38.13 Every claim in `INSTRUCTIONS`, checked
+
+Nothing tests this text and it is the most-read in the project, so it was
+checked clause by clause. Four claims are false or overstated.
+
+| claim | status |
+| --- | --- |
+| "A read is bounded the way `get_man_section` is" | **false** — §38.3 |
+| "Every tool takes an optional `environment`" | **false** — `list_environments`, `register_environment` and `forget_environment` do not, and on the first the argument is taken and discarded (§38.5) |
+| "Heading matching is tolerant of spelling, so `exit codes` finds `EXIT STATUS`" | **the example holds, the generalisation does not** |
+| "An empty answer says whether your filter or your words were the reason" | **true for one case of three** |
+
+The heading claim is the one a model acts on. Matching is
+`man_parser::headings::alias`, a twenty-entry table of synonyms, and nothing
+in it is spelling tolerance:
+
+| `headings` asked for | result |
+| --- | --- |
+| `["exit codes"]` | `EXIT STATUS` returned — the documented example |
+| `["OPTIONSS"]` | `headings_not_found`, `sections: []` |
+| `["flags"]` | `headings_not_found`, `sections: []` |
+| `["command line flags"]` | `headings_not_found`, `sections: []` |
+
+`COMMAND LINE OPTIONS` is in the table and `COMMAND LINE FLAGS` is not, so
+the behaviour is sharply discontinuous across spellings a model treats as
+synonyms. Each miss costs a 4.8 KB response of `see_also` and
+`available_headings` the caller did not ask for, which is §38.8's shape
+again. The phrase "tolerant of spelling" should be "folds the commonest
+synonyms", and `headings_not_found` — which works, and is §26.6's good fix —
+is what makes the miss recoverable in one more call.
+
+The empty-answer claim is stated unconditionally and holds only for a lone
+bogus section value:
+
+| call | hits | `sections_not_in_index` |
+| --- | --- | --- |
+| `{sections:["banana"]}` | 0 | `["banana"]` |
+| `{sections:["banana","1"]}` | 6 | `[]` |
+| `{headings:["NOSUCHHEADING"]}` | 0 | `[]` |
+| `{headings:["NOSUCHHEADING","NAME"]}` | 6 | `[]` |
+| `{query:"qwertyuiopasdfgh"}` | 0 | `[]` |
+
+Rows two to four are §30.8, which left both halves standing with a cost
+argument this section does not dispute. What §30.8 did not do is weaken the
+sentence in `INSTRUCTIONS` that promises the unimplemented half. Rows three
+and five are byte-identical, which is the state §26.6 described and set out
+to end.
+
+The rest of the text checks out, including the parts that were hardest to get
+right: the `chunk_uri`-only-without-`environment` rule, the `?max_chars=`
+grammar and its 200..=40,000 clamp, `_meta` truncation reporting on a read,
+both budget echoes, the three-phase progress description, and `build` and
+`environment` on the four page tools.
+
+### 38.14 What was checked and found sound
+
+§26.12's reason for having this subsection holds: a critique that lists only
+defects misrepresents the surface.
+
+* **§37's progress mechanism is right and I could not fault it.** A 34-page
+  forced-equivalent pass on the fixture, `man-mcp-server-model`, with a
+  `progressToken`: 122.9 s, **28 notifications**, every one naming its phase
+  and counting in that phase's own unit, `progress` monotonic throughout,
+  `total` growing at the phase boundaries exactly as §37.3 says it would
+  (34 → 787 → 788), and the half-step for a phase that has begun without
+  finishing anything visible on the wire as `787.5`. The 12-second gaps late
+  in the embed phase are `BATCH`, which the `reports` description names as
+  the real floor. §37.1's single notification is comprehensively gone.
+* **§26.14's two proposed round-trip properties hold on the live corpus.**
+  "Take the `chunk_uri` of every hit a labelled-set query produces and read
+  it; take every URI a page resource prints in its `## Headings` list and
+  read it." Fifteen prose queries at `limit: 20` produced 300 non-null
+  `chunk_uri` values and all 300 read back; 60 pages sampled from those hits
+  printed 649 URIs across `## Headings`, `## Also in` and `## See also`, and
+  all 649 read back. §29.5 said the round trip was "still only checked one
+  way round"; it is checked both ways here and it passes.
+* **§26.13's dangling `extends` does not reproduce on a real host.** Sixteen
+  environments on the live clone and every `extends` resolves. It reproduces
+  immediately on a scratch index — `s-716889084728` claiming
+  `extends: "system"` with no `system` in the list — which is manpath
+  discovery reading the shell environment, exactly as §26.13 guessed. The
+  item can close as a scratch-index artifact.
+* **The resource path's error taxonomy is the best thing on the surface.**
+  `-32002` for a resource that does not exist, `-32602` for a parameter
+  carried with one that does, `man://index/stats` refusing parameters rather
+  than ignoring them, and `no_such_section` listing the page's headings
+  *encoded* so a caller can paste one. §11.2 asked that an error say which
+  half is wrong and what would be right instead, and this is the one place
+  that does both.
+* **The §26.6 and §26.5 fixes work as published.** `sections_not_in_index`
+  separates a bogus section from a missed query, `headings_not_found` names a
+  heading the page does not have, both `max_chars` echoes make a clamp
+  visible from one response, `limit` echoes the applied value, and §26.7's
+  path validation refuses `/no/such/dir` and a file where a directory was
+  expected with the reason stated.
+* **The discovered-environment guards hold on both tools** (§26.1), with
+  errors that say what to do instead, and `forget_environment` on a name that
+  was never there is `forgotten: false` with a note, not an error.
+* **A search hit's `heading` feeds `get_man_section`'s `headings` unchanged.**
+  This is the two-call path `INSTRUCTIONS` recommends and it was worth
+  checking rather than assuming; three hits, three single-section responses,
+  `headings_not_found` empty each time.
+
+### 38.15 Taste, and what this does not call a defect
+
+Not ranked above because a caller is not misled by any of them:
+
+* `register_environment` upserts with nothing in the response saying whether
+  it created or replaced. The code comment argues correctly that replacing is
+  how a caller corrects a tree's roots; `forget_environment` has `forgotten`
+  and this has no `replaced`.
+* `complete_sections` is a case-sensitive `starts_with` — `"3g"` offers
+  nothing, `"3G"` offers `3G` — while `complete_environments` lowercases both
+  sides and answers `"HOST"` with `host`. Two completers, two rules.
+* `completion/complete` answers for `ref/prompt` (the server publishes none
+  and `prompts/list` is `-32601`) and for `ref/resource` URIs it never
+  published: `http://example.invalid/{name}` returns 50 page names. The
+  premise "the reference can only be one of the two URI templates" is true of
+  a well-behaved client and is never checked.
+* `NEAR_MATCHES_MAX = 8` in `tools.rs` duplicates `NEAR_FLAGS = 8` in
+  `man-index/src/meta.rs`, and the `take(8)` is therefore a no-op. The rule
+  this file applies to the mime constants and to `SECTION_CHARS_*` — the
+  thing that must agree is named once — would fold them.
+* `limit: 0` is clamped to 1 and answered with `may_have_more: true`. §30.8
+  settled clamping over refusing and this is the consequence, not a new
+  finding; it is listed because "does anything match" is a reasonable thing
+  to mean by 0 and one hit is a surprising answer to it.
+* Progress `progress`/`total` are in the laid-end-to-end scale (787 of 788)
+  while the `message` beside them is in phase units (`753 of 753 passages`).
+  §37.4 chose this deliberately and the choice is right; a progress bar and
+  its label still show two different numbers at the same instant.
+* `resources/list` and `tools/list` accept a `cursor` and ignore it. Neither
+  returns a `nextCursor`, so no client loops, but it is an
+  accepted-and-discarded parameter one subsection after §38.5.
+
+Deliberate and documented elsewhere, not re-reported: `rerank_model: null`
+with no caller for `open_reranker` (§25.5, §29.7); the weights absent from the
+repository (§25.9); `available_headings` carrying `NAME` sixteen times on
+zshall (§30.9); clamping rather than refusing an out-of-range budget (§30.5,
+§30.8); and the mixed-`sections` and `headings` halves of §26.6 (§30.8) —
+except where `INSTRUCTIONS` states the fixed version without the caveat,
+which is §38.13.
+
+### 38.16 Not settled
+
+* **The sibling-path generalisation is not mechanised, and it is the cheap
+  thing here.** Three of twelve findings are an earlier fix that reached one
+  of two doors (§38.3), a published range that reached three of four
+  parameters (§38.4), and a `deny_unknown_fields` that reached seven of eight
+  tools (§38.5). §24.4 and §26.14 both concluded that defects hide where the
+  instruments are not pointed; the sharper version is that they hide in the
+  *second* of two things that must agree. §26.9's fix named that pattern and
+  solved it for one codec. A test that asserts the tool and the resource
+  return the same number of characters for the same `max_chars`, and one that
+  walks `tools/list` asserting every integer parameter publishes the range its
+  description states, are each a few lines and would have caught two of the
+  three. Neither is written here.
+* **Whether `semantic` should be per query.** §38.6 establishes that it
+  reports a build property. The honest per-query field is "did the semantic
+  retriever return candidates", which the retrievers do know and
+  `SearchRequest` does not carry back. Whether a caller wants that or wants
+  `vectors` in `search_man`'s response is a question about callers, and
+  §30.9's complaint applies — the one caller this project has measured was
+  not asked.
+* **`-32602` for a cold index is wrong and the right code is not obvious.**
+  §38.2 argues it should not be `invalid_params`. `internal_error` is not
+  right either: the server is working. A `page_found`-shaped answer —
+  `hits: []` with a field saying the index is empty — fits this surface's own
+  precedent for "the question was well formed and the answer is nothing", but
+  it means `search_man` answering successfully on a server that can answer
+  nothing, which §19 would read as a silently widened answer. Not settled.
+* **The 8,417 characters of provenance are measured and the split is not
+  designed.** §38.11 proposes a short `schemars` description beside the long
+  rustdoc one. Nobody has checked whether `schemars` 1.2.3 supports that
+  cleanly, or whether the result is two descriptions that drift — which is
+  the defect this file has fixed four times under four names.
+* **None of the wall clocks here is a baseline**, for §37.6's reason
+  restated: 122.9 s for the fixture pass is one run on one host, and the
+  §38.8 and §38.11 character counts are the durable numbers. The
+  `cp -Rc` clone is the instrument worth keeping; it makes the live index
+  measurable at 11 ms a copy and removes the reason §30.9 gave for leaving
+  `java -XX` unmeasured.
+* **`get_man_section` dropping a heading entirely is still unconstructed.**
+  §30.9 could not build the case where the budget breaks the loop at exactly
+  zero and a requested heading is absent from `sections` without being
+  absent from the page. Nor could this section; every starved heading came
+  back clipped. The path is still reachable by reading and still has no test.
