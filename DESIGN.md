@@ -13639,6 +13639,13 @@ a store with no entry ids in it is indistinguishable from a corpus of
 nothing but prose. The attribution arrives with the next full pass, not
 with the binary.
 
+> **§55 corrects that last sentence.** It is true of the vector store and
+> false of the lexical index. A tantivy directory holds its own schema, so
+> a forced pass over an index that predates `entry_id` rewrites all 16,292
+> pages *without* the field; the directory has to be deleted and rebuilt.
+> §55 is the run that found it, on this host's live index, and the identical
+> claim about `environments` had been standing since §10.5.
+
 ## 53. Two test files had never run in CI once, and the job that runs them became affordable only because §50 happened
 
 ### 53.1 What was driven
@@ -14055,6 +14062,148 @@ text is the thing that travels.
   and the same answer: a pin proves what was fetched, never that the pin is
   current.
 
+## 55. A field is added to a new directory, not to an index, and two comments had said otherwise
+
+### 55.1 What was driven
+
+§52 shipped and the obvious next step was to see it work on this host: install
+the server, pass the index, ask for `--strip-components`. The pass reported
+`updated 16292 skipped 0` in 112.7 s and the answer came back
+
+```
+tar(1)/OPTIONS   matched_flag null
+```
+
+which is the one outcome §52.5 had ruled out. The field was in the schema the
+binary builds, every document had just been rewritten, and the hit carried
+nothing.
+
+### 55.2 The schema is a property of the directory
+
+`tantivy/meta.json`, read straight off the live index after that pass:
+
+```
+chunk_id page_name page_name_exact section section_group heading
+flags entry_flags body summary environments
+```
+
+`entry_id` is not there, and no pass could have put it there. `Index::open`
+uses the schema it finds in the directory; `schema::fields_of` resolves the
+field to `None`; `entry_document` skips a field it does not have; the search
+reads `None` back. Every step of that is the graceful degradation §52.5
+designed, working exactly as intended and adding up to a feature that cannot
+be switched on.
+
+Deleting `tantivy/` and running the same forced pass again rebuilt it with
+the current schema in 61.9 s — `updated 16292`, `entry_id` present — and the
+same query then answered:
+
+```
+tar(1)/OPTIONS        matched_flag {"flags":["--strip-components"],
+                                   "term":"--strip-components count"}
+npm-install(1)/NAME   matched_flag null
+```
+
+The second line is §5.2's mention-versus-definition distinction arriving in
+the response: `npm-install(1)` names `--strip-components` once while
+explaining what it does to a tarball, which is why it is a hit at all, and
+it documents no such flag — so it is attributed to nothing.
+
+### 55.3 The two stores do not degrade alike
+
+| | old data readable | a forced pass fixes it |
+| --- | --- | --- |
+| vector store (`owner`) | yes — a bare chunk id is the no-entry encoding | **yes**, it rewrites every value |
+| lexical index (tantivy) | yes — the field resolves to `None` | **no**, the schema is fixed at creation |
+
+Both halves of §52.5's "no migration" claim are true. Only one half of the
+*recovery* claim is, and §52.6 asserted the wrong one for the lexical index.
+
+### 55.4 The same sentence had been standing for `environments`
+
+`Fields::environments` carries the identical promise — "the next full reindex
+writes the field and turns the clause on" — and §52 copied its shape
+deliberately, as the precedent for a field that may be absent. The promise is
+false there too, and worse: `can_confine` is `environments.is_some()` and
+`set_confining` is gated on it, so an index created before that field
+confines post-hoc *forever*, however many full passes run over it. §12.4 is
+the measurement of what an unconfined retriever does to a narrowed query —
+`sections: ["2","3"]` coming back six-for-six in section 1 — and nothing
+anywhere said the only way out of the path that replaced it is a new
+directory.
+
+Both comments now say so, and name the measurement rather than the intention.
+
+### 55.5 Two operational notes from the same run
+
+**The server's index root is not the directory it indexes.** `ManServer::open`
+does `ManIndex::open(dir.join("index"))` with the vector store at
+`dir/vectors`, so the lexical half of this host's index lives at
+`~/Library/Application Support/man-rag/index` and a pass aimed at the parent
+quietly builds a second, parallel index beside the live one. `lsof` on the
+running server is what says which directory is the live one; mine built 211 MB
+of index nobody was reading.
+
+**`man-index`'s example could not force a pass.** §34 added `--force` to
+`man-embed`'s example and left its sibling without one, and the sibling is the
+only tool in the workspace that can rewrite the lexical half *without* an
+encoder beside it — which is the whole of the 113-second path above, against
+a full re-embed's 26 minutes (§34.1). It takes `--force` now.
+
+### 55.6 Three branches held `## 53` at once, and two numbers crossed in the post
+
+This section was written as §53, which main took while it was open. It is
+the sixth instance of §44.7, and the first with three claimants:
+
+| branch | PR | opened | number |
+| --- | --- | --- | --- |
+| `claude/ci-weights-job` | #41 | 18:27 | merged 18:47, holds §53 |
+| `claude/model-redistribution` | #42 | 18:36 | merged 19:01, holds §54 |
+| `claude/schema-fields-are-not-added-in-place` | #43 | 18:45 | §55, this one |
+
+Each branch checked the highest `## N` on main and each check was right when
+it ran. The first to merge keeps its number; for the rest the only tie-break
+left is the order the pull requests were opened, which is what settled §54
+and §55 — agreed between the two sessions holding them rather than derived
+from anything in the repository. #44 is a fourth concurrent branch editing
+this file and claims no number at all, which is why it is not in the table.
+§54 was absent from this branch until #42 merged, which it did at 19:01,
+before this section landed; §54 now sits directly above §55 here because of
+that merge and not because of anything this branch did. The gap is a
+property of the scheme, not a mistake, and it closes when the
+earlier-opened branch merges.
+
+§51.7 concluded that §45.5's snapshot check cannot catch this and named the
+fix: a CI check that fails when the branch's highest `## N` is not greater
+than main's. It is still unwritten, and this is the sixth section to say so.
+
+Merging main also left two sentences stale rather than wrong, recorded here
+because the alternative is editing another section's measurement:
+
+* §52 says the semantic round trip is tested in `trees.rs` "because
+  `tests/store.rs` is gated on `have_onnx_model` and runs neither here nor
+  in CI". The second half stopped being true nine minutes before this
+  branch opened: §53's fourth job fetches the pinned encoder and runs both
+  gated suites. The reason for putting the round trip in `trees.rs` stands
+  on its own — it needs no weights, so it runs in the job that has none.
+* §53.5's counts went stale within the hour of being written, and §53.5
+  says so itself: the paragraph re-landed as #44 reports lib 23 and
+  `trees.rs` 9 on the merged branch, against the 20 and 8 of the run
+  before it, because §52 added three lib tests and a ninth to `trees.rs`.
+  So the number this section was going to correct corrects itself
+  upstream, and the §49.9.4 argument it makes — that a guard pinning its
+  counts would have gone red on somebody else's merge — is this collision
+  seen from the CI side.
+
+Run locally against §52's changes with the weights symlinked in, the two
+suites §53 added to CI agree with it: `embed.rs` 7, `store.rs` 9, the
+latter exercising `encode_owner` through a real LMDB store rather than a
+unit test. §53.5 reports the same two numbers from two runners, and the
+session that wrote that job measured them a third time. §53's fourth job
+has since run on this branch as well, on the push before the rebase that
+wrote this paragraph, and reports 7 and 9 again beside 23 in the
+`man-embed` lib, so four independent measurements agree and none of this
+rests on the local run alone.
 
 ## 57. `fit_lists` decides what every bounded response drops and had no test at all; the `_meta` key that led me to it had no assertion because nothing on this host can reach it
 
