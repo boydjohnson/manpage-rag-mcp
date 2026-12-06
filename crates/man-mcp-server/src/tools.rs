@@ -21,7 +21,44 @@ use rmcp::{ErrorData, RoleServer, tool, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::index::{Failure, Index, RetrievalState, derive_retrieval};
 use crate::{ManServer, index::Progress};
+
+/// What a tool says when there is no index at all.
+///
+/// DESIGN.md §38.2 found five of the seven doors a model has answering
+/// `-32602 no environment named host` — about an argument none of those
+/// calls sent — and called it the worst finding of that section, because "a
+/// model told `invalid_params` about an argument it did not send will try
+/// other arguments". §42.3 moves it to the channel §38.10 identified, and
+/// this is the text that goes with it.
+///
+/// It names the recovery in the vocabulary of a thing that has *not*
+/// happened yet, which §38.2 is also about: `reindex_man_pages`'s own
+/// description says "update the index", and a reader with no index to
+/// update does not hear an instruction in that.
+pub(crate) const COLD_INDEX: &str = "this server has no index yet, so there is no manual here to read: \
+     nothing has been indexed. Call `reindex_man_pages` to build it — with no arguments it walks \
+     this host's own manual path, which takes a few minutes and has to happen once. No other tool \
+     here can answer until it has.";
+
+/// Tell a cold index apart from a caller who named a manual that is not here.
+///
+/// Both arrive from `man_index` as `NoSuchEnvironment`, and the difference is
+/// not in the error: it is whether the caller named the environment or the
+/// server defaulted to `host`. §38.10's row five — `environment: "nope"` —
+/// is a caller's mistake and stays on the JSON-RPC channel as
+/// `invalid_params`. §38.2's case is this server having nothing, which is
+/// §42.3.
+///
+/// The index is asked whether it is empty only here, on a path that has
+/// already failed, so the happy path pays nothing for the distinction.
+async fn diagnose(index: &Index, named_environment: bool, error: ErrorData) -> Failure {
+    if named_environment || !index.is_cold().await {
+        return Failure::Protocol(error);
+    }
+    Failure::Ran(COLD_INDEX.to_string())
+}
 
 /// Hits a search may return at once, however large a `limit` is asked for.
 ///
@@ -434,10 +471,24 @@ pub struct SearchOut {
     /// behind it. Not a count of what was left: the retrievers are asked for
     /// a window and never learn the size of what they did not return.
     pub may_have_more: bool,
-    /// False when this build has no embedding model, so only the lexical
-    /// half answered. Prose questions do measurably worse (DESIGN.md §10);
-    /// said here rather than left to be inferred from bad results.
-    pub semantic: bool,
+    /// What answered this: `hybrid` or `lexical`, with the reason beside
+    /// it when it is not both.
+    ///
+    /// This replaced `semantic: bool` at DESIGN.md §42, and §38.6 is why.
+    /// That flag was `cfg(have_onnx_model)` and the vector store opening —
+    /// *could this process embed a query* — and its own description invited
+    /// a caller to read it as *did both halves answer this*. The two differ
+    /// whenever a corpus indexed without the weights is served by a build
+    /// that has them, where the old field said `true` beside a `vectors: 0`
+    /// in `man://index/stats`.
+    ///
+    /// Flattened, so the two fields sit beside `build` rather than nested
+    /// under a name a caller has to know about first. `man://index/stats`
+    /// carries the same two from the same derivation (`derive_retrieval`),
+    /// which is what makes §38.6's disagreement unconstructible rather than
+    /// merely fixed.
+    #[serde(flatten)]
+    pub retrieval: RetrievalState,
     /// The commit this server was built from, `-dirty` if the tree was not
     /// clean. `unknown` where there was no git to ask.
     ///
@@ -880,7 +931,7 @@ impl ManServer {
     pub async fn search_man(
         &self,
         Parameters(params): Parameters<SearchParams>,
-    ) -> Result<Json<SearchOut>, ErrorData> {
+    ) -> Result<Json<SearchOut>, Failure> {
         let limit = params
             .limit
             .unwrap_or(SEARCH_LIMIT_DEFAULT)
@@ -902,8 +953,21 @@ impl ManServer {
             limit: Some(limit),
             environment: params.environment,
         };
-        let semantic = self.index.has_semantic();
-        let hits = self.index.with(move |index| index.search(&request)).await?;
+        // Whether the semantic half can answer is read from the same locked
+        // index that answered, in the same closure, so the mode cannot
+        // describe a different moment than the hits do.
+        let named_environment = confined.is_some();
+        let answered = self
+            .index
+            .with(move |index| Ok((index.search(&request)?, index.semantic_ready())))
+            .await;
+        let (hits, semantic_ready) = match answered {
+            Ok(pair) => pair,
+            Err(error) => return Err(diagnose(&self.index, named_environment, error).await),
+        };
+        // `None` for the page count: a search against an empty index failed
+        // above, so `retrieval: "none"` is not a state this door reaches.
+        let retrieval = derive_retrieval(self.index.has_semantic(), semantic_ready, None);
         // An empty hit list has three causes a caller cannot tell apart
         // (§26.6): a filter that excluded the answer, a filter that matches
         // nothing anywhere, and a query with no match. The middle one is
@@ -932,7 +996,7 @@ impl ManServer {
             environment: confined,
             limit,
             may_have_more,
-            semantic,
+            retrieval,
             build: crate::BUILD,
         }))
     }
@@ -948,7 +1012,7 @@ impl ManServer {
     pub async fn get_man_section(
         &self,
         Parameters(params): Parameters<SectionParams>,
-    ) -> Result<Json<SectionOut>, ErrorData> {
+    ) -> Result<Json<SectionOut>, Failure> {
         let section = parse_section(params.section.as_ref())?;
         let max_chars = params
             .max_chars
@@ -966,10 +1030,15 @@ impl ManServer {
             max_chars: Some(max_chars),
             environment: params.environment,
         };
-        let found = self
+        let named_environment = confined.is_some();
+        let found = match self
             .index
             .with(move |index| index.get_section(&request))
-            .await?;
+            .await
+        {
+            Ok(found) => found,
+            Err(error) => return Err(diagnose(&self.index, named_environment, error).await),
+        };
         let Some(page) = found else {
             // `page_found: false` means the page is not installed here, and
             // a mistyped section had been arriving as exactly that (§26.6).
@@ -1059,7 +1128,7 @@ impl ManServer {
     pub async fn lookup_flag(
         &self,
         Parameters(params): Parameters<FlagParams>,
-    ) -> Result<Json<FlagOut>, ErrorData> {
+    ) -> Result<Json<FlagOut>, Failure> {
         let section = parse_section(params.section.as_ref())?;
         let max_chars = params
             .max_chars
@@ -1072,10 +1141,15 @@ impl ManServer {
             flag: params.flag,
             environment: params.environment,
         };
-        let found = self
+        let named_environment = confined.is_some();
+        let found = match self
             .index
             .with(move |index| index.lookup_flag(&request))
-            .await?;
+            .await
+        {
+            Ok(found) => found,
+            Err(error) => return Err(diagnose(&self.index, named_environment, error).await),
+        };
         // One budget across both lists. They are mutually exclusive in
         // practice — `near` is offered only when `exact` is empty — so the
         // second call almost always has the whole budget or nothing to
@@ -1109,15 +1183,20 @@ impl ManServer {
     pub async fn get_see_also(
         &self,
         Parameters(params): Parameters<SeeAlsoParams>,
-    ) -> Result<Json<SeeAlsoOut>, ErrorData> {
+    ) -> Result<Json<SeeAlsoOut>, Failure> {
         let section = parse_section(params.section.as_ref())?;
         let name = params.name;
         let environment = params.environment;
         let confined = environment.clone();
-        let found = self
+        let named_environment = confined.is_some();
+        let found = match self
             .index
             .with(move |index| index.see_also(&name, section.as_ref(), environment.as_deref()))
-            .await?;
+            .await
+        {
+            Ok(found) => found,
+            Err(error) => return Err(diagnose(&self.index, named_environment, error).await),
+        };
         Ok(Json(SeeAlsoOut {
             page_found: found.is_some(),
             refs: found

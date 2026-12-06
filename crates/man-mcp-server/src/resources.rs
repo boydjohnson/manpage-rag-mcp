@@ -91,9 +91,14 @@ const META_OMITTED_SEE_ALSO: &str = "man-rag/omitted_see_also";
 pub fn fixed_list() -> ListResourcesResult {
     let stats = Resource::new(STATS_URI, "index stats")
         .with_description(
-            "Index health: pages, chunks, flag entries, environments, the \
-             embedding model, measured semantic recall, and when it was last \
-             updated.",
+            "Index health: pages, chunks, flag entries, environments, and \
+             when it was last updated, plus `retrieval` and \
+             `retrieval_reason` for what this server can search with right \
+             now. `embedding_model` and `semantic_recall` describe the index \
+             as it was last built and not what this process can do: a build \
+             without the weights reads both of them off an index it cannot \
+             search semantically, which is why `retrieval` is the field to \
+             branch on (DESIGN.md §38.6, §42).",
         )
         .with_mime_type(STATS_MIME);
     ListResourcesResult::with_all_items(vec![stats])
@@ -186,7 +191,16 @@ pub async fn read(index: &Index, uri: &str) -> Result<ReadResourceResponse, Erro
         max_chars: Some(max_chars),
         environment: None,
     };
-    let found = index.with(move |index| index.get_section(&request)).await?;
+    // Every read here sends `environment: None`, so a failure to resolve
+    // one is never the caller's: this door cannot name a manual, which makes
+    // §38.2's case unambiguous where the tools have to tell it apart. It
+    // takes `resource_not_found`, which §11.2 and §26.12 already have this
+    // path using and which §38.10 praised it for keeping distinct.
+    let found = match index.with(move |index| index.get_section(&request)).await {
+        Ok(found) => found,
+        Err(_) if index.is_cold().await => return Err(cold_index(uri)),
+        Err(error) => return Err(error),
+    };
     let Some(page) = found else {
         return Err(no_such_page(uri, &name));
     };
@@ -290,7 +304,18 @@ fn budget_meta(
 }
 
 async fn read_stats(index: &Index, uri: &str) -> Result<ReadResourceResponse, ErrorData> {
-    let stats = index.with(move |index| index.stats()).await?;
+    let (stats, semantic_ready) = index
+        .with(move |index| Ok((index.stats()?, index.semantic_ready())))
+        .await?;
+    // The same derivation the search response uses, from the same three
+    // facts, so the two resources §38.6 found contradicting each other now
+    // cannot. This door is the one that answers on a cold index, so it is
+    // the only one that ever reports `retrieval: "none"` (§41.4).
+    let retrieval = crate::index::derive_retrieval(
+        index.has_semantic(),
+        semantic_ready,
+        Some(stats.pages as u64),
+    );
     // The build goes beside the index's own counts rather than inside
     // `IndexStats`, because it is a fact about the process and not about
     // what is stored. A caller freezing a baseline reads this resource for
@@ -303,6 +328,20 @@ async fn read_stats(index: &Index, uri: &str) -> Result<ReadResourceResponse, Er
                     "server_build".to_string(),
                     serde_json::Value::String(crate::BUILD.to_string()),
                 );
+                // Beside `server_build` for the same reason it is here: both
+                // are facts about the process rather than about what is
+                // stored, and `embedding_model` and `semantic_recall` above
+                // them are facts about the index as it was last built. §38.6
+                // row one is a process that reported 93.9% recall and could
+                // not perform a single semantic retrieval; these two fields
+                // are what now says so in the same response.
+                if let Ok(value) = serde_json::to_value(retrieval)
+                    && let Some(fields) = value.as_object()
+                {
+                    for (key, value) in fields {
+                        object.insert(key.clone(), value.clone());
+                    }
+                }
             }
             serde_json::to_string_pretty(&value)
         })
@@ -314,6 +353,17 @@ async fn read_stats(index: &Index, uri: &str) -> Result<ReadResourceResponse, Er
 /// A URI this server's grammar does not describe at all.
 fn not_found(uri: &str) -> ErrorData {
     ErrorData::resource_not_found(format!("no such manual resource: {uri}"), None)
+}
+
+/// A read against an index with nothing in it.
+///
+/// `resource_not_found` rather than §38.2's `-32602`, because the URI is
+/// well formed and the page's absence is total: nothing is indexed. The text
+/// is the tools' own (`crate::tools::COLD_INDEX`), so a model that meets
+/// this through either door is told the same thing and told to make the same
+/// call. DESIGN.md §42.3.
+fn cold_index(uri: &str) -> ErrorData {
+    ErrorData::resource_not_found(format!("{uri}: {}", crate::tools::COLD_INDEX), None)
 }
 
 /// A well-formed URI naming a page this host does not carry.
