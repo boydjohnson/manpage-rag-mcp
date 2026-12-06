@@ -4999,7 +4999,29 @@ any improvement happened.
 and `unknown` where there was no git to ask. The commit leads because the
 commit is what a number has to be diffed against. Cargo decides when to
 re-run a build script, so the `-dirty` marker can go stale where `HEAD` has
-not moved; the commit cannot, which is why the id is built around it.
+not moved; the commit is pinned by the `rerun-if-changed` paths the script
+declares, which is why the id is built around it.
+
+Those paths were spelled `../../.git/HEAD` and `../../.git/index` until a
+worktree falsified the sentence above. In a linked worktree `.git` is a
+*file* naming the real git directory elsewhere, so both literal paths were
+missing, the script's own `exists()` guard skipped them, and it declared no
+dependency at all — cargo had no reason to re-run it, and the commit could
+go stale exactly as the `-dirty` marker can. The claim was never wrong in a
+primary checkout and never right outside one, which is the shape §20.3 is
+about: a property asserted from the only arrangement it was ever tried in.
+They now come from `git rev-parse --git-path`, which resolves a worktree, a
+submodule and `GIT_DIR` alike, plus the ref `HEAD` names, since a commit on
+a branch moves that file and leaves `HEAD` alone.
+
+The index is watched too, and that one is a trade rather than a fix. `git
+status` and `git diff` rewrite the index whenever they refresh its stat
+cache, and the build script's own `git status --porcelain` is one of them,
+so the first build after any edit re-runs the script and relinks the crate
+once. Measured, not assumed: three consecutive builds after that settle at
+0.46s with no re-run. What the line buys is freshness for `-dirty` only —
+`HEAD` and the ref carry the commit — so it spends that one relink on the
+half of the id this section already calls unreliable.
 
 It surfaces in three places, and the choice of three is the substance:
 
