@@ -305,9 +305,13 @@ budget is a URI parameter — `man://1/tar/OPTIONS?max_chars=20000`, clamped \
 to {floor}..={ceiling}. A read that was cut short says so in its `_meta`: \
 `man-rag/truncated` for either half, `man-rag/omitted_chars` for the body, \
 and `man-rag/omitted_headings`, `man-rag/omitted_other_sections` and \
-`man-rag/omitted_see_also` for the lists — not only in the prose it \
-appends. Use the URI when the exact section is what you want, and the tool \
-when you want several headings in one call.
+`man-rag/omitted_see_also` for the lists, as well as in the prose it \
+appends. Both, because the fields ride on `contents[0]` and a client is \
+free to hand you the text without them: where `_meta` does not reach you, \
+the appended line is the only thing saying anything was cut, so read it \
+rather than taking a missing `_meta` for a complete section. Use the URI \
+when the exact section is what you want, and the tool when you want \
+several headings in one call.
 
 The five tools that answer from a manual — `search_man`, \
 `get_man_section`, `lookup_flag`, `get_see_also` and `reindex_man_pages` — \
