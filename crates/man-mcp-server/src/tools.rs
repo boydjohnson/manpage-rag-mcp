@@ -680,6 +680,9 @@ pub struct FlagParams {
     /// Default 8,000, at most 40,000, and no less than 200; the same three
     /// numbers `get_man_section` takes, because one body has one budget.
     //
+    // One body has one budget is §24's decision, which is why these are
+    // `get_man_section`'s three numbers and not three of this tool's own.
+    //
     // This tool had no bound at all until §26.3 measured it: `java -XX`
     // returned 186 entries and 72,408 characters, about 18,000 tokens,
     // from the tool the server's own instructions call the cheap one, with
@@ -721,30 +724,35 @@ pub struct FlagOut {
     /// how many there were.
     ///
     /// A prefix family is offered whole or not at all: a sample of 828 is
-    /// not a correction (§43.3), so above eight the count is the answer and
-    /// this list is empty — except for a flag that is the one you asked for
-    /// but for case, which is a correction and is always offered (§43.4).
+    /// not a correction, so above eight the count is the answer and this
+    /// list is empty — except for a flag that is the one you asked for but
+    /// for case, which is a correction and is always offered.
+    //
+    // §43.3 measured the 828 and §43.4 is the case rule.
     pub near: Vec<FlagMatchOut>,
-    /// Candidates the near search found, before any cap or budget.
+    /// Candidates the near search found, before any cap or budget, because
+    /// `near` alone cannot say how much it is a sample of.
     ///
-    /// DESIGN.md §43 added it because `near` alone cannot say how much it is
-    /// a sample of. Read it with `near_by_prefix`: a prefix family is
-    /// offered whole or not at all, so `near_found: 828` beside an empty
-    /// `near` means 828 flags on this page begin with what you asked for and
-    /// none of them is a correction — narrow the flag, or read the page's
-    /// `OPTIONS` with `get_man_section`. `near_found: 0` beside an empty
-    /// `near` means nothing on the page begins with it at all, which is a
-    /// different answer and used to be the same one.
+    /// Read it with `near_by_prefix`: a prefix family is offered whole or
+    /// not at all, so `near_found: 828` beside an empty `near` means 828
+    /// flags on this page begin with what you asked for and none of them is
+    /// a correction — narrow the flag, or read the page's `OPTIONS` with
+    /// `get_man_section`. `near_found: 0` beside an empty `near` means
+    /// nothing on the page begins with it at all, which is a different
+    /// answer and used to be the same one.
+    //
+    // DESIGN.md §43 added this field.
     pub near_found: usize,
     /// Whether `near` holds flags that begin with what was asked for rather
     /// than flags that resemble it.
     ///
-    /// True only for a query of one or two bare characters. §38.9 proved
-    /// that neither resemblance rule can fire there — the edit budget is
-    /// zero below four characters and containment needs three of agreement
-    /// — so those queries get a rule of their own, and this field is how a
-    /// caller knows which rule answered. A prefix list is a menu to choose
-    /// from; a resemblance list is a correction to accept.
+    /// True only for a query of one or two bare characters, which get a
+    /// rule of their own because neither resemblance rule can fire there. A
+    /// prefix list is a menu to choose from; a resemblance list is a
+    /// correction to accept.
+    //
+    // §38.9 proved neither can fire: the edit budget is zero below four
+    // characters and containment needs three of agreement.
     pub near_by_prefix: bool,
     /// The budget actually applied, after the default and the clamp.
     //
@@ -762,9 +770,13 @@ pub struct FlagOut {
     pub omitted_matches: usize,
     /// The environment this flag was looked up in, echoed, and null when
     /// none was named.
+    //
+    // Echoed and not resolved, for `SectionOut::environment`'s reason.
     pub environment: Option<String>,
     /// The commit this server was built from, `-dirty` if the tree was not
     /// clean. `unknown` where there was no git to ask.
+    //
+    // Why it travels with the answer is `SearchOut::build`'s comment.
     pub build: &'static str,
 }
 
@@ -782,9 +794,13 @@ pub struct SeeAlsoOut {
     pub refs: Vec<ManRefOutJson>,
     /// The environment this page's references were read from, echoed, and
     /// null when none was named.
+    //
+    // Echoed and not resolved, for `SectionOut::environment`'s reason.
     pub environment: Option<String>,
     /// The commit this server was built from, `-dirty` if the tree was not
     /// clean. `unknown` where there was no git to ask.
+    //
+    // Why it travels with the answer is `SearchOut::build`'s comment.
     pub build: &'static str,
 }
 
@@ -799,13 +815,18 @@ pub struct ReindexParams {
     /// fingerprint and claims are unchanged. Slow by design, and how slow
     /// depends on this build: without the embedding model a forced pass over
     /// this host's 16,292 pages is about a minute against five seconds, and
-    /// with it the re-embed dominates and the pass takes hours.
+    /// with it the re-embed dominates and the pass takes about two hours.
     /// `man://index/stats` says which build this is.
+    //
+    // The minute against five seconds is §28.2's measurement; the two hours
+    // is §3.7.12's.
     #[serde(default)]
     pub force: bool,
     /// Reindex one environment's roots instead of every root. Cheaper, and
     /// the only safe way to refresh a registered tree without walking the
     /// host's manual.
+    //
+    // §10.5 is why a registered tree cannot be refreshed any other way.
     pub environment: Option<String>,
     /// Progress notifications per phase, an upper bound rather than a
     /// promise: a shorter pass sends fewer. Default 100, clamped to

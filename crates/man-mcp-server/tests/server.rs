@@ -3243,10 +3243,20 @@ async fn the_published_schemas_do_not_carry_the_design_record() -> anyhow::Resul
     );
 
     // And a ceiling, so the next field added cannot quietly undo this. The
-    // figure is not a target to grow into: §38's measurement was 28,881 and
-    // the trim left 19,906, so this leaves room for a tool and not for the
-    // prose to come back.
-    const SCHEMA_BUDGET: usize = 22_000;
+    // figure is not a target to grow into: it leaves room for a tool and not
+    // for the prose to come back.
+    //
+    // Recalibrated once, and the first thing it caught was not the defect it
+    // guards. 22,000 was set when the trimmed surface was 19,906 against
+    // §38's 28,881. §42 and §43 then added the `retrieval` fields and
+    // `lookup_flag`'s three near fields, all of them guidance a caller uses
+    // and none of them citing anything, and the trimmed surface reached
+    // 22,268. That is the growth this ceiling cannot tell apart from the
+    // growth it exists to stop: one absolute number does not distinguish a
+    // surface that gained fields from prose that came back. The assertion
+    // above does distinguish them, and it is the one that matters; this is
+    // the backstop for uncited history, which §45.10 records as the hole.
+    const SCHEMA_BUDGET: usize = 24_000;
     let on_the_wire = serde_json::to_string(&tools)?.len();
     assert!(
         on_the_wire <= SCHEMA_BUDGET,

@@ -1765,9 +1765,9 @@ Cross-reference edges deliberately survive the disappearance of their target:
 
 Small, orthogonal, token-frugal. Every response is bounded and says so when
 truncated. §38.11 found the catalogue was not frugal — 32.5 KB before the
-first answer — and §45 cuts it to 23,643 characters; `--read-only` publishes
-the five tools that read and withholds the three that write, for 18,002
-(§45.6).
+first answer, and 38,517 characters by the time §45 measured it again. §45
+cuts that to 28,360; `--read-only` publishes the five tools that read and
+withholds the three that write, for 22,547 (§45.6).
 
 | Tool | Input | Output |
 | --- | --- | --- |
@@ -9347,7 +9347,10 @@ intends.
 
 ### 38.11 Thirty-two kilobytes of prose before the first answer
 
-**§45 takes 9,092 characters off every figure below.**
+> **§45 repairs this, and measures it again first.** The figures below are
+> `062b573`'s and still read true on that binary. By `1270204` the 8,417 had
+> grown to 10,626, 26% more, which §45.2 tabulates and attributes. §45 takes
+> all of them off, and 10,338 characters off `tools/list`.
 
 The doc comments on the parameter and output structs are published verbatim
 as JSON Schema `description`. They are therefore the most-read text in the
@@ -10802,15 +10805,16 @@ the repair undesigned. §38.16 said why it was undesigned: the mechanism it
 proposed was a short `schemars` description beside the long rustdoc one, and
 "nobody has checked whether `schemars` 1.2.3 supports that cleanly, or
 whether the result is two descriptions that drift — which is the defect this
-file has fixed four times under four names."
+file has fixed four times under four names." §39.7 restated it unrepaired
+for the same reason.
 
 The mechanism used here has nothing to drift. There is one description, the
-first paragraph, and it is still the field's rustdoc. What changed is that
-the paragraphs after it are `//` instead of `///`, so they are a comment on
-the field rather than documentation of it. Nothing was duplicated, nothing
-was deleted, and nothing moved file or position: the provenance sits one
-line under the field it explains, where a maintainer reads it and a caller
-does not pay for it.
+field's first paragraph, and it is still the field's rustdoc. What changed is
+that the paragraphs after it are `//` instead of `///`, so they are a comment
+on the field rather than documentation of it. Nothing was duplicated, nothing
+was deleted, and nothing moved file or position: the provenance sits one line
+under the field it explains, where a maintainer reads it and a caller does
+not pay for it.
 
 The second half of this section is not a §38 finding at all. It comes from a
 second review, run independently against `cffbd75` — an unmerged branch
@@ -10819,115 +10823,208 @@ the surface is correct, but whether it earns its space. Its answer was that
 three of the eight tools are administrative and an agent answering questions
 about flags calls none of them.
 
-### 45.1 What was measured, and with which binary
+### 45.1 What was measured, with which binaries, and how often
 
-One debug binary, built from `062b573`, driven over stdio against an empty
-temporary index. `tools/list` and `instructions` do not read the corpus, so
-the index's contents cannot affect any number here — which is why this
-section needs neither §38.1's four indexes nor its two configurations.
+Two debug binaries driven over stdio against an empty temporary index: the
+baseline built from `1270204`, this section's parent, and the branch built
+from the tree this section is committed in. `tools/list` and `instructions`
+do not read the corpus, so the index's contents cannot affect any number
+here — which is why this section needs neither §38.1's four indexes nor its
+two configurations. Nothing in `man-mcp-server/src` is `cfg`-gated, so the
+absent encoder weights cannot affect the surface either; both binaries
+publish eight tools.
 
 Figures are the compact JSON serialisation of the `tools/list` result, the
-same measurement §38.11 took, so the two are comparable row by row.
+same serialisation §38.11 measured.
 
-### 45.2 What came off, against what §38.11 predicted would
+The baseline is the fourth one this work has had. The measurements were
+first taken on `062b573`; while this branch sat unpushed, #24, #25 and #26
+landed, then #28 and #29, then #31, then #32. They were taken again on
+`35a60dc`, on `1b09586`, on `8df30bd` and on `1270204`, and the four earlier
+sets are gone rather than kept as history, because §20's rule is that a
+figure nobody can attribute to a commit is worthless and those could only be
+attributed to a parent this section no longer has.
+
+Each retake was cheap — two binaries and one script — which is the only
+reason the rule was affordable five times. The last one changed nothing:
+#32's only code change is a doc comment in `man-embed`, which reaches no
+schema, so `8df30bd` and `1270204` publish the same bytes. That was measured
+rather than argued, which is the cheaper of the two when the argument would
+have had to be believed.
+
+### 45.2 What came off, and the citing prose that arrived while it was being measured
 
 | | before | after | off |
 | --- | --- | --- | --- |
-| `tools/list` | 28,881 | **19,789** | 9,092 (31.5%) |
-| — `inputSchema` | 7,399 | 4,948 | 2,451 |
-| — `outputSchema` | 19,030 | 12,389 | 6,641 |
-| description text, all schemas | 16,575 | 7,879 | 8,696 |
-| descriptions containing a citation | 11,357 | **0** | 11,357 |
-| descriptions, counted | 67 | 67 | 0 |
+| `tools/list` | 32,658 | **22,320** | 10,338 (31.7%) |
+| — `inputSchema` | 8,028 | 5,041 | 2,987 |
+| — `outputSchema` | 21,782 | 14,431 | 7,351 |
+| description text, all schemas | 19,286 | 9,466 | 9,820 |
+| descriptions containing a citation | 14,721 | **0** | 14,721 |
+| descriptions, counted | 73 | 73 | 0 |
 
 The last two rows are the point. Not one description was removed; what came
-off is the tail of sixteen of them. §38.11 predicted 8,417 characters of
-citing paragraphs and 8,696 characters of description text came off, the
-difference being first paragraphs that ended in a bare `(DESIGN.md §24)`
-rather than in a paragraph of history. 9,092 characters came off the wire
-because the removed text carried its own JSON escaping with it.
+off is the tail or the middle of thirty of them. Description text was 64.7%
+of the schema bytes and is now 48.6%.
+
+**A correction, because this section got it wrong first.** The draft of this
+subsection claimed the defect had grown by 4,157 characters between §38.11
+measuring it and this branch repairing it. That number was the difference
+between two different measurements: §38.11 counted the *citing paragraphs*,
+and the script here counted the *whole description* wherever one of its
+paragraphs cites. Subtracting one from the other measures nothing. Both
+metrics, on one binary each:
+
+| | citing paragraphs | of them | whole descriptions that cite | of them |
+| --- | --- | --- | --- | --- |
+| `062b573`, §38.11's binary | **8,417** | 27 | 11,357 | 24 |
+| `1270204`, this section's parent | 10,626 | 33 | 14,721 | 30 |
+| this branch | **0** | 0 | **0** | 0 |
+
+The first row's first column is §38.11's own figure, reproduced to the
+character, which is the only reason to trust the rest of the table: the
+instrument agrees with the one measurement taken independently of it. The
+growth is real and larger than the draft's bad arithmetic happened to say —
+2,209 characters of citing paragraph, a 26% increase, across the six pull
+requests that merged while this branch waited — and it is growth in the
+commits that repaired five of §38's *other* findings.
+
+The clearest instance is `reindex_man_pages.reports`, which §39.3 fixed: at
+`c8ef839` it was 716 characters and cited nothing, and §39.3's repair
+appended a paragraph beginning "The range is in the schema as well as in the
+sentence above, which §38.4 is why", taking it to 1,217 characters and making
+it the longest description on the surface. §42 then added three more to the
+`Retrieval` enum it introduced, two of them citing §10 and §42.3 inline, and
+§43 three more to `lookup_flag`'s near fields, citing §38.9, §43.3 and §43.4.
+
+That is not a complaint about any of them. All three published a correct
+repair, and
+§39.3's is the reason this section does not have to publish a range. It is
+the mechanism worth recording: §38.11's finding names a *channel*, and a
+section repairing a different finding writes its own account of that repair
+into the channel, because a field's doc comment is where a maintainer
+naturally explains what they just did. The cost is paid by a reader who is
+not the maintainer, so writing it never feels expensive. §38.11's 8,417
+characters were not a backlog to be worked off; they were a rate, and four
+measurements across six merged pull requests are what shows it.
 
 §38.11's own distinction held up under the edit: "§26.6's two sentences about
 `sections_not_in_index` are what make the field usable and they belong in the
-schema. What does not is the paragraph after them." That is exactly where
-every cut fell, because the doc comments were already written in that order.
-The repair was available for the cost of noticing it.
+schema. What does not is the paragraph after them." That is where most cuts
+fell, because the doc comments were already written in that order.
 
-### 45.3 What the transform could not see, in both directions
+### 45.3 Sixteen tails, fourteen rewrites, and six blocks that were never on the wire
 
-The first pass of the transform matched twenty-two rustdoc blocks with a
-citation tail. Six of them reach no client:
+Of the thirty published descriptions that carried a citation, sixteen needed
+nothing but the demotion: everything after the first paragraph became `//`,
+and the published text is a prefix of what it replaced, character for
+character. Fourteen had to be rewritten, because the citation was inline
+rather than in a tail — a trailing `(DESIGN.md §24)`, a `§3.7.12 puts that at two
+hours` mid-clause — and there is no tail to demote in a single paragraph.
 
-| block | why it is not published |
-| --- | --- |
-| `fit_flags`, `missing`, the `sections_not_in_index` helper | private functions |
-| `SEARCH_LIMIT_DEFAULT`, `SECTION_CHARS_DEFAULT` | private consts |
-| `SearchParams` itself | a parameter struct's own doc is not the schema's root `description` |
+The rewrites are where this kind of edit does damage, and the first pass did
+some. Comparing the two binaries' descriptions field by field found four
+sites where a citation had been deleted rather than demoted, taking a fact
+with it: `force` lost `§3.7.12`'s two hours and said "takes hours";
+`reindex_man_pages.environment` lost §10.5; the lexical-only retrieval state
+lost §10, the measurement behind "measurably worse"; and
+`lookup_flag.max_chars` lost §24, the reason its three numbers are
+`get_man_section`'s three. All four are restored as comments, and the two
+hours is back in the description, because a caller deciding whether to pass
+`force` wants the number and not the citation. The check that found them is
+mechanical and worth keeping: every citation in the parent's `tools.rs` and
+`index.rs` still appears in this tree's, as `///` or as `//`.
 
-Trimming those would have cost source clarity for zero bytes, which is the
-trade this section exists to avoid making. The last row is the one that
-would not have been guessed: the 851-character argument for
-`deny_unknown_fields` that opens `SearchParams` — §19's case, the best
-single explanation of that decision in the crate — costs a caller nothing
-already.
+Three of the fourteen rewrites are §43's near fields, and they are where the
+rule needed reading rather than applying. `near`'s second paragraph cites
+§43.3 and §43.4 and is operational all the same: a caller cannot otherwise
+read an empty `near` beside a `near_found` of 828. So the paragraph stayed
+published and only the two parenthesised citations moved down. §38.11 drew
+this line itself — the test for a paragraph is whether a caller uses it, not
+whether it is long — and a mechanical "first paragraph only" would have
+deleted an answer to a question the field exists to raise. `near_found` is
+now the longest description on the surface at 552 characters, and all 552
+are guidance.
 
-So the transform was restricted to blocks whose joined text is a description
-read back out of a live `tools/list`, rather than one inferred from the
-source. Sixteen matched, and those sixteen are the whole of the mechanical
-edit.
+The §10 one is worth naming twice, because it moved house between rebases.
+It was on `search_man`'s `semantic: bool` when this branch was written; §42
+replaced that field with a flattened `retrieval`, and the sentence about
+prose questions doing measurably worse is now on `Retrieval::Lexical` in
+`index.rs`. The citation was dropped in the first pass, restored by hand,
+dropped again when the field was replaced, and restored again on the second
+rebase. A rule that has to be reapplied by hand at every rebase is a rule
+that will eventually not be.
 
-The hand edits were not in the twenty-two at all. Nine descriptions across
-seven sites cite inline rather than in a tail — a trailing
-`(DESIGN.md §24)`, a `(DESIGN.md §10)` mid-sentence, or the bare `See
-[`SectionOut::build`]` of §45.4 — and a single-paragraph description has no
-tail to demote, so the transform could not see them. The test in §45.10
-found all nine on its first run and named them. That is the order worth
-recording: the rule was written as a test, the test failed, and the failure
-was the list of what the transform had missed.
+One more block cites heavily and was left alone for a different reason.
+`SearchParams`'s own struct doc is 851 characters on why every parameter
+struct denies unknown fields, citing §19, and it is the best account of that
+decision in the crate. A parameter struct's doc comment is not the schema's
+root `description`: `search_man.inputSchema`'s root keys are `$schema`,
+`additionalProperties`, `properties`, `required` and `type`, and there is no
+`description` among them. It costs a caller nothing and stays `///`.
 
-### 45.4 Seven rustdoc links a model cannot resolve
+The transform also matched five rustdoc blocks that document private items —
+`fit_flags`, `missing`, the `sections_not_in_index` helper,
+`SEARCH_LIMIT_DEFAULT` and `SECTION_CHARS_DEFAULT` — and a private item's doc
+comment reaches no client. They were left alone. Trimming those would have
+cost source clarity for zero bytes, which is the trade this section exists to
+avoid making, and it is why the transform was restricted to descriptions read
+back out of a live `tools/list` rather than inferred from the source.
+
+### 45.4 Seven rustdoc links a model cannot resolve, and the 94 characters they cost to replace
 
 §38.11 counted seven `[`SectionOut::build`]`-shaped references and quoted the
 worst in full: `get_see_also.build` read "The commit this server was built
-from. See [SectionOut::build]." A caller has no access to the type and no way
-to follow the link, so the sentence ends in an instruction it cannot carry
-out.
+from. See [`SectionOut::build`]." A caller has no access to the type and no
+way to follow the link, so the sentence ends in an instruction it cannot
+carry out. The count was still seven on this section's parent, and it is now
+zero.
 
-All seven are gone. The four fields that carried only a reference — `build`
-and `environment` on `get_see_also` and on `lookup_flag` — now carry their
-own sentence, and the cross-reference moved to a `//` comment beside them.
+Four of them were a field whose description was *only* a reference —
+`build` and `environment` on `get_see_also` and on `lookup_flag`. Those four
+now say what they mean, and the cross-reference is a `//` comment beside
+them:
 
-This is the one place in the change where the schema grew. Both `build`
-fields went from the 65 characters §38.11 quoted to 115, which is 100
-characters added so that two fields say what they hold instead of naming a
-Rust type; the two `environment` fields came out three characters shorter
-each. Measured against §45.2's 9,092 it does not show, but a cut that only
-ever subtracts would be the wrong rule: §38.11's complaint was never about
-length.
+| field | before | after |
+| --- | --- | --- |
+| `get_see_also.build` | 65 | 115 |
+| `get_see_also.environment` | 95 | 92 |
+| `lookup_flag.build` | 65 | 115 |
+| `lookup_flag.environment` | 84 | 81 |
+| | 309 | **403** |
 
-### 45.5 §38.4's range, and the table it should have been in
+This is the one place the change made the surface bigger, by 94 characters.
+It is the right direction: §38.11's complaint was never that the schema
+should say less, and two of these fields said nothing a caller could use. A
+section that cut 10,097 characters and reports only the cutting would be
+describing a rule it did not follow.
 
-The repair §38.4 named is one attribute, and it is applied:
-`reindex_man_pages.reports` now publishes `{"minimum": 1, "maximum": 1000}`.
+### 45.5 §39.3 published the range first, and §39.1 wrote the test this section was going to leave open
 
-The part worth recording is where the guard already was. A test called
-`the_published_schema_states_the_range_a_bound_is_clamped_to` has existed
-since §26.5, and it enumerates the arguments the server clamps:
+This section was drafted with a subsection on §38.4's unpublished range and
+the enumeration its row was missing from, and with a first "Not settled"
+bullet admitting that the generalised test §38.16 asked for — "one that walks
+`tools/list` asserting every integer parameter publishes the range its
+description states" — was still not written, so a fifth clamped argument
+would be the same defect a third time.
 
-| row | added by |
-| --- | --- |
-| `get_man_section.max_chars`, 200..=40,000 | §26.5 |
-| `lookup_flag.max_chars`, 200..=40,000 | §26.5 |
-| `search_man.limit`, 1..=20 | §26.5 |
-| `reindex_man_pages.reports`, 1..=1,000 | **missing until now** |
+Both are now §39's, and §39.1 and §39.3 did them better than the draft did.
+`the_published_schema_states_the_range_a_bound_is_clamped_to` walks every
+integer parameter in `tools/list` and asserts a published floor and ceiling
+for each, with the four known ranges named underneath so a ceiling that moves
+fails in the test and not only in a caller, and with a `checked >= 4` guard
+because "a loop that found nothing would pass, which is the failure this test
+is replacing." The rebase took §39's version of that test whole and dropped
+the draft's fourth row and the paragraph explaining why it had been missing.
 
-§37 added a fourth clamped argument and did not extend that table. So the
-mechanism by which §26.5's complaint recurred is not that the lesson was
-forgotten, since the test that teaches it ran green on every commit — but
-that the test enumerates, and an enumeration is only as good as its last
-edit. §38.4
-wrote "This is not a defect that needed finding twice"; the sharper statement
-is that it was a defect a test already covered three quarters of.
+What is left of this subsection is the part the rebase taught. Two branches
+read §38 and set out from it independently; both reached §38.4; one shipped
+the mechanism and one shipped a row. The row was not wrong — it would have
+made the test pass — but it was the smaller repair, and it was drafted by
+whoever was already editing that table rather than by whoever asked what the
+table was for. §38.16 had named the general shape ("they hide in the *second*
+of two things that must agree") and the draft reproduced the instance-level
+fix anyway, one bullet after quoting the complaint about it.
 
 ### 45.6 A published tool is paid for whether or not it is called
 
@@ -10936,13 +11033,14 @@ is that it was a defect a test already covered three quarters of.
 
 | | default | `--read-only` |
 | --- | --- | --- |
-| `tools/list` | 19,789 | **14,648** |
-| `instructions` | 3,854 | 3,354 |
+| `tools/list` | 22,320 | **17,156** |
+| `instructions` | 6,040 | 5,391 |
 | tools published | 8 | 5 |
-| whole catalogue | 23,643 | **18,002** |
+| descriptions published | 73 | 58 |
+| whole catalogue | 28,360 | **22,547** |
 
-Against this section's starting point of 32,554 characters, the read-only
-catalogue is 44.7% smaller.
+Against this section's starting point of 38,517 characters, the read-only
+catalogue is 41.5% smaller.
 
 Opt-in and not the default, which is the user's decision and not a
 measurement: a configured client that reindexes keeps working, and nothing
@@ -10957,14 +11055,17 @@ which is true of this server, rather than being accepted by a router that
 then refuses it. The mode is fixed when the process starts, so a client that
 listed once never has to list again.
 
-That answer arrives as `-32602 tool not found`, which is `rmcp`'s own code for
-an unknown tool and a fourth meaning for the code §38.10 already found
-carrying three. §38.10's finding is unrepaired and this section adds to it.
+That answer arrives as `-32602 tool not found`, which is `rmcp`'s own code
+for an unknown tool. §38.10 found that code already carrying three meanings
+and §41.6 settled the cold-index one by moving it to the `isError` channel
+rather than by renumbering it; this adds a fourth meaning to the code, and
+unlike the cold index it is not a channel question — an unknown tool name is
+exactly what `-32602` is for, and the code is `rmcp`'s to send.
 
 ### 45.7 `list_environments` stays, and the flag's name is why
 
 The review that proposed this surface named four tools and dropped
-`list_environments` too, which is a further 1,100 characters. It is kept, for
+`list_environments` too, which is a further 1,170 characters. It is kept, for
 two reasons that are not about size. The flag promises that nothing is
 written and listing the environments writes nothing, so withholding it would
 make the name a lie. And `INSTRUCTIONS` points at it — "`list_environments`
@@ -10972,8 +11073,8 @@ shows the others" — in the paragraph that explains why `node(1)` means a
 different page in each toolchain, which is §7's whole argument and reaches a
 read-only caller unchanged.
 
-A test asserts it: a read was withheld by a flag that only promises not to
-write is the failure it is written to catch.
+A test asserts it: a read withheld by a flag that only promises not to write
+is the failure it is written to catch.
 
 ### 45.8 The instructions split with the tools, and grew
 
@@ -10990,52 +11091,110 @@ with `--read-only` does not publish them, which is true, meta, and not
 something a model can act on: it cannot restart the server. That sentence is
 in `--help`, where the person who can act on it will look.
 
+Two more paragraphs had to split, on two different rebases, and the test
+found both of them rather than a reader.
+
+§39.5 repaired §38.13's false "Every tool takes an optional `environment`" by
+naming the five tools that take one and the three that do not. Rebasing onto
+that put three withheld tool names back into the read-only instructions, and
+`a_read_only_server_withholds_the_tools_that_write` failed on
+`register_environment` the first time it ran against the merged text. A
+surface of five tools, four of which take an `environment`, needs a
+different sentence, not the same sentence with three names a caller cannot
+use. `ENVIRONMENTS` and `ENVIRONMENTS_READ_ONLY` are that pair, and the
+read-only one is 175 characters shorter.
+
+Then §42.3 made every tool fail the same way on a cold index, with text
+asking the caller to run `reindex_man_pages`, and said so in a new
+paragraph. Rebasing onto that failed the same test on `reindex_man_pages`.
+This one is not a naming problem: the advice itself is unavailable, because
+a read-only server cannot build an index. `COLD_INDEX_READ_ONLY` says the
+call failed, that the index is empty, that nothing the caller can reach will
+fix it, and to say so and stop rather than retry. It is 26 characters
+*longer* than the paragraph it replaces — the only one of the two pairs that
+grew — because "there is nothing you can do about this" takes more words
+than "here is what to do".
+
+Twice is a shape, so the assembly changed with it. `instructions()` is now a
+list of five segments, two of which are a pair chosen by the mode, rather
+than one constant with an appendix. A paragraph that names a tool belongs in
+a pair like those two, and the doc comment on `OPENING` says so, because the
+next change to this text will again have no reason to think about
+`--read-only`: neither §39.5 nor §42.3 did, and neither was wrong to not.
+
+This is the cost of the flag that the measurements do not show. Every
+paragraph of this text that names a tool is a paragraph that can be true in
+one mode and false in the other, and nothing but a test will say which.
+§39.5's own closing sentence — "Nothing still tests this text" — is less
+true than it was, but only for the three names: the four claims it rewrote
+are still untested in either mode.
+
 ### 45.9 What this does not repair
 
-§38 records twelve findings. This section repairs two of them, §38.4's
-unpublished range and §38.11's provenance, and half of a third: four of
-§38.11's seven unresolvable links were on fields that now describe
-themselves.
+§39.7 lists five of §38's findings as needing a decision and having none, and
+§38.11 is one of the five — "the proposed split is unverified against
+`schemars` 1.2.3 and risks two descriptions that drift." That is the item
+this section closes, and it closes it by not making the proposed split. The
+other four all moved while this branch sat unpushed. §38.2 and §38.6 were
+decided in §41 and built in §42; §38.9 was repaired in §43, which left both
+floors where they were and gave the queries they exclude a rule of their
+own; and the clamp constants are still written twice, which §41 reserved §40
+for and which is not in this file yet. So of §39.7's five, four are now
+closed and the fifth is #27's.
 
-It does not touch §38.2 (a cold index answering `-32602 no environment named
-host` to every call a model makes first), §38.3 (`?max_chars` reaching the
-resource reader's bodies and nothing else), §38.5 (`list_environments`
-accepting and discarding every argument), §38.6 (`stats` and
-`SearchOut.semantic` contradicting each other), §38.7, §38.8, §38.9,
-§38.10, or §38.13's four false claims in `INSTRUCTIONS`. §38.2 and §38.3
-are the two that mislead a caller worst, on §38's own ranking, and both are
-still standing.
+Nothing here touches §38.7, §38.8, §38.12's three remaining smaller things,
+§38.15's seven matters of taste, or the `logging` and HTTP-transport claims
+in §1.
 
-Nor does it repair the one finding neither §38 nor this section found: the
-`metal` build fails outright when it cannot acquire a GPU adapter, with no
-fallback to the portable CPU backend or to the lexical half. That came from
-the second review, which ran in a sandbox with no GPU — §25.9's three
-configurations do not include "a build whose backend is unavailable at
-runtime", and §9.4's throughput table measures the backends that worked.
+Nor does it repair the one finding no section of this file found: the `metal`
+build fails outright when it cannot acquire a GPU adapter, with no fallback
+to the portable CPU backend or to the lexical half. That came from the second
+review, which ran in a sandbox with no GPU — §25.9's three configurations do
+not include "a build whose backend is unavailable at runtime", and §9.4's
+throughput table measures the backends that worked.
 
 ### 45.10 Not settled
 
-* **§38.16's sibling-path test is still not written.** It asked for "one that
-  walks `tools/list` asserting every integer parameter publishes the range its
-  description states". What exists instead is a fourth row in an enumeration,
-  which repairs the instance and leaves the pattern: a fifth clamped argument
-  will be the same defect a third time. The generalised test is a loop over
-  `tools/list` and a parse of each description's numbers, and the second half
-  is the awkward part — a description that states its range in prose is the
-  thing being checked, so the check depends on prose shape.
 * **`the_published_schemas_do_not_carry_the_design_record` enforces a rule by
-  banning three strings.** `DESIGN`, `§` and `[`` are the signature of
+  banning three strings.** `DESIGN`, `§` and `` [` `` are the signature of
   provenance, not provenance itself. A paragraph of history that cites nothing
-  passes, and `reports`'s 716 characters did exactly that — all operational,
-  all uncited, and the longest description on the surface until it was cut by
-  hand. The 22,000-character ceiling is the backstop for that case and it is a
-  blunt one.
-* **Whether `outputSchema` should be published at all.** It is 12,389 of the
-  19,789 that remain, 63%, and the protocol makes it optional. Nothing here
+  passes, and `reports` did exactly that at `c8ef839`: 716 characters, all
+  operational, all uncited, and the longest description on the surface until
+  §39.3 made it longer and cited. The 22,000-character ceiling in the same
+  test is the backstop for that case and it is a blunt one.
+* **The 22,000-character ceiling caught legitimate growth before it caught
+  any prose, and had to be raised to 24,000.** It was set when the trimmed
+  surface was 19,906 against §38's 28,881. §42's `retrieval` fields and §43's
+  three near fields then took the trimmed surface to 22,268 — all guidance a
+  caller uses, none of it citing anything — and the ceiling fired. One
+  absolute number cannot tell a surface that gained fields from prose that
+  came back, so the number was wrong rather than the growth. The string
+  assertion beside it does tell them apart and did not fire, which is why the
+  ceiling is the backstop and not the rule. It will need raising again the
+  next time a tool gains a field, and each raise is a judgement nobody is
+  measuring.
+* **Nothing makes a new paragraph join a pair.** §45.8's rule — a paragraph
+  that names a tool needs a read-only variant — is enforced by a test that
+  names the three withheld tools, so it catches a paragraph that names one of
+  *those three* and nothing else. A future paragraph describing a tool that is
+  withheld by some later flag, or advice that is unavailable in read-only mode
+  without naming a tool at all, passes. The test is the right shape for the
+  defect twice seen and it is a proxy for the rule, not the rule.
+* **The rate is not instrumented, and §45.2 says it is a rate.** The test
+  catches a citation arriving in a description, which is the only form of this
+  defect that has been seen. It would not catch the next 2,209 characters if
+  they arrived as uncited history, which is the same volume in the channel
+  §38.11 priced and invisible to the rule as written. What would catch it is
+  a budget per description rather than per catalogue, but no number has been
+  argued for, and a ceiling picked to fit today's longest field — 552
+  characters, all of them guidance a caller uses — is the enumeration mistake
+  in §45.5 wearing a different hat.
+* **Whether `outputSchema` should be published at all.** It is 14,431 of the
+  22,320 that remain, 65%, and the protocol makes it optional. Nothing here
   has asked what a client does with it, or measured a session that omits it,
   and §30.9's complaint applies: the one caller this project has measured was
   not asked.
-* **The 1,100 characters §45.7 declined.** Keeping `list_environments` is
+* **The 1,170 characters §45.7 declined.** Keeping `list_environments` is
   argued from the flag's name and from §7, not from a measurement of whether a
   read-only caller uses it. It is the only tool in the read-only five that a
   caller could plausibly never call.

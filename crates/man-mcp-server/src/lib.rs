@@ -92,11 +92,27 @@ impl ManServer {
     /// publishes: instructions that name a tool the caller cannot see are
     /// worse than no instructions, because the caller tries anyway.
     fn instructions(&self) -> String {
-        if self.read_only {
-            INSTRUCTIONS.to_string()
-        } else {
-            format!("{INSTRUCTIONS}\n\n{MUTATING_INSTRUCTIONS}")
+        let segments = [
+            OPENING,
+            if self.read_only {
+                COLD_INDEX_READ_ONLY
+            } else {
+                COLD_INDEX
+            },
+            TOOLS_AND_URIS,
+            if self.read_only {
+                ENVIRONMENTS_READ_ONLY
+            } else {
+                ENVIRONMENTS
+            },
+            INSTRUCTIONS_TAIL,
+        ];
+        let mut text = segments.join("\n\n");
+        if !self.read_only {
+            text.push_str("\n\n");
+            text.push_str(MUTATING_INSTRUCTIONS);
         }
+        text
     }
 }
 
@@ -289,24 +305,52 @@ impl ManServer {
     }
 }
 
-/// What the server tells a client about itself at initialize time.
+/// What the server tells a client about itself at initialize time, in
+/// segments, assembled by [`ManServer::instructions`].
 ///
 /// Written for a model rather than for a reader: it says which tool to reach
 /// for first and what the environments are, because those are the two things
 /// a caller gets wrong without being told. Everything else it can discover
 /// from the tool descriptions.
-const INSTRUCTIONS: &str = "\
+///
+/// Segments rather than one string because two of them name tools, and a
+/// server that withholds [`MUTATING_TOOLS`] needs a different sentence
+/// there rather than the same sentence with names a caller cannot use.
+/// Twice now a paragraph naming a tool has been added to this text by a
+/// change that had no reason to think about `--read-only`, and both times
+/// `a_read_only_server_withholds_the_tools_that_write` was what noticed.
+/// A new paragraph that names a tool belongs in a pair like those two.
+const OPENING: &str = "\
 These tools answer questions from the manual pages installed on this \
 machine, not from memory. Prefer them over recalling flags: the pages here \
-are the versions actually installed, which is the point.
+are the versions actually installed, which is the point.";
 
+/// What a cold index tells a caller, which depends on whether this server
+/// can do anything about it.
+///
+/// §42.3 made every tool fail the same way on an empty index, with text
+/// asking for a reindex. A server that withholds `reindex_man_pages` cannot
+/// offer that, and a caller told to call a tool it cannot see tries anyway,
+/// which is §43.8's rule.
+const COLD_INDEX: &str = "\
 If nothing has been indexed yet, every tool here says so the same way: the \
 call comes back as a failed tool call whose text asks you to run \
 `reindex_man_pages`, which with no arguments walks this host's own manual \
 path and takes a few minutes. It is not an argument error and there is \
 nothing to fix in your call. `man://index/stats` answers on such a server \
-and says `pages: 0`; this has to happen once per machine.
+and says `pages: 0`; this has to happen once per machine.";
 
+/// [`COLD_INDEX`] for a server that withholds [`MUTATING_TOOLS`].
+const COLD_INDEX_READ_ONLY: &str = "\
+If nothing has been indexed yet, every tool here says so the same way: the \
+call comes back as a failed tool call saying the index is empty. It is not \
+an argument error and there is nothing to fix in your call, and nothing you \
+can call here will fix it either — this server is read-only and the tool \
+that builds the index is not published. Say so and stop rather than \
+retrying. `man://index/stats` answers on such a server and says `pages: 0`.";
+
+/// The tools and the resource URIs, which every mode publishes alike.
+const TOOLS_AND_URIS: &str = "\
 Start with `search_man` when you do not know which page answers the \
 question, then `get_man_section` for the heading it points at. When you know \
 the page and the flag, `lookup_flag` is the exact answer and usually the \
@@ -329,8 +373,15 @@ is a URI parameter — `man://1/tar/OPTIONS?max_chars=20000`, clamped to \
 and `man-rag/omitted_headings`, `man-rag/omitted_other_sections` and \
 `man-rag/omitted_see_also` for the lists — not only in the prose it \
 appends. Use the URI when the exact section is what you want, and the tool \
-when you want several headings in one call.
+when you want several headings in one call.";
 
+/// Which tools take an `environment`, named rather than quantified over:
+/// §38.13 found "Every tool takes an optional `environment`" false and
+/// §39.5 replaced it with the five that do and the three that do not. A
+/// read-only server publishes five tools, four of which take one, so the
+/// true sentence is a different sentence — not the same sentence with three
+/// names a caller cannot use.
+const ENVIRONMENTS: &str = "\
 The five tools that answer from a manual — `search_man`, \
 `get_man_section`, `lookup_flag`, `get_see_also` and `reindex_man_pages` — \
 each take an optional `environment`. Omitted, it means this host's own \
@@ -340,8 +391,21 @@ all and returns every manual, `register_environment` takes `name` and \
 `roots`, `forget_environment` takes `name`. `list_environments` shows the \
 others: each toolchain on the PATH has its own, and a manual tree copied \
 from another machine can be registered as one, so `node(1)` from a \
-container is never confused with `node(1)` here.
+container is never confused with `node(1)` here.";
 
+/// [`ENVIRONMENTS`] for a server that withholds [`MUTATING_TOOLS`].
+const ENVIRONMENTS_READ_ONLY: &str = "\
+The four tools that answer from a manual — `search_man`, \
+`get_man_section`, `lookup_flag` and `get_see_also` — each take an optional \
+`environment`. Omitted, it means this host's own manual, which is almost \
+always what you want. `list_environments` takes no arguments at all and \
+returns every manual, and it is how you find the others: each toolchain on \
+the PATH has its own, and a manual tree copied from another machine can be \
+one of them, so `node(1)` from a container is never confused with `node(1)` \
+here.";
+
+/// The rest of the text, after [`ENVIRONMENTS`].
+const INSTRUCTIONS_TAIL: &str = "\
 Responses are bounded and say when a bound bit: `truncated`, \
 `omitted_chars`, `omitted_matches`, `omitted_headings`, `omitted_see_also` \
 and `may_have_more` mean there is more to ask for, not that something went \
@@ -388,7 +452,7 @@ the one state a search cannot report because it fails first.";
 /// The paragraph that goes with [`MUTATING_TOOLS`], appended when they are
 /// published.
 ///
-/// Kept apart from [`INSTRUCTIONS`] rather than written as a condition
+/// Kept apart from the other segments rather than written as a condition
 /// inside it: a read-only server should not spend its initialize response
 /// describing three tools that are not in its listing.
 const MUTATING_INSTRUCTIONS: &str = "\
