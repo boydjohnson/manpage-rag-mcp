@@ -14479,18 +14479,41 @@ else about it is edited.)
   which is why it would have failed had the engine not supported `\s`. That
   was luck in the choice of input, and it is recorded as luck.
 
-  One more control was offered and does not hold, which is the last turn of
-  the same screw. The peer noted that `[[:space:]]*` gives 345 and the
-  suite reports 345 passing, so that row is independently confirmed. The
-  two numbers are not the same number. At `df21a17` the attribute count is
-  345 and `cargo test --workspace` passes **346**; on this branch it is 347
-  and 348. The extra one in each is a **doc-test**, which carries no
-  `#[test]` attribute and which `cargo test --workspace --doc` reports on
-  its own line. So an attribute grep structurally cannot see it, and the
-  agreement was a coincidence between two counts that differ by one for a
-  reason neither method mentions. A control that agrees is not the same as
-  a control that agrees *for the right reason*, and this is the third time
-  today a figure has been right by accident.
+  One more control was offered, this file called it a coincidence, and that
+  was wrong. The peer noted that `[[:space:]]*` gives 345 and the suite
+  reports 345 passing. This bullet replied that the two differ by a
+  doc-test: 345 attributes against **346** passing at `df21a17`, 347
+  against 348 here. The doc-test is real — one, in `man_parser`, at
+  `crates/man-parser/src/lib.rs - (line 9) - compile` — but the command the
+  peer named is `cargo test --workspace --all-targets`, and
+  `cargo test --help` says of that flag, in its own parentheses, "Test all
+  targets (does not include doctests)". Verified here. So the doc-test is
+  excluded from both sides and 345 = 345 holds; the 346 is the default
+  invocation, which includes it. Both numbers were right and this bullet
+  compared two invocations without checking which one the other had used.
+
+  Which is the fifth figure today that was right or wrong by accident
+  rather than by method, and the only one that occurred inside a
+  *correction*. The principle the correction was built on survives its own
+  example and is the thing to keep: a control that agrees is not the same
+  as a control that agrees for the right reason. What that demands here is
+  the clause naming `--all-targets`' exclusion, without which a reader who
+  assumes the default invocation reaches exactly the wrong conclusion, as
+  this bullet did.
+
+  **The refinement that does survive is about the environment, not the
+  doc-test.** `345 attributes = 345 passing` holds only on a checkout with
+  the weights present. `crates/man-embed/tests/embed.rs` and
+  `crates/man-embed/tests/store.rs` open with `#![cfg(have_onnx_model)]`
+  and carry 7 and 9 test attributes, so on the no-weights checkout `ci.yml`
+  describes, 16 of the 345 do not compile and the equality breaks by 16 —
+  arithmetic from the attribute counts, not a run, since this machine has
+  the weights. That is the same shape as the scope table above: a control
+  whose validity depends on a property of the environment it runs in, with
+  nothing in the command to say which environment that was. §53's job
+  exists because that property is invisible from the command line, and it
+  is why the two figures a reader should compare are always a count and the
+  tree it was counted on.
 
 * **This is still the only audit of its kind.** The question "which published
   names does no test name?" was asked once, about one `_meta` map, because a
