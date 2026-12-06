@@ -1,6 +1,7 @@
 //! bge-small-en-v1.5, driven through the generated Burn encoder.
 
 use burn::prelude::*;
+use burn::tensor::Bytes;
 use tokenizers::{Encoding, Tokenizer};
 
 use crate::generated::Model;
@@ -23,6 +24,16 @@ const QUERY_PREFIX: &str = "Represent this sentence for searching relevant passa
 
 /// How many passages are encoded in one forward pass.
 const BATCH: usize = 32;
+
+/// The encoder's weights, as `burn-onnx` wrote them beside the generated code.
+///
+/// Compiled in rather than read at startup. The generated `Model::default`
+/// calls `Model::from_file` with the absolute `OUT_DIR` path baked in as a
+/// string literal, so a binary built that way reads 126.7 MiB out of its
+/// build directory every time it starts and panics if that directory has
+/// moved. `include_bytes!` is the remedy §44 applied to the tokenizer;
+/// DESIGN.md §47 is about why it stopped there.
+const WEIGHTS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/model/model.bpk"));
 
 pub struct BgeSmall {
     model: Model,
@@ -56,10 +67,11 @@ impl BgeSmall {
     }
 
     fn with_tokenizer(tokenizer: Tokenizer) -> Self {
+        let device = Device::default();
         Self {
-            model: Model::default(),
+            model: Model::from_bytes(Bytes::from_bytes_vec(WEIGHTS.to_vec()), &device),
             tokenizer,
-            device: Device::default(),
+            device,
         }
     }
 
