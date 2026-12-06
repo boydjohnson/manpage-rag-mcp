@@ -12129,3 +12129,130 @@ disagree.
   is invisible here; the digests only prove that what was fetched is what
   was pinned, never that the pin is current. Whether that wants a periodic
   check or is simply the point of pinning is unanswered.
+
+## 49. The first dry run: the risk was not where §48.7 put it
+
+### 49.1 What was driven
+
+`release.yml` dispatched manually against `main` at `2ca279f`, run
+`47674133939`, which is the first time any of it executed. §48.7 listed six
+unverified things and ranked `ubuntu-24.04-arm` being a real runner label as
+the headline risk. That label was fine. Two things nobody had listed broke
+instead, and the leg expected to be least interesting passed end to end.
+
+| leg | verdict |
+| --- | --- |
+| `x86_64-unknown-linux-gnu` | success, artifact verified |
+| `aarch64-unknown-linux-gnu` | failure, in `Build` |
+| `aarch64-apple-darwin` | cancelled in the same second, no runner |
+| `x86_64-apple-darwin` | never started; cancelled by hand after 20 minutes queued |
+
+### 49.2 `macos-14` is not a configuration this repository can run
+
+The arm64 macOS job was cancelled at `16:37:08`, having started at
+`16:37:08`, with no runner assigned and no steps. The reason is not in the
+job log — there is none — but in the check run's annotation:
+
+> failure: The configuration 'macos-14-arm64-us-default' is not supported
+
+So the label was wrong, and wrong in a way that produces no log, no error in
+the run view, and a conclusion of `cancelled` rather than `failure`. The
+repository is public, so this is not a minutes or billing limit.
+
+`macos-13` behaved differently and no better: queued for twenty minutes with
+no runner and no annotation at all, until it was cancelled by hand. Nothing
+distinguishes "this label will never be scheduled" from "the queue is busy"
+from the outside, which is worth knowing before anybody waits on one again.
+
+Both macOS targets now build on `macos-latest`, the only label GitHub
+guarantees resolves to something, with the x86_64 one cross-compiling. That
+is a guess with better odds, not a verified fix; §49.6.
+
+### 49.3 Linux arm64 cannot compile `gemm-f16`, and no backend avoids it
+
+Eleven instances of `error: instruction requires: fullfp16`, ending
+`error: could not compile gemm-f16 (lib) due to 11 previous errors`. The
+baselines explain it exactly:
+
+| target | baseline features |
+| --- | --- |
+| `aarch64-apple-darwin` | `fp16`, `neon`, `v8.1a`, `v8.2a`, `v8.3a`, `v8.4a` |
+| `aarch64-unknown-linux-gnu` | `neon` |
+
+Apple Silicon has FP16 in its baseline and generic ARM64 Linux does not, so
+the same crate that compiles silently on every machine this project has been
+developed on cannot compile for the other ARM64 target.
+
+The tempting fix was a different backend, and it does not exist.
+`gemm-f16` arrives as `gemm` → `burn-flex` → `burn-dispatch`, and
+`burn-dispatch` depends on `burn-flex` unconditionally: `cargo tree -i
+burn-flex` with `--no-default-features --features ndarray` shows it anyway.
+Every backend this project can select pulls the crate that cannot build.
+
+`-C target-feature=+fp16` does compile it, and raises the floor to
+ARMv8.2-A. That is satisfied by Graviton2 and later, by Ampere Altra, and by
+anything that calls itself cloud ARM; it is not satisfied by a Cortex-A72,
+which is a Raspberry Pi 4, where the binary would die of `SIGILL` on its
+first matrix multiply. Shipping an artifact whose entire claim is
+self-containment and which crashes on a plausible machine is worse than not
+shipping it, so **there is no Linux arm64 asset.** The decision is recorded
+rather than hidden behind a target list, because the next person to add that
+target will hit the same eleven errors.
+
+### 49.4 What the one green leg actually proved
+
+More than the matrix did. `x86_64-unknown-linux-gnu` ran every step — cache
+miss, fetch at the pinned revision, `--check` over what it fetched, build,
+archive, digest, upload — and the artifact holds up to inspection:
+
+* 82.0 MiB `tar.gz` from a 148.79 MiB ELF. Smaller than the 92.7 MiB and
+  189.88 MiB of §48.5's macOS figures, which is the backend: no Metal
+  shaders.
+* The digest the runner wrote is the digest recomputed locally after
+  download: `02a837e5…810e`.
+* `models/bge-small-en-v1.5/1_Pooling/config.json` is in the tree, so
+  CLAUDE.md's rule holds in the artifact a user receives and not only in a
+  checkout.
+* `NOTICE` substituted both placeholders: "man-mcp-server main, built from
+  2ca279f35c8475b5c582da84dbe1e4bf2713be46". `main` because `GITHUB_REF_NAME`
+  on a dispatch is the branch; a tag would put the tag there, which is the
+  case nobody has run.
+* The binary names no `model.bpk` path and contains no `ms-marco` string.
+
+That last point is §47.5 reproduced on a different operating system, a
+different backend and a different linker, by a machine that has never seen
+this checkout. The dead-strip was not an artifact of one toolchain.
+
+The pinned fetch working on a cold runner is the part §48 most needed and
+could not test: §48.3 only ever proved that the pins matched files already on
+this host.
+
+### 49.5 The action pins were a year stale
+
+The run warned that `actions/checkout@v4`, `actions/cache@v4` and
+`actions/upload-artifact@v4` target Node 20 and were being forced onto
+Node 24. Current majors are `checkout` v7, `cache` v6, `upload-artifact` v7,
+`download-artifact` v8, `attest-build-provenance` v4 and
+`action-gh-release` v3 — so the file was written against versions old enough
+to be deprecated at birth. `ci.yml` was already on `checkout@v5`, which is
+the version this file now uses too; the rest move to current majors.
+
+This is the kind of thing a dry run is for and a review is not: every one of
+those pins reads as plausible.
+
+### 49.6 Not settled
+
+* **`macos-latest` is unproven and so is the cross-compile.** Two of three
+  legs have never run. If `macos-latest` also fails to schedule, this
+  repository cannot build a macOS asset in Actions at all, and macOS is the
+  platform every measurement in this file was made on.
+* **Cross-compiling `x86_64-apple-darwin` with `metal`** is a thing the SDK
+  supports and nothing here has done.
+* **The attestation and the publish job remain unrun.** Both are gated on
+  `github.event_name == 'push'`, so only a tag reaches them, and
+  `gh attestation verify` has still never been pointed at anything.
+* **A cancelled job that never started looks like a configuration error only
+  in the annotations API.** Neither `gh run view` nor the run's own log says
+  anything. Worth remembering, not worth automating yet.
+* **No install path is documented** — unchanged from §48.7, and now there is
+  a verified Linux artifact to document one for.

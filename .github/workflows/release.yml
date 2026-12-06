@@ -31,6 +31,14 @@
 # man-embed/Cargo.toml's own words, "not known to initialize on any device" —
 # CI proves they compile and link there, which is not the same promise. A
 # Linux GPU asset is waiting on a device that starts, not on this file.
+#
+# There is no Linux arm64 asset. `gemm-f16`, which arrives through
+# `burn-dispatch` whichever backend feature is chosen, needs the `fullfp16`
+# instructions that aarch64-apple-darwin has in its baseline and
+# aarch64-unknown-linux-gnu does not; the first dry run failed there with
+# eleven `instruction requires: fullfp16`. `-C target-feature=+fp16` compiles
+# it and raises the floor to ARMv8.2-A, which would SIGILL on a Cortex-A72.
+# DESIGN.md §49.3 has the measurement and the decision not to ship that.
 
 name: Release
 
@@ -65,20 +73,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Both macOS assets are built on one arm64 runner: `macos-14` is not
+          # a configuration this repository can run (DESIGN.md §49.2), and
+          # `macos-latest` is the only label GitHub guarantees resolves. The
+          # x86_64 leg therefore cross-compiles, which the macOS SDK supports
+          # and which nothing here has yet proved.
           - target: aarch64-apple-darwin
-            runner: macos-14
+            runner: macos-latest
             features: metal
           - target: x86_64-apple-darwin
-            runner: macos-13
+            runner: macos-latest
             features: metal
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04
             features: ""
-          - target: aarch64-unknown-linux-gnu
-            runner: ubuntu-24.04-arm
-            features: ""
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Rust ${{ env.RUST_VERSION }}
         run: |
@@ -89,7 +99,7 @@ jobs:
       # Keyed on the script, because the script is where the revisions and
       # digests live: change a pin and the cache misses, which is the point.
       - name: Cache the weights
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: crates/man-embed/models
           key: models-encoder-${{ hashFiles('scripts/fetch-models.sh') }}
@@ -147,11 +157,11 @@ jobs:
       # should be able to ask where it came from.
       - name: Attest the archive
         if: github.event_name == 'push'
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/${{ steps.pack.outputs.name }}.tar.gz
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.pack.outputs.name }}
           path: |
@@ -166,7 +176,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
@@ -175,7 +185,7 @@ jobs:
           set -euo pipefail
           cat dist/*.sha256 | sort -k2 > dist/SHA256SUMS
           cat dist/SHA256SUMS
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/*.tar.gz
