@@ -5,6 +5,13 @@ and `build.rs` turns it into another 127 MiB of Burnpack. A checkout without
 them still builds and tests — `BgeSmall` is simply absent, gated on
 `cfg(have_onnx_model)` — so only the semantic half is missing.
 
+These are somebody else's weights and they keep their own licences — MIT for
+the encoder, Apache-2.0 for the reranker, with the texts and their provenance
+in [`third-party/licenses/`](../../../third-party/licenses/). That matters
+here and not only at release time: `build.rs` compiles the encoder into any
+binary this checkout produces, so a binary you share from a development
+build is already a redistribution. DESIGN.md §53.
+
 To fetch them:
 
 ```bash

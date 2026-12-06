@@ -13638,3 +13638,172 @@ degrade rather than break (§52.5), so an index built before this answers
 a store with no entry ids in it is indistinguishable from a corpus of
 nothing but prose. The attribution arrives with the next full pass, not
 with the binary.
+
+## 53. The redistribution check §47.8 asked for: both licences permit it, the condition neither met was MIT's own, and the copyright notice was in a third repository
+
+§47.8 recorded it as the one thing in the release that was not merely
+unmeasured: "Redistribution was not checked. Embedding the weights means
+shipping them. Both models' licences permit that as far as anyone here
+knows, which is not far enough to put in a release, and neither the archive
+nor this section carries the attribution that permission would come with."
+
+Half of that was already stale when it was written — §48 added
+`scripts/release-notice.txt`, so the archive did carry an attribution. What
+it did not carry is the thing MIT actually asks for, and the reason is more
+interesting than an oversight.
+
+### 53.1 What was driven
+
+Four queries against Hugging Face's API and two raw file reads, at the
+revisions `scripts/fetch-models.sh` pins rather than at either repository's
+`main`, because a licence read off `main` is a licence for bytes this
+project does not ship. One GitHub API query to pin a third file. No wall
+clock, no corpus: the whole of this section is public metadata and the
+contents of this repository, and every digest below is reproducible with
+`curl` and `shasum`.
+
+This section is not legal advice and does not pretend to be. What it
+establishes is what each upstream *says*, where it says it, and whether this
+repository carries what those words ask to be carried. §53.6 lists the
+questions that reading cannot settle.
+
+### 53.2 Both declarations hold at the pinned revisions, and neither repository has a licence file
+
+| | encoder | reranker |
+|---|---|---|
+| Repository | `BAAI/bge-small-en-v1.5` | `cross-encoder/ms-marco-MiniLM-L6-v2` |
+| Pinned revision | `5c38ec7c` | `233902d2` |
+| `cardData.license` | `mit` | `apache-2.0` |
+| Files at that revision | 14 | 23 |
+| Licence file among them | **none** | **none** |
+| A License section in the card | yes | **none** |
+
+The declaration is card metadata in both cases, which is what
+`release-notice.txt` already said. What it got wrong is the conclusion it
+drew from it: "The repository ships no LICENSE file, so the declaration is
+the `license: mit` field of its card metadata and this paragraph is the
+attribution." That is true of the *model* repository and it is not the end
+of the trail.
+
+### 53.3 MIT names a condition, and the notice it names exists somewhere else
+
+The encoder's card has a License section, and it does not say "MIT" and stop:
+
+> FlagEmbedding is licensed under the MIT License. The released models can be
+> used for commercial purposes free of charge.
+
+The first sentence links to `LICENSE` in `FlagOpen/FlagEmbedding` — a
+different repository, the code one rather than the weights one. That file is
+twenty-one lines, opens `Copyright (c) 2022 staoxiao`, and contains the
+sentence that is the whole of MIT's condition: the copyright notice and the
+permission notice shall be included in all copies or substantial portions.
+
+So the position before this section was that the archive asserted a licence
+and carried neither of the two things that licence requires be carried —
+not because the notice was missing, but because nobody had followed the link
+to the repository holding it. The second sentence is worth having too: an
+explicit commercial grant, which is the question anybody shipping a binary
+asks first and which no metadata field can answer.
+
+Pinned rather than read: `c086741f5e117b7b8ce1745ea00b6c262f281a01`, the last
+commit to touch that file (2023-08-03), sha256
+`587a673933425dbc36ec61268d3b954051b2d3ef3c9b322ede357976055ffdd5`, byte-
+identical to the copy at `master` on the day of this check — so the pin
+records a fact rather than hiding a drift.
+
+The reranker has no such trail. Its card declares `apache-2.0` and has no
+License section at all, and its repository has no licence file, so there is
+no upstream copy of the text to pin. The canonical one from apache.org is
+what `third-party/licenses/` carries instead, at sha256
+`cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`. That is
+a weaker provenance than the encoder's and it is labelled as such in the
+file.
+
+### 53.4 What is carried now, and the part a machine holds
+
+`third-party/licenses/` holds both texts, each under a header naming the
+model, its pinned revision, where the text came from and its digest. The
+release archive gains a `licenses/` directory; `scripts/release-notice.txt`
+points at it and no longer draws §53.2's wrong conclusion.
+
+The texts being in the repository does nothing for somebody holding a
+`tar.gz`, which is §47.6's argument in a new place, so the guard is four
+tests in `crates/man-embed/tests/licences.rs`:
+
+* `the_encoder_licence_carries_what_mit_asks_to_be_carried` — the copyright
+  line and the permission sentence, by their own words, plus the body's exact
+  1,065 bytes. A reflowed licence is not the licence that was granted.
+* `the_reranker_licence_is_the_real_apache_2_0` — the version line, section
+  4, the appendix, and 11,358 bytes. A truncated Apache text is a common
+  thing to find and is not the licence.
+* `the_release_archive_packs_the_licences` — the one that catches the
+  regression this is for. It reads `release.yml` and fails if the pack step
+  stops copying the directory. §50.4 inspected an artifact by hand and found
+  the pooling config in it; that was a person looking once.
+* `the_notice_names_the_same_revisions_the_licences_do` — the NOTICE, the two
+  licence headers and `fetch-models.sh` are four places naming two revisions.
+  This is the duplication §46.7 complains the project keeps choosing for
+  prose, kept because the NOTICE is what a reader opens first, and pinned so
+  the copies cannot disagree about which bytes were shipped.
+
+Two defects the tests found immediately, which is the argument for having
+written them rather than checking by eye:
+
+* **The NOTICE never named the reranker's revision.** It gave the encoder's
+  and then said the reranker's licence was "declared the same way", so the
+  one thing a reader would need to verify the claim was the thing missing.
+* **The pack step would have failed on both macOS legs.** The first version
+  of the copy was `cp third-party/licenses/. "$dest" -R`, with the option
+  after the operands. GNU `cp` permutes that and BSD `cp` does not, and two
+  of the four release targets are macOS — the same class of defect as
+  §50.6's ref-name slash, found the same way, by running the thing.
+
+### 53.5 The project's own licence is missing, and that is a decision rather than a lookup
+
+Found while looking for a copyright holder to attribute: `Cargo.toml`
+declares `license = "MIT OR Apache-2.0"`, and the repository contains the
+text of neither, no `authors` field, and no `LICENSE` file at any path. So a
+release would ship a binary under a dual licence it names and does not
+include, which is the identical defect this section just fixed for somebody
+else's work, one directory up.
+
+It is left open deliberately. Both of those licences need a copyright
+holder, and a holder is a decision about who owns this work rather than a
+fact to be looked up — inventing one in a legal notice would be worse than
+the gap. §20's rule generalises here: a notice nobody can attribute is worse
+than worthless, because unlike a number it makes a claim.
+
+### 53.6 Not settled
+
+* **Whether MS MARCO's own terms reach the reranker's weights.** Its card
+  says the model was trained on the MS Marco Passage Ranking task. The
+  publisher declares Apache-2.0 for the model; the dataset carries its own
+  terms, which are not Apache-2.0 and which this check did not read. Whether
+  a dataset's terms travel into a model trained on it is a live question in
+  general and is not one this file can answer by reading a card. It costs
+  nothing today, because nothing links the reranker — and it is the reason
+  §47.8's bullet about whether to build it at all is worth more than its
+  byte count suggests.
+* **Nobody has looked at the 312 other things in the binary.** The weights
+  were the redistribution question somebody thought to ask. `cargo tree
+  -p man-mcp-server --edges normal` is 312 crates, the lock holds 817
+  packages, and a release statically links their code as surely as it links
+  the encoder. There is no `deny.toml` and no `about.toml`, so no licence in
+  that tree has ever been enumerated, let alone carried. `cargo about` would
+  generate the file this section wrote by hand for two models; that it was
+  never run is the larger half of the question §47.8 asked, and §47.8 did
+  not ask it either.
+* **The encoder's citation request is a courtesy and is recorded as one.**
+  The card asks that users "consider giving a star and citation". That is
+  not a condition of the MIT grant and is not treated as one; it is noted
+  here so that a later reader does not mistake its absence for an oversight.
+* **No release has been built with this in it.** §50.8's first bullet
+  applies unchanged — the publish job and the attestation are gated on a
+  tag, nothing has been tagged, and the `licenses/` copy has been dry-run
+  locally under BSD `cp` and not on a runner.
+* **The digests pin bytes, not permission.** Every check here is that the
+  text in this repository is the text upstream published at a revision. If
+  an upstream relicenses, or if a declaration was wrong when it was made,
+  nothing here notices — the same limit §50.8 records for the weight pins,
+  and the same answer: a pin proves what was fetched, never that the pin is
+  current.
