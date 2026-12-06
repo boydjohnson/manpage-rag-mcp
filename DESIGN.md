@@ -10187,10 +10187,20 @@ the one finding in this section.
 
 ### 42.1 What was driven, and in which configuration
 
-Two release binaries from the same working tree, `search_man.build`
-reporting `2eb825d2021b-dirty`. Per this project's own rule the `-dirty`
-suffix is treated as possibly stale and the commit part trusted: `2eb825d`
-is §41's merge, and the tree adds this section's code.
+Two release binaries from the same working tree, which this section
+attributes by branch rather than by stamp — and the reason is #25, merged
+into this work after the measurements were taken.
+
+`search_man.build` read `2eb825d2021b-dirty` for every number below.
+`2eb825d` is §41's merge and was this branch's base, so the stamp was in
+fact correct. It was not *evidence* that it was correct: #25 found that
+`build.rs` watched `../../.git/HEAD`, which is the right spelling only in a
+primary checkout, so in a linked worktree — which is where this was driven —
+the script declared no `rerun-if-changed` at all and the stamped commit
+could outlive `HEAD`. §20.2 promised the `-dirty` marker could go stale and
+the commit could not; in this arrangement neither half held, which is why
+this paragraph names the branch instead. A rebuild after merging #25 reports
+`406eef31d1eb`, tracks `HEAD`, and answers §42.2's first row identically.
 
 | binary | `cfg(have_onnx_model)` | size |
 | --- | --- | --- |
