@@ -15419,3 +15419,122 @@ the half of the file that only a tag reaches, which is the half three dry
 runs could not have exercised — §50's dry runs were honest and the gates
 made them blind, so the untested surface was never prose, it was a
 conditional.
+
+## 59. `v0.1.0-rc1`: the publish half works, and the weights cache stamps the binary `-dirty`
+
+### 59.1 What the tag did
+
+`v0.1.0-rc1` on `a12c91c`, run `47702255412`, `event=push` — the first time
+`release.yml`'s publish half has executed at all. §50's three runs were all
+`workflow_dispatch`, so `Attest the archive` and `publish` had never run.
+
+| | |
+| --- | --- |
+| all three build legs | success |
+| `publish` | success, first time ever |
+| `prerelease` | `true` — §58.11's gate fired |
+| `releases/latest` | **404**, so nothing is Latest |
+
+The 404 is the check worth keeping. `isLatest` is not a field of `gh release
+view`, which is how the first attempt to confirm this failed; asking the API
+what `releases/latest` resolves to is a stronger question than asking a field,
+because the answer is the thing a bare `gh release download` would pick.
+
+Assets, with each digest matching the published `SHA256SUMS` and each
+attestation verified — `gh attestation verify` pointed at something for the
+first time, closing §50.8's third bullet:
+
+| asset | bytes | subject digest | ref | commit |
+| --- | --- | --- | --- | --- |
+| `aarch64-apple-darwin` | 97,971,444 | matches | `refs/tags/v0.1.0-rc1` | `a12c91c` |
+| `x86_64-apple-darwin` | 98,122,472 | matches | `refs/tags/v0.1.0-rc1` | `a12c91c` |
+| `x86_64-unknown-linux-gnu` | 86,007,022 | matches | `refs/tags/v0.1.0-rc1` | `a12c91c` |
+
+`gh attestation verify` exits 0 and prints *nothing*, which is not a result to
+accept: `--format json` is what makes it one. The predicate is
+`https://slsa.dev/provenance/v1` and the signer is
+`…/release.yml@refs/tags/v0.1.0-rc1`.
+
+### 59.2 The Linux asset runs, and puts its index where Linux keeps data
+
+§50.8's last bullet: the Linux asset "walks straight into §49.6" —
+`index_dir` resolved through a macOS literal, so the shipped Linux binary
+would have put its index somewhere no Linux machine keeps data. §58.1–58.3
+fixed that by reading. This is the first time a binary has settled it.
+
+`laplace`, Pop!_OS 24.04 LTS, glibc 2.39 — the same glibc the `ubuntu-24.04`
+runner builds against, which is why the binary loads at all. The prediction
+was written down before the run: `XDG_DATA_HOME` unset and neither default
+name present, so `default_index_in` returns `Current`, prints nothing, and
+creates `~/.local/share/manpage-rag`.
+
+```
+  initialize      ok   protocol=2025-11-25
+  serverInfo      manpage-mcp-server 0.1.0+a12c91ce9404-dirty
+  tools/list      8 tools
+  tools/call      isError=True   (nothing indexed there, which is correct)
+  stderr          (nothing)
+```
+
+and afterwards `~/.local/share/manpage-rag/{index,vectors}` exists,
+`~/.local/share/man-rag` does not, and a `find` over `$HOME` for `Library` or
+`Application Support` returns nothing. So §50.8's last bullet closes, and
+§58.8's "only one of three assets has ever been executed" becomes two of
+three. The x86_64 macOS asset still has nowhere to run — nothing on the
+tailnet is an Intel Mac.
+
+On `lebesgue` (arm64 macOS) the same binary family found the host's real
+index through the legacy arm, printed the `mv` line §58.7 added, and answered
+a search. The score is the control rather than the claim: the rc returned
+`0.043953653424978256` for `clock/SYNOPSIS`, and a local debug build on the
+same index returned the same seventeen digits. §50.7's recorded
+`0.04040800407528877` is *not* that number, and the right conclusion is that
+the index has been rebuilt since §50.7 — not that the rc disagrees with
+anything. Comparing the rc against a local build on today's index is the
+comparison that isolates the binary; comparing it against a figure recorded
+against a different index would have manufactured a defect.
+
+### 59.3 The binary says `-dirty` and the tree was clean
+
+Both handshakes report `0.1.0+a12c91ce9404-dirty`. The commit is right. The
+`-dirty` is wrong, and CLAUDE.md said so in advance — "treat the `-dirty`
+build id suffix as possibly stale; trust the commit part of it" — which is
+the rule being right rather than an excuse for the stamp.
+
+The cause is not staleness. It is the weights cache:
+
+1. `actions/cache` had `path: crates/manpage-embed/models`.
+2. That directory holds exactly one tracked file, `models/README.md`
+   (`git ls-files` returns it and nothing else).
+3. The entry `models-encoder-ef9fa1dc…` was written at `19:50:59Z` on
+   `refs/heads/main`, when main's tip was `52284cf` (`13:46:40 -0600`).
+4. `models/README.md` then changed in `d7d86da`, `07173fc`, `f5b5b20` and
+   `42ca04b` — all of §58.6 and §58.6.1's work. `git diff 52284cf a12c91c`
+   over that one file is 64 lines.
+5. The release run hit that cache, so the restore wrote `52284cf`'s README
+   over `a12c91c`'s checkout.
+6. `git status --porcelain` was therefore non-empty, and `build.rs:56` has no
+   `--untracked-files=no` and would not have helped if it did: the file is
+   tracked and modified, not untracked.
+
+So a cache restore dirtied a clean tag checkout, and the release artifact
+carries the mark. `path` is now the encoder's own directory, which contains
+no tracked file, and the key gained `-v2-` because an `actions/cache` key
+does not record the path it was written from — leaving the key would unpack a
+`models/`-rooted archive into the encoder directory, which is the failure
+ci.yml's own comment already warned about in the other direction. Both
+workflows carry the pair and both changed together.
+
+### 59.4 Not settled
+
+* **`v0.1.0-rc1` ships the `-dirty` stamp.** The fix is in `main` after the
+  tag, so the candidate cannot be corrected without re-cutting it. Whether
+  that is worth an `rc2` is a judgement about how much the build id is for.
+* **The x86_64 macOS asset has still never been started.** Digest and
+  attestation verified, `lipo -archs` right, nothing has run it. §50.8's
+  first bullet, unchanged, and nothing on the tailnet can change it.
+* **Nothing verifies the archive's own contents in CI.** The ten entries,
+  the substituted `NOTICE` and `1_Pooling/config.json` were checked by hand
+  here; §50.7 checked five entries by hand before `LICENSE-*` and
+  `licenses/` were added. A release job that unpacked its own archive and
+  listed it would make that a gate rather than a habit.
