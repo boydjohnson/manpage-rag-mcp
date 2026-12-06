@@ -1,0 +1,42 @@
+bge-small-en-v1.5 — the encoder, compiled into this binary.
+
+Upstream model:  BAAI/bge-small-en-v1.5
+Pinned revision: 5c38ec7c405ec4b44b94cc5a9bb96e735b38267a
+Declared as:     license: mit  (card metadata; the model repository
+                 ships no licence file at that revision)
+
+The model card's own License section reads: "FlagEmbedding is licensed
+under the MIT License" and links to FlagOpen/FlagEmbedding's LICENSE.
+That file is the copyright notice MIT requires be carried, and it is
+reproduced below verbatim.
+
+Taken from:  github.com/FlagOpen/FlagEmbedding, path LICENSE
+At commit:   c086741f5e117b7b8ce1745ea00b6c262f281a01 (2023-08-03)
+sha256:      587a673933425dbc36ec61268d3b954051b2d3ef3c9b322ede357976055ffdd5
+
+The card adds, at the same revision: "The released models can be used
+for commercial purposes free of charge."
+
+----------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2022 staoxiao
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

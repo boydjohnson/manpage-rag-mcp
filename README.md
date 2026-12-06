@@ -162,3 +162,24 @@ across all 98,304 components of 256 vectors (DESIGN.md §9.4.2):
 swapped (MSL, WGSL, SPIR-V), so `wgpu` runs on any Metal, Vulkan or DX12 GPU
 with no vendor SDK, and each platform has a faster native sibling. `flex` is
 the default so a checkout builds anywhere. See DESIGN.md §9.4.
+
+## License
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
+[MIT](LICENSE-MIT) at your option. `Cargo.toml` has declared
+`MIT OR Apache-2.0` since the first commit; the texts arrived with
+DESIGN.md §54, which is the section about noticing that.
+
+Unless you state otherwise, any contribution you intentionally submit for
+inclusion in this work is dual licensed as above, with no additional terms.
+
+### The model weights are not covered by that
+
+A build with the weights on disk compiles the encoder **into the binary**, so
+any binary you share from such a checkout redistributes
+`BAAI/bge-small-en-v1.5` along with it. That is allowed — the model is MIT —
+on the condition that its own copyright and permission notices travel with
+the copy. They are in [`third-party/licenses/`](third-party/licenses/), with
+the revision each one covers and where the text came from; release archives
+carry them in `licenses/`. §54 is the check, including the part where this
+project had asserted the licence without carrying it.

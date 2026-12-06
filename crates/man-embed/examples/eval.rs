@@ -188,7 +188,7 @@ fn oversampling() -> Option<std::num::NonZeroUsize> {
 
 /// `--at N` scores at a window other than the shipped six.
 ///
-/// DESIGN.md §47.9.6 is why this exists. Recall@6 did not move across four
+/// DESIGN.md §49.9.6 is why this exists. Recall@6 did not move across four
 /// oversampling factors while the arroy probe mean moved 10 points, which
 /// leaves two readings — the proxy has stopped tracking, or a window of six
 /// is too narrow for a change of *order* to show up in it at all. The second

@@ -1,23 +1,44 @@
 man-mcp-server @VERSION@, built from @COMMIT@.
 
 This binary has model weights compiled into it. They are not this project's
-work and they keep their own licences.
+work and they keep their own licences. The full texts are in licenses/ beside
+this file; what follows says which covers what, and why each text came from
+where it did. DESIGN.md §54 is the check behind it.
 
-bge-small-en-v1.5 — the encoder, compiled in
+bge-small-en-v1.5 — the encoder, compiled into this binary
   BAAI/bge-small-en-v1.5
   revision 5c38ec7c405ec4b44b94cc5a9bb96e735b38267a
   onnx/model.onnx sha256
     828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35
-  Licence: MIT, as declared in the model card at that revision. The
-  repository ships no LICENSE file, so the declaration is the `license: mit`
-  field of its card metadata and this paragraph is the attribution.
+  Licence: MIT — licenses/bge-small-en-v1.5.MIT.txt
+
+  The model repository declares `license: mit` in its card metadata and
+  ships no licence file of its own. Its card's License section names one,
+  in a different repository: FlagOpen/FlagEmbedding's LICENSE, which is the
+  copyright notice MIT asks to be carried. That file is what licenses/
+  reproduces, pinned to the commit it was taken from. The same card adds
+  that the released models may be used commercially free of charge.
 
 ms-marco-MiniLM-L6-v2 — the reranker, NOT in this binary
+  cross-encoder/ms-marco-MiniLM-L6-v2
+  revision 233902d25c440f23af6f7d6e94d2946bac0bee0a
+  Licence: Apache-2.0 — licenses/ms-marco-MiniLM-L6-v2.Apache-2.0.txt
+
   Nothing calls it, so the linker drops it and its weights with it; DESIGN.md
   §47.5 measured a binary built with both models present and found no
-  reranker byte in it. It is named here so that a release which does link it
-  does not have to discover the attribution question a second time. Its
-  licence is Apache-2.0, declared the same way.
+  reranker byte in it, and §50.4 measured the same on Linux with a different
+  linker. Its licence is carried anyway, because models/README.md tells a
+  reader how to fetch those weights and a build that links them would be
+  redistributing them. Apache-2.0 section 4 is the clause that would apply.
+  Its repository ships no licence file either, and its card has no License
+  section at all, so the text in licenses/ is the canonical one from
+  apache.org rather than an upstream copy.
+
+man-mcp-server's own code is dual licensed, MIT OR Apache-2.0, at your
+option — LICENSE-MIT and LICENSE-APACHE beside this file, Copyright (c) 2026
+Boyd Johnson. Cargo.toml had declared that since the first commit and the
+repository carried the text of neither until DESIGN.md §54.5, which is the
+same defect as the one above and was found by fixing it.
 
 The pinned revisions and digests are in scripts/fetch-models.sh, which
 verifies every byte it fetches.

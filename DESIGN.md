@@ -13816,3 +13816,242 @@ somebody editing that line will read it.
   on a cache hit. The first run after `scripts/fetch-models.sh` changes will
   pay the 127 MiB fetch, and what that costs here is still a laptop-derived
   guess.
+
+## 54. The redistribution check §47.8 asked for: both licences permit it, the condition neither met was MIT's own, and the copyright notice was in a third repository
+
+§47.8 recorded it as the one thing in the release that was not merely
+unmeasured: "Redistribution was not checked. Embedding the weights means
+shipping them. Both models' licences permit that as far as anyone here
+knows, which is not far enough to put in a release, and neither the archive
+nor this section carries the attribution that permission would come with."
+
+Half of that was already stale when it was written — §48 added
+`scripts/release-notice.txt`, so the archive did carry an attribution. What
+it did not carry is the thing MIT actually asks for, and the reason is more
+interesting than an oversight.
+
+### 54.1 What was driven
+
+Four queries against Hugging Face's API and two raw file reads, at the
+revisions `scripts/fetch-models.sh` pins rather than at either repository's
+`main`, because a licence read off `main` is a licence for bytes this
+project does not ship. One GitHub API query to pin a third file. No wall
+clock, no corpus: the whole of this section is public metadata and the
+contents of this repository, and every digest below is reproducible with
+`curl` and `shasum`.
+
+This section is not legal advice and does not pretend to be. What it
+establishes is what each upstream *says*, where it says it, and whether this
+repository carries what those words ask to be carried. §54.6 lists the
+questions that reading cannot settle.
+
+### 54.2 Both declarations hold at the pinned revisions, and neither repository has a licence file
+
+| | encoder | reranker |
+|---|---|---|
+| Repository | `BAAI/bge-small-en-v1.5` | `cross-encoder/ms-marco-MiniLM-L6-v2` |
+| Pinned revision | `5c38ec7c` | `233902d2` |
+| `cardData.license` | `mit` | `apache-2.0` |
+| Files at that revision | 14 | 23 |
+| Licence file among them | **none** | **none** |
+| A License section in the card | yes | **none** |
+
+The declaration is card metadata in both cases, which is what
+`release-notice.txt` already said. What it got wrong is the conclusion it
+drew from it: "The repository ships no LICENSE file, so the declaration is
+the `license: mit` field of its card metadata and this paragraph is the
+attribution." That is true of the *model* repository and it is not the end
+of the trail.
+
+### 54.3 MIT names a condition, and the notice it names exists somewhere else
+
+The encoder's card has a License section, and it does not say "MIT" and stop:
+
+> FlagEmbedding is licensed under the MIT License. The released models can be
+> used for commercial purposes free of charge.
+
+The first sentence links to `LICENSE` in `FlagOpen/FlagEmbedding` — a
+different repository, the code one rather than the weights one. That file is
+twenty-one lines, opens `Copyright (c) 2022 staoxiao`, and contains the
+sentence that is the whole of MIT's condition: the copyright notice and the
+permission notice shall be included in all copies or substantial portions.
+
+So the position before this section was that the archive asserted a licence
+and carried neither of the two things that licence requires be carried —
+not because the notice was missing, but because nobody had followed the link
+to the repository holding it. The second sentence is worth having too: an
+explicit commercial grant, which is the question anybody shipping a binary
+asks first and which no metadata field can answer.
+
+Pinned rather than read: `c086741f5e117b7b8ce1745ea00b6c262f281a01`, the last
+commit to touch that file (2023-08-03), sha256
+`587a673933425dbc36ec61268d3b954051b2d3ef3c9b322ede357976055ffdd5`, byte-
+identical to the copy at `master` on the day of this check — so the pin
+records a fact rather than hiding a drift.
+
+The reranker has no such trail. Its card declares `apache-2.0` and has no
+License section at all, and its repository has no licence file, so there is
+no upstream copy of the text to pin. The canonical one from apache.org is
+what `third-party/licenses/` carries instead, at sha256
+`cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`. That is
+a weaker provenance than the encoder's and it is labelled as such in the
+file.
+
+### 54.4 What is carried now, and the part a machine holds
+
+`third-party/licenses/` holds both texts, each under a header naming the
+model, its pinned revision, where the text came from and its digest. The
+release archive gains a `licenses/` directory; `scripts/release-notice.txt`
+points at it and no longer draws §54.2's wrong conclusion.
+
+The texts being in the repository does nothing for somebody holding a
+`tar.gz`, which is §47.6's argument in a new place, so the guard is four
+tests in `crates/man-embed/tests/licences.rs`:
+
+* `the_encoder_licence_carries_what_mit_asks_to_be_carried` — the copyright
+  line and the permission sentence, by their own words, plus the body's exact
+  1,065 bytes. A reflowed licence is not the licence that was granted.
+* `the_reranker_licence_is_the_real_apache_2_0` — the version line, section
+  4, the appendix, and 11,358 bytes. A truncated Apache text is a common
+  thing to find and is not the licence.
+* `the_release_archive_packs_the_licences` — the one that catches the
+  regression this is for. It reads `release.yml` and fails if the pack step
+  stops copying the directory. §50.4 inspected an artifact by hand and found
+  the pooling config in it; that was a person looking once.
+* `the_notice_names_the_same_revisions_the_licences_do` — the NOTICE, the two
+  licence headers and `fetch-models.sh` are four places naming two revisions.
+  This is the duplication §46.7 complains the project keeps choosing for
+  prose, kept because the NOTICE is what a reader opens first, and pinned so
+  the copies cannot disagree about which bytes were shipped.
+* `the_project_ships_the_licences_it_declares` — §54.5's half: the manifest's
+  declaration and the files on disk are two places saying one thing, and this
+  is the assertion that they agree.
+* `the_two_mit_texts_differ_only_in_who_holds_the_copyright` — also §54.5,
+  and the one worth reading for its construction rather than its subject.
+
+Two defects the tests found immediately, which is the argument for having
+written them rather than checking by eye:
+
+* **The NOTICE never named the reranker's revision.** It gave the encoder's
+  and then said the reranker's licence was "declared the same way", so the
+  one thing a reader would need to verify the claim was the thing missing.
+* **The pack step would have failed on both macOS legs.** The first version
+  of the copy was `cp third-party/licenses/. "$dest" -R`, with the option
+  after the operands. GNU `cp` permutes that and BSD `cp` does not, and two
+  of the four release targets are macOS — the same class of defect as
+  §50.6's ref-name slash, found the same way, by running the thing.
+
+### 54.5 The same defect, one directory up, in this project's own licence
+
+Found while looking for a copyright holder to attribute to: `Cargo.toml`
+declares `license = "MIT OR Apache-2.0"`, and the repository contained the
+text of neither, no `authors` field, and no `LICENSE` at any path. It had
+been that way since `01a80b9`, the first commit, four days and fifty-three
+sections earlier. So a release would have shipped a binary under a dual
+licence it names and does not include — the identical defect this section
+had just fixed for somebody else's work, one directory up, discovered only
+because fixing theirs required asking who holds this.
+
+The holder was the one part that could not be looked up. §20's rule
+generalises: a notice nobody can attribute is worse than worthless, because
+unlike a number it makes a claim. So it was asked rather than guessed, and
+the answer is Boyd Johnson, 2026 — every commit in the repository is from
+December 2026, so the year is a fact and not a range anybody has to maintain.
+
+`LICENSE-MIT` and `LICENSE-APACHE` are at the root and in the archive.
+`LICENSE-MIT` is *derived* from the upstream copy in `third-party/licenses/`
+rather than retyped, with one line replaced, so the permission wording of the
+licence this project grants cannot drift from the wording of the one it
+passes on. `the_two_mit_texts_differ_only_in_who_holds_the_copyright`
+asserts exactly that, and it is the cheapest true statement available about
+a licence text: not that it is correct, which no test can know, but that it
+is the same text as the one next to it apart from the line that is supposed
+to differ.
+
+`LICENSE-APACHE` is apache.org's canonical text byte for byte — the same
+`cfc7749b` digest as the reranker's copy, which is what a dual-licensed Rust
+project normally ships. Its appendix keeps the `Copyright [yyyy] [name]`
+template unfilled, which is the convention and also the honest option: the
+alternative is editing a licence text, and §54.3's whole finding is that the
+text is the thing that travels.
+
+### 54.6 Not settled
+
+* **Whether MS MARCO's own terms reach the reranker's weights.** Its card
+  says the model was trained on the MS Marco Passage Ranking task. The
+  publisher declares Apache-2.0 for the model; the dataset carries its own
+  terms, which are not Apache-2.0 and which this check did not read. Whether
+  a dataset's terms travel into a model trained on it is a live question in
+  general and is not one this file can answer by reading a card. It costs
+  nothing today, because nothing links the reranker — and it is the reason
+  §47.8's bullet about whether to build it at all is worth more than its
+  byte count suggests.
+* **Nobody has looked at the 312 other things in the binary.** The weights
+  were the redistribution question somebody thought to ask. `cargo tree
+  -p man-mcp-server --edges normal` is 312 crates, the lock holds 817
+  packages, and a release statically links their code as surely as it links
+  the encoder. There is no `deny.toml` and no `about.toml`, so no licence in
+  that tree has ever been enumerated, let alone carried. `cargo about` would
+  generate the file this section wrote by hand for two models; that it was
+  never run is the larger half of the question §47.8 asked, and §47.8 did
+  not ask it either.
+* **The encoder's citation request is a courtesy and is recorded as one.**
+  The card asks that users "consider giving a star and citation". That is
+  not a condition of the MIT grant and is not treated as one; it is noted
+  here so that a later reader does not mistake its absence for an oversight.
+* **No release has been built with this in it.** §50.8's first bullet
+  applies unchanged — the publish job and the attestation are gated on a
+  tag, nothing has been tagged, and the `licenses/` copy has been dry-run
+  locally under BSD `cp` and not on a runner.
+* **Three branches held `## 53` at once, and this section is 54 because of
+  it.** The sixth instance of §44.7's defect, and the first with three
+  claimants rather than two. `claude/ci-weights-job` opened #41 with a
+  `## 53` at 18:27, this branch opened #42 with one at 18:36, and
+  `claude/schema-fields-are-not-added-in-place` opened #43 with one at
+  18:45 — each after a check that was correct when it ran, and the three
+  checks ran before any of the three merged. #41 merged at 18:47 and took
+  the number; this section renumbered to 54 when that merge arrived here,
+  and #43 renumbered to 55 after being told that 54 was taken. Both are
+  still open, so `main` may well receive 55 before 54 — the numbers record
+  the order the sections were written, not the order they land, which is
+  what they have always recorded and is the reason a reservation is the
+  thing missing rather than a sort.
+
+  §51.7 already concluded that §45.5's check is insufficient and named the
+  fix — a CI check that fails when the branch's highest `## N` is not
+  greater than `main`'s. What this instance adds is the cost of not having
+  written it: the first-merged branch pays nothing, and every later branch
+  pays a renumber of its headings, its cross-references, and every `§N`
+  in code and workflows outside the file. That was 7 headings and 16
+  references here: 5 in this file and 11 across six others — a test,
+  `release.yml`, the release notice and three READMEs. It is the second
+  time this branch has paid it. Still not written.
+
+* **A squash merge can drop a commit that landed seconds before it, and
+  did.** Reported by the session that owns #41 and verified here rather
+  than taken on its word: #41 squashed at 18:47:03 against the head GitHub
+  had recorded, `868ef5e`, while the branch ref was already at `becb734`.
+  `git merge-base --is-ancestor becb734 origin/main` still answers no, and
+  at `a4dea4e` the twelve lines that commit added to §53.5 were absent from
+  `main` — `grep -c 47686527334` over main's `DESIGN.md` was 0. No warning,
+  no conflict, green checks. #44 re-landed the text five minutes later as
+  `e3aeb40`, so the lines are on `main` now while the commit that first
+  wrote them is still not an ancestor of anything.
+
+  This is not §44.7's defect and does not share its fix. It is a stale
+  read of a remote's state, the same shape as the section-number check and
+  the same shape as §51.2's token — a value sampled once and acted on
+  later. The cheap habit is `gh pr view N --json headRefOid` against
+  `git rev-parse origin/<branch>` before merging, and nobody has written
+  that down anywhere a merge would read it. Recorded here because it is
+  the second thing today that a sibling's timing silently changed under
+  somebody's feet, and the first one at least announced itself as a
+  conflict.
+
+* **The digests pin bytes, not permission.** Every check here is that the
+  text in this repository is the text upstream published at a revision. If
+  an upstream relicenses, or if a declaration was wrong when it was made,
+  nothing here notices — the same limit §50.8 records for the weight pins,
+  and the same answer: a pin proves what was fetched, never that the pin is
+  current.
+
