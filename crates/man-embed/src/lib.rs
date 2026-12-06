@@ -113,17 +113,6 @@ mod rerank_generated {
     include!(concat!(env!("OUT_DIR"), "/rerank_model/model.rs"));
 }
 
-/// Open the semantic half for an index directory, if this build has a model.
-///
-/// `Ok(None)` is not a failure: a build made without the ONNX export has no
-/// model compiled in (see `models/README.md`), and an index served by its
-/// lexical half alone still answers — worse, measurably so, but it answers,
-/// and the alternative is a server that refuses to start. §10.5's numbers
-/// are the lexical column of the labelled set.
-///
-/// The tokenizer is read from the source tree, which is where this project
-/// is run from. A binary moved away from its checkout would need the path
-/// passed in; nothing does that yet, so nothing takes it.
 /// Open the reranker for this build, if it has one.
 ///
 /// `Ok(None)` on a build without the weights, which is the same bargain
@@ -136,12 +125,29 @@ pub fn open_reranker() -> Result<Option<Box<dyn man_index::rerank::Reranker>>> {
     }
     #[cfg(have_rerank_model)]
     {
-        let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("models/ms-marco-MiniLM-L-6-v2/tokenizer.json");
-        Ok(Some(Box::new(MiniLmCrossEncoder::new(&tokenizer)?)))
+        // Carried in the binary, for the reason [`open_semantic`] gives.
+        const TOKENIZER: &[u8] = include_bytes!("../models/ms-marco-MiniLM-L-6-v2/tokenizer.json");
+        Ok(Some(Box::new(MiniLmCrossEncoder::from_bytes(TOKENIZER)?)))
     }
 }
 
+/// Open the semantic half for an index directory, if this build has a model.
+///
+/// `Ok(None)` is not a failure: a build made without the ONNX export has no
+/// model compiled in (see `models/README.md`), and an index served by its
+/// lexical half alone still answers — worse, measurably so, but it answers,
+/// and the alternative is a server that refuses to start. §10.5's numbers
+/// are the lexical column of the labelled set.
+///
+/// The tokenizer is compiled in, beside the weights, so the binary carries
+/// everything it needs to encode. It used to be read at startup from a path
+/// fixed at build time — `CARGO_MANIFEST_DIR` joined with the model
+/// directory — on the reasoning that this project is run from its checkout.
+/// `cargo install` makes that false the moment the checkout moves or the
+/// build directory is cleaned up, and the failure is total and late: the
+/// weights are already linked in, so the binary is whole and exits on its
+/// first startup with `tokenizing failed: No such file or directory`, before
+/// it can serve a frame. Nothing passes a path in because nothing needs to.
 pub fn open_semantic(
     dir: &std::path::Path,
 ) -> Result<Option<Box<dyn man_index::semantic::SemanticIndex>>> {
@@ -152,9 +158,8 @@ pub fn open_semantic(
     }
     #[cfg(have_onnx_model)]
     {
-        let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("models/bge-small-en-v1.5/tokenizer.json");
-        let embedder = BgeSmall::new(&tokenizer)?;
+        const TOKENIZER: &[u8] = include_bytes!("../models/bge-small-en-v1.5/tokenizer.json");
+        let embedder = BgeSmall::from_bytes(TOKENIZER)?;
         let store = VectorStore::open(&dir.join("vectors"), embedder)?;
         Ok(Some(Box::new(store)))
     }

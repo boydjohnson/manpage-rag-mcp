@@ -166,3 +166,34 @@ fn batching_moves_a_vector_only_in_the_last_bits() {
         dot(&alone, &crowded)
     );
 }
+
+/// Does the tokenizer the binary carries encode as the file beside the
+/// weights?
+///
+/// An installed binary has no checkout to read `tokenizer.json` from, so
+/// [`BgeSmall::from_bytes`] on the compiled-in copy is what answers a query
+/// in production, and [`BgeSmall::new`] on the path is what every other test
+/// here measures. If those two ever stop being the same tokenizer, the
+/// numbers in DESIGN.md describe a model the server does not run.
+///
+/// Compared exactly rather than to a tolerance. Two instances of one model
+/// in one process over one input go through the same kernels in the same
+/// order, so agreement is bit for bit or the inputs differ — and a tolerance
+/// here would pass a tokenizer that merely resembled the one on disk, which
+/// is the failure worth catching.
+#[test]
+fn the_carried_tokenizer_encodes_as_the_one_beside_the_weights() {
+    const CARRIED: &[u8] = include_bytes!("../models/bge-small-en-v1.5/tokenizer.json");
+
+    let from_path = embedder();
+    let from_bytes = BgeSmall::from_bytes(CARRIED).expect("the compiled-in tokenizer parses");
+
+    for text in [CHMOD, LIMIT_RATE, EXIT, LS] {
+        let path = from_path.embed_query(text).expect("the file's tokenizer");
+        let bytes = from_bytes.embed_query(text).expect("the carried tokenizer");
+        assert_eq!(
+            path, bytes,
+            "the carried tokenizer encoded a passage differently from the one on disk: {text:?}"
+        );
+    }
+}
