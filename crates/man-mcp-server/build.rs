@@ -13,29 +13,46 @@
 //!
 //! Imprecision worth knowing: cargo decides when to re-run this script, so
 //! the `-dirty` marker can go stale where `HEAD` has not moved. The commit
-//! cannot, which is why the commit is what the id leads with. A checkout
-//! without git, or a build from a packaged source tree, reports `unknown`
-//! rather than guessing.
+//! is held in place by the `rerun-if-changed` paths below, which is why the
+//! id is built around it. A checkout without git, or a build from a
+//! packaged source tree, reports `unknown` rather than guessing.
 
 use std::process::Command;
 
 fn main() {
     // Enough to catch a commit, a branch switch and a staged change.
-    for path in ["../../.git/HEAD", "../../.git/index"] {
-        if std::path::Path::new(path).exists() {
-            println!("cargo::rerun-if-changed={path}");
-        }
+    //
+    // These paths are asked of git rather than spelled `../../.git/HEAD`,
+    // because that spelling is only right in a primary checkout. In a
+    // linked worktree `.git` is a *file* naming the real directory
+    // elsewhere, so both literal paths were missing, the `exists()` guard
+    // below skipped them, and this script declared no dependency at all:
+    // cargo then had no reason to re-run it and the stamped *commit* could
+    // outlive `HEAD` too, which is the one thing §20.2 promised it could
+    // not. `--git-path` resolves a worktree, a submodule and `GIT_DIR`
+    // alike.
+    watch("HEAD");
+    // Watching `index` is what catches a staged change, and it has a cost
+    // measured here: `git status` and `git diff` rewrite the index when they
+    // refresh its stat cache, and this script's own `git status` below is
+    // one of them. So the first build after any edit re-runs this script and
+    // relinks the crate once; builds after that are fresh in under a second,
+    // which was checked rather than assumed. The commit does not depend on
+    // this line — `HEAD` and the ref below carry that — so what it buys is
+    // freshness for `-dirty`, the half §20.2 already calls unreliable.
+    watch("index");
+
+    // A commit on a branch leaves `HEAD` alone — it still reads
+    // `ref: refs/heads/…` — and moves the file that ref names, so watch
+    // that as well. A ref that has been packed away has no file to watch
+    // and is skipped; `index` moves on commit, which is what carries that
+    // case.
+    if let Some(head_ref) = git(&["symbolic-ref", "-q", "HEAD"]) {
+        watch(&head_ref);
     }
 
-    let git = |args: &[&str]| -> Option<String> {
-        let out = Command::new("git").args(args).output().ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    };
-
     let build = match git(&["rev-parse", "--short=12", "HEAD"]) {
-        Some(commit) if !commit.is_empty() => {
+        Some(commit) => {
             let dirty = git(&["status", "--porcelain"]).is_some_and(|out| !out.is_empty());
             if dirty {
                 format!("{commit}-dirty")
@@ -43,7 +60,31 @@ fn main() {
                 commit
             }
         }
-        _ => "unknown".to_string(),
+        None => "unknown".to_string(),
     };
     println!("cargo::rustc-env=MAN_RAG_BUILD={build}");
+}
+
+/// Ask cargo to re-run this script when one of git's own files moves.
+///
+/// Silent where git cannot resolve the path or nothing is there: a missing
+/// `rerun-if-changed` path reads to cargo as perpetually changed, which
+/// would rebuild the crate on every invocation.
+fn watch(path: &str) {
+    if let Some(resolved) = git(&["rev-parse", "--git-path", path])
+        && std::path::Path::new(&resolved).exists()
+    {
+        println!("cargo::rerun-if-changed={resolved}");
+    }
+}
+
+/// Run git and take its stdout, or `None` if there was no git to ask, it
+/// failed, or it said nothing.
+fn git(args: &[&str]) -> Option<String> {
+    let out = Command::new("git").args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!said.is_empty()).then_some(said)
 }
