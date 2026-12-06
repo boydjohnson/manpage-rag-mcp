@@ -15,7 +15,7 @@ crates/
   manpage-parser/      roff/mdoc -> structured ManPage & ManSectionChunk   [implemented]
   manpage-index/       BM25 + SQLite + rank fusion                         [implemented]
   manpage-embed/       bge-small-en-v1.5 via burn-onnx + arroy vectors    [implemented]
-  manpage-mcp-server/  rmcp server binary (stdio + optional HTTP)          [not started]
+  manpage-mcp-server/  rmcp server binary (stdio + optional HTTP)          [implemented]
 ```
 
 Building needs a C toolchain: `manpage-parser` depends on `libmandoc-rs`, which
@@ -73,7 +73,7 @@ semantic result lists are fused by rank, so attaching a vector retriever later
 changes no call sites.
 
 ```rust
-let mut index = manpage_index::ManIndex::open("~/.cache/man-rag")?;
+let mut index = manpage_index::ManIndex::open("~/.cache/manpage-rag")?;
 index.reindex(&[], false, &mut |done, total| eprintln!("{done}/{total}"))?;
 
 for hit in index.search(&SearchRequest::new("throttle bandwidth per transfer"))? {
@@ -98,6 +98,58 @@ cargo run --release -p manpage-index --example build -- /tmp/manpage-index --que
 ```bash
 cargo run --release -p manpage-index --example build -- /tmp/manpage-index --flag tar:--strip-components
 ```
+
+## manpage-mcp-server
+
+An MCP server over stdio. It publishes eight tools: `search_man`,
+`get_man_section`, `lookup_flag`, `get_see_also`, `list_environments`,
+`register_environment`, `forget_environment` and `reindex_man_pages`. With
+`--read-only` it publishes the five that only read, withholding the three
+that write; the index is never written without an explicit call either way.
+
+### Install
+
+From a checkout:
+
+```bash
+cargo install --path crates/manpage-mcp-server
+```
+
+Or take a release archive — `manpage-mcp-server-<version>-<target>.tar.gz`
+for `aarch64-apple-darwin`, `x86_64-apple-darwin` or
+`x86_64-unknown-linux-gnu`. Each carries the binary, the encoder's
+`config.json` files and a `NOTICE`; verify it against the published
+`.sha256` before unpacking.
+
+### Point a client at it
+
+```json
+{
+  "mcpServers": {
+    "manpage-rag": {
+      "command": "manpage-mcp-server",
+      "args": ["--read-only"]
+    }
+  }
+}
+```
+
+The index directory defaults to `<data dir>/manpage-rag` — on macOS
+`~/Library/Application Support`, elsewhere `$XDG_DATA_HOME` or
+`~/.local/share`. `--index <dir>` overrides it, and so does
+`$MANPAGE_RAG_INDEX`. A directory that does not exist is *created*, so a
+typo produces an empty index and a server that answers every query with
+nothing rather than an error; if you moved an index built before the
+`man-rag` → `manpage-rag` rename, the old name is used while the new one is
+absent and a line on stderr says so.
+
+Nothing is indexed until something indexes it. Call `reindex_man_pages` with
+no arguments, which walks this host's manual path and takes a few minutes,
+or build the index out of band with `manpage-index`'s example above. Every
+tool fails with the same instruction until then.
+
+Diagnostics go to stderr — stdout carries protocol frames and nothing else.
+`$MANPAGE_RAG_LOG` sets the filter and defaults to `warn`.
 
 ## Tests
 

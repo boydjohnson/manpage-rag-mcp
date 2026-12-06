@@ -13187,10 +13187,13 @@ archive, digest, upload — and the artifact holds up to inspection:
 * `models/bge-small-en-v1.5/1_Pooling/config.json` is in the tree, so
   CLAUDE.md's rule holds in the artifact a user receives and not only in a
   checkout.
-* `NOTICE` substituted both placeholders: "manpage-mcp-server main, built from
+* `NOTICE` substituted both placeholders: "man-mcp-server main, built from
   2ca279f35c8475b5c582da84dbe1e4bf2713be46". `main` because `GITHUB_REF_NAME`
   on a dispatch is the branch; a tag would put the tag there, which is the
-  case nobody has run.
+  case nobody has run. The binary carries the pre-rename name because that is
+  what the artifact says: the template at that commit reads `man-mcp-server
+  @VERSION@, built from @COMMIT@.`, and §56's pass briefly rewrote this
+  quotation of it (§56.6).
 * The binary names no `model.bpk` path and contains no `ms-marco` string.
 
 That last point is §47.5 reproduced on a different operating system, a
@@ -14372,7 +14375,10 @@ after this merges pays the two seconds once more.
   key. Pre-existing, found while counting what the rename touched, and left
   out of the rename so the diff stays mechanical. It is the one key a future
   substitution could drop with a green suite, which is the argument for
-  fixing it rather than noting it.
+  fixing it rather than noting it. **Settled by §57**, which gave the key two
+  assertions in `server.rs` and the function behind it its first direct
+  tests — so the argument was taken, by the session that found the gap rather
+  than the one that catalogued it.
 * **A client configured against `man-mcp-server` breaks.** The binary,
   `serverInfo.name` and the release asset names all move. Nothing in the repo
   can fix a config outside it; the README install section is where this has
@@ -14385,6 +14391,20 @@ after this merges pays the two seconds once more.
   substitution tool cannot tell a name from a name being discussed. It is
   documented as run-once-on-an-unrenamed-checkout and that is the whole
   guarantee.
+
+  That accounting was short by two, both found after #45 merged. The doc
+  comment on `index_from_env` read "The project was `manpage-rag` until §56
+  renamed it", which is backwards; and §52's verification list quoted a
+  release artifact's `NOTICE` as "manpage-mcp-server main, built from
+  2ca279f…" when the template at that commit reads `man-mcp-server
+  @VERSION@, built from @COMMIT@.` — a false quotation of a file that exists
+  and can be checked. The comment is the more instructive, because a
+  corrupted comment is invisible three ways at once: it compiles, it reads as
+  a fluent sentence about the right subject, and a grep for old names cannot
+  flag it, since the new name is exactly what is wrong there. Five casualties
+  sat in prose that discusses the rename, where one thinks to look; the sixth
+  was in code and the seventh was a quotation of generated output, and
+  neither was found by looking for them.
 * **A 741-substitution rename across 56 files adds no test, and that is
   correct rather than a gap.** The existing suite *is* the test for a rename:
   if a name moved on one side only, `cargo test --workspace --all-targets`
@@ -14874,3 +14894,257 @@ the assertion survived it.
   rename was coming. Nothing asks it about tool field names, error codes, or
   the `man://` URI grammar, all of which are equally published and equally
   reachable only through assertions somebody thought to write.
+
+## 58. The index directory moves, and the fallback is load-bearing rather than polite
+
+§56.4 held one name back from the rename: `<data dir>/man-rag`, the default
+index directory. The reason given was that renaming a literal orphans every
+index already on disk, and that the move should arrive with the thing that
+makes it safe. This is that commit. §58 rather than §57 because §57 was
+taken on a branch that had not yet merged — agreed between the two sessions
+before either pushed, and it has since merged as §57 with neither side
+renumbering. That is the second consecutive pair to cost nothing, which is
+§56.6's argument for automating the agreement rather than evidence that it
+needs no automating.
+
+### 58.1 What §49.6 asked for, and what `choose_native_strategy` gives
+
+§49.6's complaint was that `index_dir`'s third fallback was a macOS literal
+in a project CI compiles for Linux. The work item it named was "an OS-aware
+data directory. `$XDG_DATA_HOME` then …".
+
+`etcetera`'s native strategy is exactly that, and it was already in the
+lockfile at 0.11.0 through `cubecl-environment`, so this adds a direct
+dependency and no new resolution. It chooses `Apple` on macOS and iOS, `Xdg`
+elsewhere, `Windows` on Windows. `Apple::data_dir()` is
+`$HOME/Library/Application Support/`, so on this host the new path is the old
+one with a different last segment and nothing else moves. Linux gains
+`$XDG_DATA_HOME` or `~/.local/share` in place of a `Library` path that
+nothing there uses.
+
+The choice of *strategy* matters more than the choice of crate.
+`choose_base_strategy` would also compile and would also be OS-aware, and it
+would silently relocate the macOS index to `~/.local/share`, because its
+macOS arm is `Xdg` — the convention for CLI tools rather than GUI ones. That
+would turn a one-line fix into a second migration for every existing user.
+`choose_native_strategy` keeps the macOS path where it already is, which is
+the whole reason the native one is correct here.
+
+### 58.2 Why the fallback is necessary and not courtesy
+
+`ManIndex::open` begins with `create_dir_all`:
+
+```rust
+pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
+    let dir = dir.as_ref().to_path_buf();
+    std::fs::create_dir_all(&dir).map_err(…)?;
+```
+
+So a default that points somewhere nothing has been built does not fail. It
+*succeeds*, creates an empty index, and answers every query with nothing. A
+renamed binary with no fallback would therefore start cleanly on a machine
+holding a perfectly good 16,292-page index, report no error at any layer, and
+return empty results for every question — the shape §53.4 is about, and the
+most expensive version of it in this project so far, because §32 timed a full
+rebuild of that index at 5,015 s.
+
+This is worth stating because the fallback looks like politeness and is not.
+Had `open` returned `Err` on a missing directory, renaming the literal would
+have been a one-word change and a loud failure for anyone who had not
+migrated. The function's willingness to create what it cannot find is what
+makes the old name's presence the only available evidence that an index
+exists.
+
+### 58.3 The two arms test different things, deliberately
+
+```rust
+fn default_index_in(data: &Path) -> DefaultIndex {
+    let current = data.join("manpage-rag");
+    if !current.exists() {
+        let legacy = data.join("man-rag");
+        if legacy.is_dir() {
+            return DefaultIndex::Legacy { legacy, current };
+        }
+    }
+    DefaultIndex::Current(current)
+}
+```
+
+`current.exists()` and `legacy.is_dir()` are not the same predicate and the
+asymmetry is the design.
+
+The legacy arm asks `is_dir` because a *file* named `man-rag` is not an index
+and opening it as one would fail in a way that blames the wrong thing. The
+current arm asks `exists` because a file under the new name means something
+is wrong that falling back would hide: the user would get a working server
+pointed at the old index and no indication that the path they configured is
+occupied by a file. Failing on it says so.
+
+Six tests pin the matrix — neither name, legacy only, current only, both,
+a file under the old name, a file under the new one. They run in the `bins`
+target, which `ci.yml`'s no-weights job already covers, and they need no
+weights, no environment variables and no `$HOME`: `default_index_in` takes
+the data directory as an argument precisely so the decision can be tested
+without the process-global state that `etcetera` reads. The impure half is
+three lines and has no branches.
+
+### 58.4 `keyaudit` duplicates the rule rather than importing it
+
+`crates/manpage-embed/examples/keyaudit.rs` had the same macOS literal and
+needed the same fallback for the same reason — it opens the index through
+`ManIndex::open`, so a stale default audits an empty corpus and reports
+scores about nothing, which for an auditing tool is the worst available
+failure.
+
+It repeats the two-name check rather than calling the server's. An example in
+`manpage-embed` should not depend on the binary crate for two string joins,
+and the alternative — lifting the resolver into `manpage-index` so both can
+reach it — would put a policy about where *this application* keeps its data
+inside a library that has no opinion about that. The duplication is eight
+lines and a comment pointing at this section; the coupling would be
+permanent.
+
+### 58.5 `[not started]` was wrong for a long time
+
+`README.md:18` described `manpage-mcp-server/` as `[not started]`. The server
+has eight tools, a published schema, three release targets and an artifact
+that §50 extracted and handshook successfully. §49.8 recorded the line as a
+defect and the fix waited for something to put beside it.
+
+What goes beside it now: an install section with both routes, a client
+configuration stanza, the index default in all three platform forms, the
+`create_dir_all` hazard stated plainly so a typo's symptom is predictable,
+and the note that nothing is indexed until `reindex_man_pages` is called.
+That last is the question a new user hits first and the README never answered.
+
+### 58.6 A weights symlink turns the rename into silent test loss
+
+Found on another branch rebasing over §56, and recorded here because it is a
+property of the rename rather than of that branch.
+
+A worktree that reaches the weights through a gitignored symlink at
+`crates/man-embed/models/` keeps that symlink when the rename moves the
+tracked files, because git does not move what it does not track. Two things
+follow. The loud one: `crates/man-embed/` still exists, holding only the
+link, and `members = ["crates/*"]` globs it, so `cargo` refuses to load the
+workspace. The quiet one: `crates/manpage-embed/models/` has no weights,
+`have_onnx_model` and `have_rerank_model` go unset, and seventeen tests stop
+existing while the suite stays green.
+
+That is §56.6's ladder — 345 with weights, 328 without on the tree where
+those were counted — happening on a developer machine, reported as success.
+It was caught only because the glob failed first. With an explicit member
+list there would have been no loud failure at all.
+
+Both rungs have since been measured rather than derived. #46's no-weights job
+reported 660, two halves of 330, decomposing as 23 + 6 + 9 + 2 + 100 + 60 + 2
++ 49 + 64 + 15 — the new 2 being `manpage-mcp-server`'s lib — which confirms
+the 328 arithmetic on the tree it was taken from. The same job settles the
+suite-count question too: it runs both invocations for an identical total, so
+`--all-targets`'s 27 targets and plain `cargo test`'s 17 differ by fourteen
+example targets reporting nothing against four doc-test targets, and not by
+anything that runs. One caution if this ladder is cited again: cite the rungs,
+not the jobs. The `with-weights` job runs `cargo test -p manpage-embed
+--tests` and not the workspace, so no job produces a with-weights workspace
+total at all.
+
+The script cannot help with this: the symlinks are gitignored, so they are
+invisible to a pass over tracked files, and their targets are correct. The
+only defence is the count. `cargo test -p manpage-embed --test embed --
+--list` is that check by hand, and 7 and 9 are the numbers that mean the
+weights are where `build.rs` looks.
+
+**This cannot reach `main`, and the first draft of this subsection implied it
+could.** §53's two guard steps assert the invariant in both directions off
+one command: the no-weights job fails if either suite reports a test, the
+`with-weights` job fails if either reports none. A pushed branch whose
+weights are at the pre-rename path fails the second one. So the defect is a
+developer-machine defect and that is the whole of it — a smaller claim than
+"silent test loss" and the true one.
+
+The correction is worth more than the finding. The guard's own comment gives
+the reason in nearly the words two sessions reached independently — an empty
+suite and a passing suite are indistinguishable in a green check — and it
+declines the tempting fix, using `-eq 0` rather than `-ne 7` and `-ne 9`,
+citing §49.9.4 on pinned counts failing on growth instead of on a mistake. It
+also explains why the local command cannot be made equivalent: what needs
+asserting is that a suite the `cfg` deleted was *meant* to be there, and the
+surviving code cannot know that. CI knows because the weights arrive by
+script and their absence is therefore a fact about the job, not about the
+checkout.
+
+The same branch then produced a third instance with nothing to do with the
+rename, which is what makes the shape worth naming. Its merge was committed
+with a hand-fixed file still unstaged: `git add` had taken the two conflicted
+paths and nothing else, so the commit carried the auto-merged version that
+does not compile, while every gate had run against the working tree, which
+did. A green suite of 348 would have certified a commit it never built. It
+was caught by `git status` printing one ` M` line afterwards, not by anything
+looking for it.
+
+Three instances, one shape: something true is reported about a tree that is
+not the tree in question, and the report is a success. A symlink makes the
+tested tree smaller than the named one; an unstaged fix makes the tested tree
+newer than the committed one; `create_dir_all` makes the opened directory
+emptier than the configured one. The question that catches two of the three
+costs nothing to ask — *which tree did this number come from* — and it is
+worth stating its limit rather than letting it look general: it is a check on
+a *reported* figure, so it catches a wrong tree behind a right number and is
+silent where there is no number at all. The index case has no report. A query
+that returns nothing produces no count whose provenance could be doubted,
+which is why §58.2 needs a fallback in code and not a habit.
+
+### 58.6.1 The recovery, because the obvious reflex destroys the weights
+
+A third session met the same husk as a plain directory rather than a symlink:
+it had fetched the weights before §56 merged, so `crates/man-embed/models/`
+held 127 MiB that the rename could not move, and `crates/man-embed/` survived
+as a directory with no `Cargo.toml`. The glob then makes every `cargo`
+invocation fail before doing anything — `fmt`, `clippy` and `test` alike —
+with `failed to load manifest for workspace member …/crates/man-embed`,
+naming a member nobody added. It reads like a corrupt checkout.
+
+The reflex that error invites is to delete the directory it names, which
+throws the weights away and costs a 127 MiB re-fetch. The fix is a move:
+
+```bash
+mv crates/man-embed/models/* crates/manpage-embed/models/
+rmdir crates/man-embed/models crates/man-embed
+```
+
+That is where a fresh fetch would have put them — `scripts/fetch-models.sh`
+line 30 defaults `MODELS_DIR` to `crates/manpage-embed/models`, and
+`.gitignore:5` ignores exactly that path — and the glob carries
+`1_Pooling/config.json` with the rest, which CLAUDE.md requires to stay
+beside the weights. `scripts/fetch-models.sh --check` then verifies every
+byte without fetching, and 7 and 9 from the gated suites confirm `build.rs`
+can see them.
+
+§56.2's argument against renaming the index directory was that it would
+orphan what is already on disk. The weights are the same argument with a
+different ending: they orphan noisily instead of silently, which is the only
+reason this one was cheap.
+
+### 58.7 Not settled
+
+* **Nothing migrates the directory.** The fallback reads the old name; it
+  does not move it, and it prints the same line on every start until the user
+  acts. A `--migrate` flag or a one-time rename was considered and declined:
+  this server's whole contract is that it does not write the index without
+  being asked, and moving 1.3 GB on startup because a default changed is a
+  larger decision than the one being made here. The cost is a stderr line
+  that never stops.
+* **The legacy arm has no expiry.** It says "this fallback will stop being
+  checked" and nothing enforces that. The honest version is that it will be
+  removed when someone remembers, which for a project with no released
+  binary and therefore no users is a cost of zero and an obligation of zero.
+  Worth a decision at `v0.1.0` rather than drifting.
+* **`choose_native_strategy` is untested on Windows and Linux here.** The
+  macOS arm is verified by this host and the resolver's six tests are
+  platform-independent, but the claim that `Xdg::data_dir()` is
+  `$XDG_DATA_HOME` or `~/.local/share` is read from `etcetera`'s source
+  rather than measured. CI compiles for Linux and does not run the server, so
+  nothing in this repository executes the Linux arm.
+* **The README's install section names three targets and tests none of
+  them.** §50 handshook the `aarch64-apple-darwin` artifact; the other two
+  have been built and never run. The section describes them as equals.

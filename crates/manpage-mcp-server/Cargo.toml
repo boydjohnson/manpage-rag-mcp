@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+etcetera.workspace = true
 manpage-embed = { version = "0.1.0", path = "../manpage-embed", default-features = false }
 manpage-index = { version = "0.1.0", path = "../manpage-index" }
 manpage-parser = { version = "0.1.0", path = "../manpage-parser" }
