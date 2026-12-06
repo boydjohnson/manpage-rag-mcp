@@ -38,7 +38,7 @@
 # aarch64-unknown-linux-gnu does not; the first dry run failed there with
 # eleven `instruction requires: fullfp16`. `-C target-feature=+fp16` compiles
 # it and raises the floor to ARMv8.2-A, which would SIGILL on a Cortex-A72.
-# DESIGN.md §49.3 has the measurement and the decision not to ship that.
+# DESIGN.md §50.3 has the measurement and the decision not to ship that.
 
 name: Release
 
@@ -74,10 +74,10 @@ jobs:
       matrix:
         include:
           # Both macOS assets are built on one arm64 runner: `macos-14` is not
-          # a configuration this repository can run (DESIGN.md §49.2), and
+          # a configuration this repository can run (DESIGN.md §50.2), and
           # `macos-latest` is the only label GitHub guarantees resolves. The
           # x86_64 leg therefore cross-compiles, which the macOS SDK supports
-          # and which produced a verified x86_64 asset (DESIGN.md §49.7).
+          # and which produced a verified x86_64 asset (DESIGN.md §50.7).
           - target: aarch64-apple-darwin
             runner: macos-latest
             features: metal
@@ -138,7 +138,7 @@ jobs:
           # the slash in the second one made `tar -czf "dist/$name.tar.gz"`
           # write into a subdirectory, so `dist/*.tar.gz` matched nothing and
           # the upload failed with the archive sitting on disk one level down.
-          # An artifact name cannot hold a slash either. DESIGN.md §49.6.
+          # An artifact name cannot hold a slash either. DESIGN.md §50.6.
           version="${GITHUB_REF_NAME:-dev}"
           version="${version//\//-}"
           name="man-mcp-server-${version}-${{ matrix.target }}"

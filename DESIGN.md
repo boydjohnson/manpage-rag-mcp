@@ -1505,6 +1505,20 @@ What makes it trustworthy is that it moves with the thing it is a proxy for:
 | ×4 (shipped) | **0.962** | 0.760 | 77.0% | 0.587 |
 | ×8 | 0.979 | 0.860 | 77.0% | 0.589 |
 
+> **§49.9.6 reran this grid on the current store and the monotonicity is
+> gone.** Recall@6 is 82.4% at ×1, ×2, ×4 and ×8 — the same 61 cases, not
+> just the same count — the paraphrase set does not move at all, and MRR
+> *falls* as the budget widens, 0.644 → 0.630. The probe mean still rises,
+> 0.841 → 0.939, so the proxy moves and the thing it proxies for does not.
+> Either it stopped tracking when the corpus reached 16,292 pages, which
+> would leave the shipped ×4 unjustified and 46% slower for nothing, or
+> recall@6 was always too coarse to see what it sees. **§49.9.7 settles it
+> against the proxy:** recall@20 is 89.2% at all four budgets too, and the
+> paraphrase set is flat in every cell, so the window was never the problem.
+> Across a worst probe spanning 0.180 to 0.840 these 112 questions are
+> answered identically. The grid above moved when it was taken; it does not
+> move now, and the shipped ×4 rests on nothing currently measured.
+
 Four configurations, monotone in both columns, on a corpus where the labelled
 set independently agrees. That is the whole claim: not that 0.962 is good,
 but that a drop in it means a drop in answers.
@@ -4202,12 +4216,24 @@ somebody writing the question *from the page* would reach for. Five intents
 were reworded, two of their replacements were caught in turn (`swap` with
 sed(1), `carry` with wget(1)) and reworded again, and the set now has none.
 
+> **§49.9.4 reran this and the set has one.** Not because a case changed:
+> the 2026-12-04 addition of `screen(1)` to "keep something running after
+> the terminal that started it closes" widened that case's key, the audit
+> scores overlap against whichever accepted page shares the most words, and
+> `screen(1)` carries "closes" at 0.12%. "The set now has none" has been
+> false since that label fix landed. The audit is a report nobody is
+> required to run, which is the finding.
+
 The threshold flags cases for a person to reread. It is not a filter the set
 is built by, and nothing was reworded to make a retriever look better: a
 case BM25 already ranks is marked `LEX` in the audit and **kept**, because
 dropping it would tilt the set toward flattering the semantic half.
 
 ### 15.2 What the two sets look like side by side
+
+> **None of the four moving columns reproduces; §49.9.4 is the rerun.**
+> 53% → 56%, 0 → 1, 3 → 10, 36 → 38. The two top-six columns moved with the
+> corpus, which is expected. The zero did not.
 
 | | cases | mean word overlap | sharing a word in <0.2% of pages | in BM25's own top 6 |
 | --- | --- | --- | --- | --- |
@@ -8659,6 +8685,17 @@ and §34 forced:
 | labelled MRR | 0.627 | 0.621 | **0.627** |
 | paraphrase | 55.3%, 0.320 | 55.3%, 0.320 | 55.3%, 0.320 |
 
+> **§49.9.5 reruns the first and third columns' surviving configuration and
+> gets the recalls exactly and the MRRs as 0.630 and 0.321.** Both recall
+> figures reproduce to the case; neither MRR does, and an outside tester
+> read 0.630 and 0.321 too. The discrepancy is not the label edit of
+> §49.9.3, which is neutral in all eight cells. **§49.9.6
+> resolves it:** the store these columns were measured on no longer exists —
+> it was a `cp -Rc` clone, and the live index matches none of the three on
+> trees, `next_id` or repeat count — and MRR at three decimals is a property
+> of the forest, which the ANN budget alone moves by 0.014 while recall@6
+> holds at 61/74.
+
 ### 36.1 The two cases come back exactly
 
 Not approximately: 61 of 74 again, and an MRR of 0.627 against 0.627 to three
@@ -12130,9 +12167,940 @@ disagree.
   was pinned, never that the pin is current. Whether that wants a periodic
   check or is simply the point of pinning is unanswered.
 
-## 49. The first dry run: the risk was not where §48.7 put it
+## 49. Two reviews from outside, of which the top-ranked half had already landed and four findings are work nobody here had written down
 
-### 49.1 What was driven
+Two testers drove the built server without sight of this document —
+`CRITIQUE.md` and `critique2.md` — and between them ranked seven things
+highest. Four of those seven are answered by sections that landed in the
+days between their runs and this one, which is the first thing to establish,
+because a finding against a commit that no longer exists is not work. The
+other three are, and a fourth that neither tester ranked at all is the most
+expensive thing in here.
+
+The part worth reading is §49.4, where both retrievers turn out to discard
+the thing that matched at the same line for the same reason, and §49.9.1,
+where a reviewer's query differs from a case in `cases.txt` by one word, the
+word turns out to be the whole of the difference, and the filter that was
+never sent recovers it.
+
+### 49.1 What each tester could see, which decides what each finding is worth
+
+| | `CRITIQUE.md` | `critique2.md` |
+| --- | --- | --- |
+| commit | `cffbd75` | `127020487cad` (§44, `1270204`) |
+| build | lexical-only, third attempt | installed `arm64`, full hybrid |
+| encoder | **never initialized** | loaded |
+| reranker | never initialized | loaded |
+| index | copy, 16,292 pages | live, 16,292 pages, 1.3 GB |
+| retrieval mode in effect | `lexical` | `hybrid` |
+
+That table is the whole of why the two reviews disagree about search
+quality, and it is not a fact either tester could read off the server it was
+driving: `cffbd75` predates `derive_retrieval` — §42 landed it in `2b3dd48`,
+the next day — so `CRITIQUE.md`'s server had no `retrieval` field to
+report. Its §5 complaint that `man://index/stats` named the BGE model and a
+semantic recall while nothing semantic was running is therefore exactly
+right about `cffbd75` and exactly the defect §38.6 filed and §41 and §42
+built the fix for. It wants no work; it wants a rerun.
+
+`critique2.md` had that fix, and had neither §45 nor §46: its §2, the
+schemas carrying "§26.5" and the history of prior defects, is what §45
+split and §46 withheld three tools' worth of, both landing after
+`1270204`. So of the seven top-ranked findings, four — the administrative
+tool surface, the historical-versus-active models, the provenance narrative
+in the published descriptions, and `--read-only` as a four- or five-tool
+server — are answered, and one of them was answered twice (§46.6).
+
+### 49.2 The reproduction nobody asked for, and the third instrument
+
+`critique2.md` ran the bundled evaluator and reported 82.4% recall@6 with
+MRR 0.630 on the curated set and 55.3% with 0.321 on the paraphrase set.
+§32.4 and §36 record 82.4% (61/74) at 0.627 and 55.3% (21/38) at 0.320. To
+the case and to two decimals, from outside, on a tree this document did not
+prepare. §10.4 and §15 both say in so many words that the sets cannot
+establish the system is good; what they had never had is somebody else
+getting the same number out of them, and that is now on record.
+
+> **§49.9.5 ran it here, and the outside reading was the accurate one.** Both
+> recalls reproduce to the case. Both MRRs come back as `critique2.md`'s
+> 0.630 and 0.321, not as §36's 0.627 and 0.320, with and without §49.9.3's
+> label edit. So this paragraph has it backwards: the agreement is to three
+> decimals, and it is `DESIGN.md` that disagrees. §49.9.6 says why: both the
+> reviewer and this run read the live store, and §36 read a clone that has
+> since been deleted.
+
+The schema figures do the opposite, and usefully. Three readings of the two
+frames a client is handed before it asks anything:
+
+| | `initialize` instructions | `tools/list` |
+| --- | --- | --- |
+| §46.6, base `1270204` | — | 32,658 |
+| §46.5, base `7e899d3` | 5,859 | 27,244 |
+| `critique2.md`, `1270204` | **5,859** | **32,302** |
+| `CRITIQUE.md`, `cffbd75` | 3,354 | ~27,600 |
+
+The instructions agree to the character across two instruments and two
+commits. The listing does not: 32,302 against 32,658 on the same commit,
+356 apart. §46.5 had already found two of this project's own walkers
+disagreeing about that frame and declined to settle which was right; a third
+instrument, written by somebody else, lands between them and makes the
+question harder to keep deferring. The work is one probe that serializes the
+frame rmcp actually writes and counts *that*, with every other reading
+retired rather than reconciled.
+
+### 49.3 A reindex holds the lock for hours, and the token that would stop it is already in the argument list
+
+`Index::with` and `Index::with_progress` both take the one mutex inside the
+blocking closure and hold it until the closure returns
+(`crates/man-mcp-server/src/index.rs`). For a search that is microseconds of
+contention and the deliberate ceiling the module doc defends. For
+`reindex_man_pages` it is the whole pass: §3.7.3 measured 7,447s building
+this corpus with embeddings and §9.5.3's build took 6,573s, so a forced
+rebuild is a two-hour window in which every `search_man`, every
+`lookup_flag` and every read of `man://index/stats` blocks on a lock it
+cannot see and was never told about. `critique2.md` ranked this first and is
+right to.
+
+Three things are true and none of them helps:
+
+* The walk is on `spawn_blocking`, so the server keeps reading stdin and
+  answering pings — which the module doc correctly claims and which is why
+  this is not a hang.
+* `Progress::tick` is called per unit of work, so there is already a
+  callback threaded through parsing, chunking and embedding at the right
+  granularity for a cooperative check.
+* `reindex_man_pages` takes `context: RequestContext<RoleServer>` and reads
+  `context.meta` and `context.peer` from it. `context.ct` is a
+  `CancellationToken` that rmcp cancels on `notifications/cancelled`
+  (`rmcp` 3.12.1, `src/service.rs:1278`). Nothing in this server reads it,
+  anywhere.
+
+So the mechanism is in hand and unused, and the smallest honest change is
+`ManIndex::reindex`'s reporter returning `ControlFlow` instead of `()`, with
+the check in front of the 500 ms throttle rather than behind it — a tick
+that is throttled away must still be allowed to stop the pass. What that
+buys is a cancelled reindex, not a concurrent one: a client that drops the
+request gets its lock back in one unit of work instead of two hours. The
+larger change `critique2.md` also proposes — build a replacement index
+beside the live one and swap — is a different and much bigger thing, and
+§38.1's `cp -Rc` of the live index is the reason to think it is the right
+one eventually.
+
+### 49.4 Both retrievers know which passage matched and both throw it away, one line apart
+
+`CRITIQUE.md`'s §4 reports the workflow that fails: `search_man` finds
+`tar(1)` `OPTIONS`, the snippet is about absolute pathnames rather than
+about stripping path components, and `resources/read` on the `chunk_uri`
+returns the opening of a ~25,800-character section. It proposes returning
+the matching passage as a first-class, independently addressable result.
+That is new work, and reading the code makes it sharper than the review
+could: **the passage is known, and it is discarded on purpose.**
+
+* Semantic. `crates/man-embed/src/store.rs`, in the query loop:
+  `self.owner.get(&rtxn, &item)?` maps the arroy item — the passage, a
+  `u32` — to its chunk id, pushes a `SemanticHit { chunk_id, score }`, and
+  drops `item`. `SemanticHit` has two fields and neither is the passage
+  (`crates/man-index/src/semantic.rs:26`).
+* Lexical. `crates/man-index/src/lexical.rs`: a chunk is one document plus
+  one per flag entry, and the collapse is "keep each chunk's best-scoring
+  document and drop the rest". When a flag entry is what scored, the hit
+  returned is its chunk.
+
+One reason, stated in both places: the chunk is the id space fusion
+compares. `passage.rs`'s own header says a chunk is the wrong unit to embed
+and gives `tar(1)`'s `OPTIONS` — 25 KB, 127 flags — as the example, so the
+finer granularity exists, at a 900-character window with 150 of overlap.
+It exists for the embedder and has never been visible to a caller.
+
+Making it visible is a store change, not a response change, and that is the
+part to cost before starting: the `owner` database maps passage id to chunk
+id and nothing records *where in the chunk* the passage begins. No offset is
+stored anywhere. So the work is an offset beside the owner entry, a passage
+id carried through `SemanticHit` and fusion, a snippet cut from the passage
+that actually scored instead of from the chunk body around the lexical
+terms, and a URI that addresses it — which is a fourth thing §27 and §29
+will both have an opinion about, since §29 is the section about a URI that
+was readable and not injective. A reindex is required either way; §34 and
+§35 are what a format change to this store costs.
+
+The lexical half of this is cheaper and separable: the flag-entry document
+that scored is already in hand at the collapse, and `lookup_flag` already
+formats exactly that unit well. `CRITIQUE.md`'s other suggestion — detect a
+command-plus-flag query in `search_man` and route or boost it — is the same
+finding seen from the front, and worth doing only after the collapse stops
+discarding the entry, because until then there is nothing better to promote.
+
+### 49.5 §44's lesson has two more instances, and the worse one cannot return an error
+
+§44.2 wrote the general form of this and closed one case: "The graceful
+path existed for a model that was never compiled in, not for one compiled
+in whose tokenizer went missing." `open_semantic` has two remaining `?`s,
+and `CRITIQUE.md` hit both, independently, in its §1 and §2, without
+knowing §44 existed.
+
+* `VectorStore::open(&dir.join("vectors"), embedder)?` — the LMDB open. A
+  permission error on the environment is an `Err` out of `Index::open` and
+  out of `main`, so the process exits before serving a frame, on an index
+  whose lexical half is intact and whose 16,292 pages `CRITIQUE.md` went on
+  to search once it had built a binary with no weights at all.
+* `BgeSmall::from_bytes` → `with_tokenizer`, where the device is acquired
+  by `Device::default()` for its value, with nowhere to put an `Err`
+  (`crates/man-embed/src/bge.rs:70`). A wgpu adapter that cannot be
+  acquired does not produce an error for anyone to degrade on; it panics
+  behind a call whose signature cannot say so. `CRITIQUE.md`'s Metal build
+  failed here. The two embedders differ in signature without differing in
+  exposure: bge's `with_tokenizer` returns `Self` outright, minilm's
+  returns `Result<Self>` — but only for the truncation parameters it sets,
+  and it then calls the same infallible `Device::default()`
+  (`minilm.rs:88`), so the fallible signature buys nothing here.
+
+§47 changed the body of the second of these and left the hazard in it.
+`Model::default()` — the `from_file` with an absolute `OUT_DIR` baked in as
+a string — is now `Model::from_bytes` over weights `include_bytes!` put in
+the binary, so the failure §47.1 caught cannot recur. The generated
+`from_bytes` is still `-> Self` with a `panic!` inside it, and
+`Device::default()` is still called for its value one line above it. What
+§47 removed was the input that could go missing; what is left is the
+device, which embedding nothing makes acquirable.
+
+So the two instances are not one piece of work. The LMDB one is the shape
+§44 already fixed — turn a startup `Err` into `Ok(None)`, let §41.4's
+`retrieval: "lexical"` say so, and let §10.1's 47.8% against 65.2% be the
+cost — and it is small. The device one requires `with_tokenizer` to become
+fallible and `Device::default()` behind it to be replaced by something that
+reports, which `burn` may or may not offer; failing that the only honest
+options are a `catch_unwind` at the one call site, which this project has
+nowhere else and should not acquire lightly, or a probe that acquires a
+device before the model is built. Neither is designed, and the review's
+framing is the right one to design against: an MCP server that vanishes
+from a client is worse than one that answers less well and says so.
+
+### 49.6 The default index path is macOS-only, in a project that compiles for Linux in CI
+
+`crates/man-mcp-server/src/main.rs`, `index_dir`: `--index`, then
+`MAN_RAG_INDEX`, then `$HOME/Library/Application Support/man-rag`. The
+third is written out as a literal. CI's `gpu-backends` job compiles the
+`vulkan` backend on amd64 Linux (§9.4), §2 reads `MANPATH` and `manpath(1)`
+rather than assuming `/usr/share/man` precisely so the corpus is not
+Mac-shaped, and the fallback that decides where the index lands is the one
+place that still is. On Linux it produces a path under `$HOME` that nothing
+else on the machine uses.
+
+Work: an OS-aware data directory. `$XDG_DATA_HOME` then
+`$HOME/.local/share` on Linux, the existing path on macOS, and the known-good
+answer on Windows — which is `directories` or `etcetera` rather than three
+branches written here. One migration question comes with it and is the only
+interesting part: an existing Mac index sits at the current path, so the
+resolver has to keep returning it, which means the macOS answer is frozen by
+compatibility rather than chosen.
+
+### 49.7 Recorded and rejected: the `-32700` silence is rmcp's, deliberate, and has its own test
+
+`critique2.md`'s §5 reports that invalid JSON followed by a valid
+`initialize` produced no `-32700`, and worries a client waiting on the
+malformed request could hang. Both halves check out and the conclusion does
+not.
+
+`rmcp` 3.12.1's stdio receive loop
+(`src/transport/async_rw.rs`) classifies the deserialization error.
+`Category::Syntax` and `Category::Eof` are logged at debug and skipped, with
+the reason in the source: there is no message id to correlate a response to,
+replying to invalid data can start an error storm if the peer echoes it
+back, and the other official MCP SDKs do the same
+(`modelcontextprotocol/rust-sdk#938`). `Category::Data` — well-formed JSON
+of the wrong shape — *does* queue an Invalid Request response. There is an
+upstream test named `receive_ignores_parse_error` asserting the skip.
+
+The hang cannot happen for the case as described: bytes that do not parse
+carry no id, so a client has nothing outstanding to wait on. A client that
+sent well-formed JSON-RPC with an id and a bad shape gets an answer today.
+Nothing in this repository is the place to change this, and a custom
+transport to disagree with four SDKs and the spec's own reading is not
+work this server wants. Left standing, deliberately, in §28.6's sense.
+
+### 49.8 `README.md:18` says the server is not started
+
+```
+man-mcp-server/  rmcp server binary (stdio + optional HTTP)          [not started]
+```
+
+Eight tools, two resource templates, completions, progress notifications,
+48 tests in `server.rs` alone, and a `Status` table at the top of this file
+that has said **Implemented** for some time. The README also offers
+"optional HTTP", for which there is no code at all: `grep -rn
+"streamable_http\|StreamableHttp\|127.0.0.1" crates/` is empty, and §1 lists
+it as a design intention. And the file has a `## man-parser` section with a
+`### Try it`, a `## man-index` section with a `### Try it`, and nothing for
+the server — no install line, no MCP client configuration, no mention of
+`--read-only` or `MAN_RAG_INDEX`.
+
+Both reviews raised this and `CRITIQUE.md` scored distribution readiness
+5/10, which is the only score in either review that is about something
+outside the code. The work is small and the ordering matters: a README that
+describes installation will be read by someone running `cargo install`,
+which is the arrangement §44 found broken, so it is worth writing after
+§49.5 rather than before.
+
+### 49.9 Twelve queries, of which five land beside a case the set already holds, and one differs from one by a single word
+
+Between them the reviews offer twelve black-box queries as candidate
+regression cases. Four are `critique2.md`'s, run against the full hybrid
+index; eight are `CRITIQUE.md`'s, run lexically. The lexical eight say
+nothing new by themselves — §15.3 records the lexical half at 55.4% on the
+labelled set and 15.8% on the paraphrase set, so poor answers there are the
+measured expectation and not a finding — but they are still queries, and
+where one lands next to an existing case the comparison is worth having.
+
+> **§49.9.2 corrects the second row below.** `cases.txt:78` is a rank-2 hit
+> on current `main`; §3.7.9's table is the 24,077-page alias corpus of
+> §3.7.3 and does not describe this build. The row stood on a citation
+> rather than on a run, which is the thing §20 exists to forbid.
+
+| review query | nearest existing case | already recorded as |
+| --- | --- | --- |
+| show which process is listening on tcp port | `cases.txt:70` find out which program is using a port | **a miss** (§3.7.9, and still) |
+| recursively copy a directory preserving permissions | `cases.txt:78` copy a file and keep its timestamps | ~~a miss (§3.7.9)~~ — a hit, §49.9.2 |
+| replace text in place | `cases.txt:100` edit a file in place with a substitution | not recorded |
+| Resolve domain name to IP address | `cases.txt:135` resolve a hostname to an ip address | not recorded |
+| Prevent concurrent scripts using an advisory file lock | `paraphrases.txt:109`–`116`, six of them | not recorded |
+
+Two of `critique2.md`'s four looked, before they were run, like cases this
+document had already published as misses by name in §3.7.9's table of the
+ten prose misses, with the cosine bars and the exact ranks. One of the two
+is: row 70 is a recorded miss and still misses. The other is not, and
+§49.9.2 is where that came apart.
+
+Whatever is added goes through CLAUDE.md's rule — `man -w` for every target
+first, against this host's own manual, not against this index — and §15.1's
+audit afterwards, since a query lifted from a reviewer's prose has not been
+checked for sharing its target's distinctive words.
+
+#### 49.9.1 The fourth row, run: the word is `hostname`, and nothing else in the sentence
+
+`cases.txt:135` is "resolve a hostname to an ip address" with four accepted
+pages, and `CRITIQUE.md` asked "Resolve domain name to IP address" — one
+noun changed — and got `git-send-email(1)`. That was a lexical-only run on
+`cffbd75`, so it was not evidence against the hybrid configuration. It is
+now, because the experiment §49.9 asked for has been run.
+
+`man -w` first, as the rule requires: all four targets are installed —
+`getaddrinfo(3)` and `gethostbyname(3)` in the Xcode SDK tree, `host(1)` and
+`dig(1)` under `/usr/share/man`. The case is scored on this host, not
+skipped, and it has four chances to hit.
+
+Driven through the installed stdio server against the live index.
+`man://index/stats` reports `server_build: 819ebb7ca5bc` — `819ebb7`,
+current `main`, no `-dirty` — `retrieval: "hybrid"`, `rerank_model: null`,
+16,292 pages, 114,814 chunks, 224,085 vectors, arroy probe mean 93.9%. So
+this is the hybrid configuration without the cross-encoder, which is §25's
+conclusion as it ships. Four spellings, blind, and a fifth with the filter:
+
+| query | accepted page in the top 6 | rank |
+| --- | --- | --- |
+| `resolve a hostname to an ip address` — the case, verbatim | `gethostbyname(3)` | 5 |
+| `Resolve hostname to IP address` | `gethostbyname(3)` | 6 |
+| `resolve a domain name to an ip address` | none | **miss** |
+| `Resolve domain name to IP address` — `CRITIQUE.md`'s | none | **miss** |
+| `Resolve domain name to IP address`, `sections: ["1","3"]` | `getaddrinfo(3)` | 6 |
+
+**One word decides it.** Both spellings carrying "hostname" find an accepted
+page; both carrying "domain name" find none. Capitalization and the articles
+move the rank by one place and decide nothing — which is the control this
+needed, because `CRITIQUE.md`'s query changed three things at once and only
+one of them mattered. §12 therefore has its second instance, measured under
+hybrid rather than inferred from a lexical run.
+
+Three things temper it, and all three belong in the record:
+
+* **The case was never robust.** Rank 5 of 6 at its best. This is a
+  marginal hit falling one place off the end of the window, not a confident
+  answer collapsing, and §14's whole argument — that the scores cannot tell
+  you which is which — is why nothing in the response said so. The top hit
+  is `CURLOPT_RESOLVE(3)` in all five runs at a byte-identical 0.0516.
+* **`host(1)` and `dig(1)` never appear at all,** in any of the five runs,
+  though both are installed. The two commands somebody with this question
+  would actually reach for are absent, and the case only ever scores through
+  a C library function. That is a label-quality finding as much as a
+  retrieval one: four accepted pages, and in practice the case tests one.
+* **The filter rescues it,** at rank 6, with a *different* accepted page.
+  `sections: ["1","3"]` displaces the Postfix noise that the blind query
+  ranked third, fourth and fifth — `resolve_null_domain`,
+  `resolve_numeric_domain`, `trivial-rewrite(8)` — and `getaddrinfo(3)`
+  arrives. §16 and §17 said a filter is worth more than its cost and §19
+  found the one that was never sent; this is that result again, on a case
+  the blind query loses outright.
+
+The failure mode is legible in the misses themselves and is not a semantic
+failure. "domain" is a literal term in Postfix's configuration knobs, so the
+lexical half returns `resolve_null_domain (no)` and `resolve_numeric_domain
+(no)` on a strong two-word match, and the semantic half does not outvote
+them. The word "hostname" appears in `gethostbyname(3)`'s own DESCRIPTION
+("should point to a NUL-terminated hostname") and in `hostname(7)`, which is
+exactly the shared-distinctive-word dependency §15.1's audit exists to
+flag and §15.2 counts at 18 of the 74 labelled cases. Whether `cases.txt:135`
+is one of those 18 is not established here — that needs `eval --audit`, which
+was not run — but the measurement above is what it would look like if it is.
+
+`cases.txt:135` keeps its wording either way: §15.1's rule is that a case
+BM25 already ranks is kept rather than reworded, because dropping it would
+tilt the set toward flattering the semantic half. Whether the reviewer's
+wording should be *added* to `paraphrases.txt` is settled in §49.9.3, and
+the answer is no.
+
+#### 49.9.2 The other four rows, run: two more single-reword collapses, one case that misses either way, and one the reranker was not needed for
+
+Same instrument as §49.9.1 — installed stdio server, live index,
+`server_build: 819ebb7ca5bc`, `retrieval: "hybrid"`, `rerank_model: null`.
+Each row asked twice, blind: once in the existing case's own words, once in
+the reviewer's.
+
+| row | asked as | accepted page in the top 6 | rank |
+| --- | --- | --- | --- |
+| `cases.txt:70` | `find out which program is using a port` | none | **miss** |
+| | `show which process is listening on tcp port` | none | **miss** |
+| `cases.txt:78` | `copy a file and keep its timestamps` | `install(1)` | 2 |
+| | `recursively copy a directory preserving permissions` | none | **miss** |
+| `cases.txt:100` | `edit a file in place with a substitution` | `sed(1)` | 2 |
+| | `replace text in place` | none | **miss** |
+| `paraphrases.txt:109`–`116` | `Prevent concurrent scripts using an advisory file lock` | `flock(2)`, `fcntl(2)` at 5 | **1** |
+
+**Two more instances of §12, and both are sharper than §49.9.1's.** Rows 78
+and 100 hit at rank 2 in the set's own words and miss the window entirely in
+the reviewer's. §49.9.1's domain-name case went from rank 5 to a miss, which
+could be read as a marginal hit jittering off the end; a rank-2 hit becoming
+a miss cannot. So the §12 effect is now measured three times on current
+`main`, under hybrid, on three unrelated questions.
+
+**Row 70 misses both ways, so it is not a vocabulary finding at all.**
+`lsof(8)` and `netstat(1)` are absent from the top six for the case's wording
+and the reviewer's alike, and adding `sections: ["1","8"]` does not recover
+them — the filtered run returns `zshmodules(1)`, `createdb(1)`, `zshall(1)`,
+`snmpd(8)` and two more Postgres option lists. This is §3.7.9's recorded
+miss, still missing, and §49.9's table was right to call it a reproduction.
+It is also the one row where §49.9.1's filter result does **not** generalise:
+one filter rescued one case, and nothing about that was general.
+
+**Row 4 needed neither a reword nor a filter.** `CRITIQUE.md` scored
+"Prevent concurrent scripts using an advisory file lock" as Partial; under
+hybrid it is `flock(2)` `DESCRIPTION` at rank 1, with `fcntl(2)` at 5 and
+`flock(2)` `NAME` at 6. That assessment was a lexical-only artifact, and
+§15.3's 15.8%-against-26.3% split is the reason to have expected it. The
+six existing `paraphrases.txt` entries for this question already cover it
+and want nothing.
+
+**One correction to §49.9's own table.** It called `cases.txt:78` "a miss
+(§3.7.9)". That citation is to the 24,077-page alias corpus of §3.7.3, two
+corpora and many sections ago, and on current `main` the case hits at rank 2.
+§3.7.9's ten-prose-misses table is a record of that build and not of this
+one, and §49.9 should not have carried a row forward from it without
+re-running — which is §20's rule about attribution applied to this document's
+own numbers rather than to somebody else's.
+
+#### 49.9.3 Why none of the three reviewer queries can join `paraphrases.txt`, and the label defect found while trying
+
+§49.9 said the file "has five entries to gain". Reading the file's own rules
+rather than its cases, it has none, and that is the useful result of trying.
+
+Three independent gates, and the queries fail two of them:
+
+* **The five-word test.** `eval.rs`'s
+  `the_bundled_paraphrases_parse_and_are_not_in_the_other_set` asserts
+  `intent.split_whitespace().count() >= 5`, with the comment that anything
+  shorter "is a `cases.txt` entry that landed in the wrong file". "replace
+  text in place" is four words. Inadmissible as written, by a test, not by
+  an opinion.
+* **The vocabulary rule, which is the real one.** The file's header: every
+  intent is "phrased the way somebody who does *not* know the answer would
+  phrase it — in the words of the problem rather than the words of the
+  manual", and "a case that shares the page's distinctive vocabulary belongs
+  in `cases.txt` instead". The set already holds all three of these
+  questions, phrased to that standard, and the comment above each one names
+  the words it is avoiding:
+  * `turn a machine's name into the number the network uses` — "Does not say
+    resolve, DNS, lookup or hostname."
+  * `put one word in place of another everywhere in a file` — "Does not say
+    substitute, replace, sed or in-place."
+
+  "resolve a domain name to an ip address" says *resolve*. "replace text in
+  place" says *replace* and *in place*. "recursively copy a directory
+  preserving permissions" says *recursively*, *copy* and *preserving*, and
+  `cp(1)`'s own flags are documented as `-R` recursive and `-p` preserve.
+  All three are the manual's words. Adding them would not extend the
+  paraphrase instrument; it would contaminate it, and §15.2's "mean word
+  overlap 53%, zero cases sharing a distinctive word" is the number that
+  would stop being true.
+* **`cases.txt` is not available either.** It is the unfiltered baseline —
+  `a_bundled_filter_never_excludes_an_accepted_page` asserts every case in it
+  carries no filter, "so its numbers stay comparable with every earlier
+  section of DESIGN.md" — and its 74 is the denominator in §10, §15, §16,
+  §32, §34, §36 and §49.2. Three additions would silently restate every one
+  of those tables.
+
+So what these three queries are is a **third category this project has no
+file for**: wording that borrows the target page's own vocabulary and misses
+anyway. That is not what either set measures. `paraphrases.txt` measures
+disjoint vocabulary, `cases.txt` measures shared vocabulary and is frozen,
+and the interesting case — shared vocabulary that fails — currently has
+nowhere to live. §49.10 carries that as the open question it is.
+
+**The label defect.** Checking the candidates' targets turned up something
+that needs no new file. `cases.txt:78` is `copy a file and keep its
+timestamps = cp(1) rsync(1) install(1)`, and `gcp(1)` — Homebrew's GNU `cp`,
+`man -w` at `/opt/homebrew/share/man/man1/gcp.1`, documenting `-R, -r,
+--recursive` and `-p  same as --preserve=mode,ownership,timestamps` — is not
+in the key. The set's convention is to accept the GNU twin wherever it is
+installed, in five other places: `gchmod(1)` at `cases.txt:66` and `:67`,
+`gtimeout(1)` at `:75`, `grm(1)` at `:77`, `grealpath(1)` at `:145`, and
+`gdu(1)` at `paraphrases.txt:145`. So the omission is an inconsistency with
+the file's own rule, which is the same class of defect the 2026-12-04
+pooled-arm note describes: "A key that contradicts itself across two files
+is a defect whichever side is right."
+
+It also bites exactly here. `gcp(1)` is rank 3 for "recursively copy a
+directory preserving permissions" blind and rank 3 under `sections: ["1"]`,
+so the reviewer's query is a miss against the key as written and a hit at
+rank 3 against the key the convention implies. The fix is score-neutral for
+the published figures and can be reasoned rather than re-run: adding a page
+to an accepted set can only turn a miss into a hit, `cases.txt:78` already
+hits, and it hits at rank 2 via `install(1)` while `gcp(1)` is outside the
+window for that wording — so recall and MRR are both unchanged. §49.9.5
+measures that and finds it exact in all eight cells, and also finds that the
+MRR being held unchanged is 0.630 rather than the 0.627 this sentence
+originally named off §36.
+
+A second, smaller one, left alone: `ed(1)` is accepted for substitution at
+`paraphrases.txt:180` and not at `cases.txt:100`, so "replace text in place"
+— which returns `ed(1)` at rank 3 — is a miss or a hit depending on which
+file's key is used for a question both files ask. That is the 2026-12-04
+note's defect again, and unlike `gcp(1)` it is not obvious which side is
+right, so it is reported rather than fixed.
+
+#### 49.9.4 The audit run: §15.2's row does not reproduce, a label fix three weeks ago broke the property, and so did mine an hour ago
+
+§15.1 built `eval --audit` to stop the paraphrase set's defining claim from
+being an assertion. Run now, against the §49.9.1 clone, with the encoder
+built in — `cargo build --release -p man-embed --example eval
+--no-default-features --features metal`, 3m 58s:
+
+| | cases | mean word overlap | sharing a word in <0.2% of pages | in BM25's own top 6 |
+| --- | --- | --- | --- | --- |
+| `paraphrases.txt`, §15.2 | 38 | 53% | **0** | 3 |
+| `paraphrases.txt`, now | 38 | **56%** | **1** | **10** |
+| `cases.txt`, §15.2 | 74 | 77% | 18 | 36 |
+| `cases.txt`, now | 74 | **78%** | 18 | **38** |
+
+**Not one of §15.2's four moving columns reproduces.** Two of them are
+corpus growth and are uninteresting: BM25's own top six goes 3 → 10 and
+36 → 38 because the index is 16,292 pages now and was smaller then, and a
+lexical ranking changes when the population does. The one that matters is
+the zero.
+
+§15 says of the paraphrase set, in its own words, that the audit "exposed"
+borrowed wording, five intents were reworded, two replacements were caught
+and reworded again, "and the set now has none". It has one:
+
+```
+BORROWS LEX rarest "closes" in 0.12% of pages, 7/7 words shared  -> screen(1)
+        keep something running after the terminal that started it closes
+```
+
+That case did not change. Its *key* did. The 2026-12-04 pooled-arm note in
+`paraphrases.txt`'s own header records adding `screen(1)` and `tmux(1)` to
+it, for a reason this document still thinks is right — the labelled set
+already accepted both, so the same question had two different answer keys
+depending on which file it was asked from. But the audit measures overlap
+"against whichever accepted page shares the *most* words", so **widening a
+key can only raise measured overlap**, and `screen(1)`'s page carries
+"closes" where the previously-best target did not. A correct label fix
+falsified the audited property of the set, and §15's sentence has been wrong
+since the day it landed.
+
+**And then I did it again, in the commit before this paragraph.** The
+bundled run above reports 18 for `cases.txt` because `eval` compiles the
+sets in with `include_str!` and that binary predates §49.9.3's edit. Auditing
+two copies of the file with `--cases` isolates the change exactly:
+
+| `cases.txt` audited | mean overlap | sharing a word in <0.2% |
+| --- | --- | --- |
+| without `gcp(1)` | 78% | 18 |
+| with `gcp(1)`, as committed | 78% | **19** |
+
+```
+BORROWS     rarest "timestamps" in 0.15% of pages, 3/4 words shared  -> gcp(1)
+        copy a file and keep its timestamps
+```
+
+`gcp(1)` carries the literal string "timestamps" twice — `-p  same as
+--preserve=mode,ownership,timestamps` — and `cp(1)` carries it zero times,
+documenting the same behaviour as "modification time". The word is in 0.15%
+of pages, under the threshold. So `cases.txt:78` was a case whose intent
+shared no distinctive word with any accepted page, and adding the GNU twin
+the set's own convention requires made it one that does. One word, in one
+page, added for a reason that has nothing to do with vocabulary.
+
+The fix stays. The 2026-12-04 note's rule is the governing one — a key that
+contradicts itself across two files is a defect whichever side is right —
+and §15.1 is explicit that the threshold "flags cases for a person to reread.
+It is not a filter the set is built by". `cases.txt:78` is now flagged, which
+is the audit working. What is recorded here is the cost, because the previous
+instance of this was not recorded at all.
+
+**The structural finding is that the audited property has no test, and the
+obvious test cannot be written.** §15.1 describes a procedure a person runs
+and reads. Two in-convention label fixes, three weeks apart, have each
+silently moved its headline number, and in both cases the mechanism was
+identical and invisible in the diff: the diff shows a page *name* being
+added to a key, and the property it breaks is computed from that page's
+*text*, which is not in the diff and not in the repository. Nothing fails.
+
+The first draft of this subsection said an assertion on each set's borrowing
+count would have caught both "and would have cost one line". That is wrong,
+and checking it is how the useful version of the finding arrived.
+`eval::audit` takes a `&ManIndex` and needs it three times — `content_words`
+for the intent, `page_words` for each accepted page, and the share of the
+corpus carrying a word, which is the verdict itself. So the borrowing count
+is a joint function of the case files **and the corpus**, and the repository
+holds only the first. Three consequences, none of them one line:
+
+* It cannot live beside the five-word test. `man-index`'s own fixtures are
+  hand-built tempdir indexes of a few pages, and on a corpus that size the
+  0.2% threshold is unreachable in principle: a word in one of three pages
+  is 33%, and 0.2% needs at least five hundred. Asserting the real number
+  needs the real index, which no CI here builds — §9.4's `gpu-backends` job
+  compiles and does not run.
+* A hard-coded N fails on corpus growth rather than on a mistake.
+  "timestamps" at 0.15% is a fact about this host's 16,292 pages; a case can
+  cross the threshold in either direction with no edit to any file. §15.2's
+  other three columns moved exactly that way, 3 → 10 and 36 → 38, which this
+  subsection calls uninteresting two paragraphs above — and a test that
+  cries on the uninteresting movement is a test that gets deleted.
+* So what belongs under review is not an assertion but **the audit's output,
+  committed**: a table beside the sets giving, per case, the target measured
+  against, the rarest shared word and its share, stamped with the corpus
+  that produced it. That turns both breakages into lines in a diff, which is
+  the exact gap — the property moved and was not in the diff because it was
+  not in the repository. It is §49.2's prescription arriving in a second
+  place: one instrument, its output recorded, every other reading retired.
+
+§15.1's own argument was that a set claiming its queries avoid their
+targets' words "is worthless until 'share a word' means something
+checkable". It was made checkable, by a program, and then left to be checked
+by whoever remembered to run it.
+
+**On §49.9.3's own argument, the audit agrees, and by a margin.** The two
+reviewer candidates, scored as an external set beside two established
+`paraphrases.txt` entries as controls:
+
+| intent | rarest shared word | share of pages | words shared |
+| --- | --- | --- | --- |
+| `recursively copy a directory preserving permissions` | "recursively" | 0.24% | 4/5 → `gcp(1)` |
+| `resolve a domain name to an ip address` | "resolve" | 0.34% | **5/5** → `host(1)` |
+| `turn a machine's name into the number the network uses` — control | "machine" | 0.70% | 6/7 → `dig(1)` |
+| `put one word in place of another everywhere in a file` — control | "word" | 0.83% | 5/7 → `sed(1)` |
+
+Mean word overlap for the two candidates together is 84%, against the
+paraphrase set's 56% and close to `cases.txt`'s 78%. Their rarest shared
+words are two and three times rarer than the controls', and "resolve a
+domain name to an ip address" shares **every one of its content words** with
+`host(1)`. Neither trips the 0.2% flag, so this is not the threshold
+speaking; it is the two columns §15.1 says to read. §49.9.3's conclusion was
+reached from the file's header and is now measured: these are
+vocabulary-sharing queries, and `paraphrases.txt` is the wrong file for
+them.
+
+#### 49.9.5 The evaluator run: both recalls hold, `gcp(1)` is neutral in all eight cells, and §36's two MRRs are not what this tree produces
+
+§49.9.3 argued from one case that widening a key cannot unhit a case that
+already hits, and §49.10 carried that as reasoned rather than run. Run now.
+
+**The rebuild nearly made this measurement worthless, which is the first
+thing to record.** `eval` compiles both case files in with `include_str!`.
+The 3m 58s build of §49.9.4 was started before §49.9.3's edit and finished
+after it — binary at 10:38 against a `cases.txt` of 10:26 in the first
+attempt — so `cargo` compared mtimes, found the artifact newer than the
+source, and would have printed `Finished` without recompiling. The figures
+would have been the old key's, reported as the new one's, with nothing on
+screen saying so. `touch` on both set files forced it, and the check that
+the force worked is the audit count: 18 before, **19** after, which is
+§49.9.4's own isolated number. No figure below was read until that agreed.
+This is §44.3's lesson in a second place — a mechanism verified only in the
+arrangement it had always been tried in — and it is why §49.9.4 wants the
+audit's output in the repository rather than in somebody's terminal.
+
+Host and corpus as §49.9.1: the cloned live index, 16,292 pages, 114,814
+chunks, `model Some("bge-small-en-v1.5")`, no reranker.
+
+| | recorded | this run | `critique2.md` |
+| --- | --- | --- | --- |
+| labelled, hybrid, recall@6 | 82.4% (61/74) §32.4, §36 | **82.4% (61/74)** | 82.4% |
+| labelled, hybrid, MRR@6 | 0.627 §36 | **0.630** | **0.630** |
+| paraphrase as written, hybrid, recall@6 | 55.3% (21/38) §36 | **55.3% (21/38)** | 55.3% |
+| paraphrase as written, hybrid, MRR@6 | 0.320 §36 | **0.321** | **0.321** |
+| labelled, lexical | 55.4% / 0.426 §15.3 | 56.8% / 0.437 | — |
+| paraphrase blind, hybrid | 26.3% / 0.170 §15.3 | 31.6% / 0.188 | — |
+
+**`gcp(1)` is exactly score-neutral.** Scoring two copies of `cases.txt`
+through `--cases`, one with the page and one without, same binary and same
+index: 56.8% / 0.437 lexical and 82.4% / 0.630 hybrid, identical in all
+eight cells. §49.9.3's claim was right and is now measured rather than
+argued, which matters because the audit result in §49.9.4 shows that
+reasoning about what a label edit cannot touch is exactly where this project
+has twice been wrong.
+
+**The two MRRs are the finding.** §49.2 congratulated an outside tester for
+agreeing with this document "to the case and to two decimals". The third
+decimal is where it gets interesting: `critique2.md` read 0.630 and 0.321,
+this run reads 0.630 and 0.321, and §36 records 0.627 and 0.320. The
+reviewer was right and §36 is the outlier. It is not §49.9.3's edit — the
+column above is identical with and without it — and it is not nondeterminism,
+since the figures reproduce across two case files and repeated runs. So
+either §36 measured a state this tree can no longer produce, or one of the
+two is an average over a different set of scored cases. §49.10 carries it
+unresolved, because guessing which would be the fourth time in this section
+that a plausible mechanism was named before being checked.
+
+**Two things the per-case output confirms independently.** The three ranks
+§49.9.1 and §49.9.2 read off `search_man` come back from the evaluator
+unchanged — `resolve a hostname to an ip address` at 5, `copy a file and
+keep its timestamps` at 2, `edit a file in place with a substitution` at 2 —
+and all three are in the "found only by hybrid" list, so the single-reword
+collapses of §49.9.2 are collapses of a hit the semantic half is supplying.
+And the fusion cost §10 describes is visible in the same output: two cases
+are **lost** by adding the semantic half, `stop a copy from saturating the
+network` from rank 4 and `what do the error numbers in errno mean` from rank
+1. That is 21 gained against 2 lost, and the 2 are not hypothetical.
+
+#### 49.9.6 Why §36's MRRs are 0.627 and 0.320: the store is gone, and MRR at three decimals is a property of the forest
+
+§49.9.5 left this open and declined to name a mechanism. Three experiments
+name it.
+
+**The code is not the cause, decisively.** §36 landed in `5796080`. Built
+there in a detached worktree with the same backend and run against the same
+cloned index, its own evaluator reports **82.4% (61/74) at 0.630** and
+**55.3% (21/38) at 0.321** — and 56.8% / 0.437 and 28.9% / 0.208 for the
+lexical halves. Identical to current `main` in all eight cells. `git log`
+also shows no commit touching `cases.txt` or `paraphrases.txt` between
+§36 and `819ebb7`, and the files in that worktree are byte-identical to
+pre-§49.9.3 `main`. So neither the retrieval code nor the sets moved.
+
+**The store is the cause, and it is a fourth store.** `examples/store
+--audit` on the live index against §36's own three columns:
+
+| | §36 cold | §36 forced | §36 fixed | **live index** |
+| --- | --- | --- | --- | --- |
+| arroy items | 224,085 | 448,170 | 224,085 | 224,085 |
+| trees | 110 | 91 | 103 | **104** |
+| `next_id` | 224,085 | 448,170 | 448,170 | **226,297** |
+| repeated vectors | 3,844 / 134 chunks | 227,929 / 88,661 | 3,844 / 134 | **3,608 / 130** |
+| probe mean / worst | 95.2% / 70.0% | 91.3% / 44.0% | 94.5% / 64.0% | **93.9% / 64.0%** |
+
+It matches none of them. `updated_at` is 2026-12-04 12:10 and §36's commit
+is 2026-12-05 17:05, so the store every figure in §49.9.5 was read from
+predates the section whose numbers it fails to reproduce — and §38.1's
+`cp -Rc` discipline is why: §34, §35 and §36 ran their forced passes on
+clones, so the store they measured was never the live one and no longer
+exists anywhere. §20's rule is that a number nobody can attribute is
+worthless; §36's two MRRs are numbers nobody can reproduce, because the
+forest they were computed over was thrown away.
+
+**And three decimals of MRR is well inside what the forest decides.**
+Varying only arroy's `search_k` multiplier on this one store, same code,
+same cases:
+
+| oversampling | probe mean | worst probe | labelled recall@6 | labelled MRR | paraphrase |
+| --- | --- | --- | --- | --- | --- |
+| ×1 | 0.841 | 0.180 | 82.4% (61/74) | **0.644** | 55.3% / 0.321 |
+| ×2 | — | — | 82.4% (61/74) | **0.636** | 55.3% / 0.321 |
+| ×4, shipped | 0.939 | 0.640 | 82.4% (61/74) | **0.630** | 55.3% / 0.321 |
+| ×8 | — | — | 82.4% (61/74) | **0.630** | 55.3% / 0.321 |
+
+Recall@6 does not move — the same 61 cases, not merely the same count. MRR
+spans 0.014, which is more than four times the 0.003 this subsection set out
+to explain, and 0.636 and 0.630 are both in that span alongside §32.4's
+"unsorted" 0.636 and §36's 0.627. **So the answer is that MRR at this
+precision is a property of the approximate layer and the forest, not of the
+retrieval design, and publishing it to three decimals asserts a
+reproducibility the store cannot deliver.** Recall@6, which is what every
+comparison in §10, §15, §16, §25, §32, §34 and §36 actually turns on,
+reproduces exactly across two stores, two commits and four ANN budgets.
+
+**The experiment also contradicts §9, which is a bigger problem than the
+thing it was run to settle.** §9 justifies the shipped ×4 with a four-row
+grid monotone in both columns — ×1 at 73.0% / 0.556 rising to ×4 at 77.0% /
+0.587 — and states the claim plainly: "not that 0.962 is good, but that a
+drop in it means a drop in answers." On this store a drop in it is not a
+drop in answers. The probe mean falls 0.939 → 0.841 and the worst probe
+0.640 → 0.180, which is a large drop in the proxy; recall@6 stays at exactly
+61/74, the paraphrase set does not move in either column at any setting, and
+MRR gets **better**. The shipped ×4 costs 46% more hybrid query time across
+the 74 cases — 6.23s against 4.26s — for no measured gain on this corpus.
+
+Two readings, and this subsection does not choose. Either the proxy stopped
+tracking when the corpus grew to 16,292 pages, in which case §9's argument
+for ×4 has expired and the default is unjustified; or recall@6 at a window
+of six is simply too coarse to see what the proxy sees, in which case §9's
+grid was reading seed noise as signal in the first place and the agreement
+it rests on was luck. Settling it needs the labelled set scored at a wider
+window — recall@20, say — where a change of order has somewhere to show up.
+
+> **§49.9.7 ran it and the first reading is right.** recall@20 is 89.2% at
+> every budget, the paraphrase set is flat in all four of its cells, and the
+> same cases are found throughout. The window was not the problem, so the
+> proxy has expired rather than the sets being too coarse.
+
+#### 49.9.7 recall@20, run: the window was not the problem, and §9's proxy has stopped tracking
+
+§49.9.6 left two readings of the same fact — the arroy probe mean moving ten
+points while recall@6 did not move at all — and said the way to choose
+between them was to score the labelled set at a wider window, where a change
+of *order* has somewhere to show up. Every call site in `eval` had
+`DEFAULT_SEARCH_LIMIT` written into it, so this adds `--at N`, clamped to
+`MAX_SEARCH_LIMIT` because `SearchRequest::with_limit` clamps there anyway,
+and announced in the header of every table it prints for the reason §15's
+`--paraphrases` label is: a recall figure whose window is not stated will be
+compared with the wrong thing.
+
+One store, one binary, one set of cases; only arroy's `search_k` multiplier
+varies.
+
+| | probe mean | worst probe | labelled @6 | labelled @20 | paraphrase @6 | paraphrase @20 |
+| --- | --- | --- | --- | --- | --- | --- |
+| ×1 | 0.841 | 0.180 | 82.4% / 0.644 | 89.2% / 0.634 | 55.3% / 0.321 | 65.8% / 0.331 |
+| ×2 | 0.894 | 0.360 | 82.4% / 0.636 | 89.2% / 0.634 | 55.3% / 0.321 | 65.8% / 0.331 |
+| ×4, shipped | 0.939 | 0.640 | 82.4% / 0.630 | **89.2% / 0.634** | 55.3% / 0.321 | 65.8% / 0.331 |
+| ×8 | 0.977 | 0.840 | 82.4% / 0.630 | 89.2% / 0.627 | 55.3% / 0.321 | 65.8% / 0.331 |
+
+**The window was not the problem.** recall@20 is 89.2% at every budget, as
+flat as recall@6's 82.4%, and the paraphrase set is flat in all four of its
+cells. Across a grid where the proxy's mean spans 13.6 points and its worst
+probe spans **66** — 0.180 to 0.840 — eight of the ten answer-quality cells
+are constant to the decimal, and the same cases are found in each. So the
+second reading is refuted: recall@6 was not too coarse, because recall@20 is
+exactly as blind. §9's proxy has stopped tracking what it is a proxy for.
+
+**What that does and does not say.** It does not say §9 was wrong. Its grid
+moved when it was taken — 73.0% to 77.0% recall@6 from ×1 to ×4 — on a
+smaller corpus and a different forest, and the claim it made, "a drop in it
+means a drop in answers", was supported by what was in front of it. The
+finding has expired. The corpus is now 16,292 pages and 224,085 vectors, and
+on this store an approximate retriever that returns 18% of the true window
+at its worst probe answers these 112 questions exactly as well as one that
+returns 84%. Either the labelled sets do not probe the part of the corpus
+where the trees are weak, or the vectors the trees miss are vectors no case
+needs. Nothing here distinguishes those, and both of them mean the same
+thing for the default: **the shipped ×4 now rests on nothing this project
+measures.** It costs 46% more hybrid query time than ×1 — 6.23s against
+4.26s over the 74 cases — and ×1 is the better configuration on the one cell
+that moves at all, labelled MRR@6, at 0.644 against 0.630.
+
+That is an argument for re-deriving the default, not for changing it here.
+74 and 38 cases cannot license a change to a retrieval parameter when the
+instrument that justified it has been shown blind; what they license is
+distrusting both the parameter and the instrument until something better
+than either has been built. §10.3's open items are where that belongs, and
+§25's reranker conclusion is the precedent for how this project decides a
+configuration question it has measured both ways.
+
+**One methodological note, because it looks like a contradiction and is
+not.** MRR@20 at ×1 is 0.634, *below* its own MRR@6 of 0.644, which is
+impossible if the two are nested — widening a window can only add found
+cases, and a found case only adds to the numerator. They are not nested. The
+candidate pool scales with the requested limit on both sides —
+`request.effective_limit().saturating_mul(over_fetch)` in `lexical.rs` and
+`limit * over_fetch` in `lib.rs` — so asking for 20 hits fetches a larger
+pool, fuses a different population, and reorders cases that were already
+found at 6. Recall is monotone across the two windows and MRR is not
+comparable across them at all. Every MRR in this document should be read as
+carrying its window, and §49.9.6's point about three decimals applies twice
+over here.
+
+### 49.10 Not settled
+
+* **Neither review's headline finding is the most expensive one in here, and
+  both reviews imply it.** §26.11 measured that one real client ignores
+  `structuredContent` entirely and never shows `outputSchema` to the model —
+  59% of `tools/list`, at the time — and `CRITIQUE.md` independently asks
+  for exactly that measurement before the benchmark run. §46.7 admits the
+  33,351 → 26,782 saving is arithmetic on characters with no agent run
+  either side of it. Put together: the whole chain from §38.11 through §45
+  to §46 has been trimming a frame that at least one client may not put in
+  front of the model at all, and nothing in this document knows which half
+  of it is paid for. That is one afternoon's measurement against a real
+  client and it gates the value of five sections.
+* **The four-arm experiment is the right design and this document has not
+  mentioned it once.** `CRITIQUE.md` proposes Terminal Bench with no MCP,
+  exact lookup plus section retrieval, lexical search, and full hybrid with
+  reranking — four arms that would say which component earns its keep rather
+  than whether the whole thing helps. §25 concluded the reranker loses on
+  this project's own sets; an arm-by-arm run is the only thing that could
+  overturn or confirm that from the caller's side, and §30.9's complaint —
+  the one caller this project has measured was never asked — is what it
+  answers. It is also by far the most expensive item in this section.
+* **Two of the four new work items want a reindex and nothing coordinates
+  them.** §49.4's passage offsets and §49.5's LMDB degradation both touch
+  the vector store, and §49.4 changes its format. Doing them in the wrong
+  order means two rebuilds at §3.7.3's 7,447s.
+* **`CRITIQUE.md` scored seven dimensions and this section verifies none of
+  the scores.** Lexical retrieval relevance 5/10 and context efficiency
+  6/10 are the two low ones, and both are read off a configuration — no
+  encoder, pre-§45, pre-§46 — that cannot be driven again. The scores are
+  recorded here as a reviewer's judgment and are not treated as
+  measurements; §20's rule about a number nobody can attribute applies to
+  somebody else's numbers too.
+* **The audited property has no test, and it cannot have the cheap one.**
+  §49.9.4 is the correction: `eval::audit` needs the index, so the borrowing
+  count is a joint function of the case files and the corpus, and only the
+  files are in the repository. A hard-coded count would fail on corpus
+  growth instead of on a mistake, and no CI here builds an index to assert
+  it against. The shape that would work is designed — commit the audit's
+  per-case output, stamped with the corpus, so a label edit moves a line in
+  a diff — and what is not designed is where that table lives, what
+  regenerates it, and whether a stale one is worse than none. **`cases.txt`'s
+  count is 19 and stays there:** `gcp(1)` was kept on the 2026-12-04 rule,
+  which is a decision taken and not a measurement, and it is written down
+  here because the identical decision in December was written down nowhere.
+* **The interesting category has no file.** `paraphrases.txt` measures
+  disjoint vocabulary and `cases.txt` measures shared vocabulary and is
+  frozen as the unfiltered baseline. §49.9.3's three reviewer queries are
+  neither: they borrow the target page's own words — *resolve*, *replace*,
+  *recursively*, *preserving* — and miss anyway, three times at rank 2 or
+  better in the set's own phrasing. §15.1 says a vocabulary-sharing case
+  "belongs in `cases.txt`", and `cases.txt` cannot take one without
+  restating the denominator in §10, §15, §16, §32, §34, §36 and §49.2. So
+  the finding §49.9.2 measured three times has nowhere to be recorded as a
+  case, only as this prose. A third file — shared vocabulary, filtered,
+  its own denominator — is the obvious answer and is not designed; the
+  question it would have to settle first is what it is a baseline *for*.
+* **The shipped oversampling rests on nothing currently measured, and this
+  is not enough to change it.** §49.9.6 found §9's proxy no longer tracking;
+  §49.9.7 ran the experiment that could have excused it and the excuse does
+  not hold — recall@20 is 89.2% at ×1, ×2, ×4 and ×8, the paraphrase set is
+  flat in every cell, and the same cases are found across a worst probe
+  spanning 0.180 to 0.840. So an approximate retriever returning 18% of the
+  true window at its worst answers these 112 questions exactly as well as
+  one returning 84%, and the shipped ×4 buys 46% more query time for nothing
+  either set can see. What is *not* established is that ×1 is safe: either
+  the sets do not probe where the trees are weak, or the vectors the trees
+  miss are vectors no case needs, and 112 cases cannot tell those apart.
+  Re-deriving the default needs an instrument that is not the thing just
+  shown blind. §25 is the precedent for deciding a configuration question
+  measured both ways.
+* **MRR is not comparable across windows, and this document compares it.**
+  §49.9.7's note: the candidate pool scales with the requested limit, so
+  MRR@20 and MRR@6 fuse different populations and reorder cases found at
+  both — which is why ×1 reads 0.644 at six and 0.634 at twenty. Recall is
+  monotone across windows; MRR is not. Every MRR in this document is a
+  figure about one window and none of them says which in its own cell.
+* **No tester was asked to run again.** Four of seven top findings are
+  answered by commits that landed after both runs, which is the best
+  possible outcome and also means the reviews cannot be used to check the
+  fixes. A rerun of `critique2.md`'s probe against `819ebb7` would cost one
+  invocation and settle §49.2's third column; nothing has requested it.
+
+## 50. Three dry runs of `release.yml`: the risk was not where §48.7 put it, and two of the three failures were not where I looked first
+
+### 50.1 What was driven
 
 `release.yml` dispatched manually against `main` at `2ca279f`, run
 `47674133939`, which is the first time any of it executed. §48.7 listed six
@@ -12147,7 +13115,7 @@ instead, and the leg expected to be least interesting passed end to end.
 | `aarch64-apple-darwin` | cancelled in the same second, no runner |
 | `x86_64-apple-darwin` | never started; cancelled by hand after 20 minutes queued |
 
-### 49.2 `macos-14` is not a configuration this repository can run
+### 50.2 `macos-14` is not a configuration this repository can run
 
 The arm64 macOS job was cancelled at `16:37:08`, having started at
 `16:37:08`, with no runner assigned and no steps. The reason is not in the
@@ -12166,9 +13134,9 @@ from the outside, which is worth knowing before anybody waits on one again.
 
 Both macOS targets now build on `macos-latest`, the only label GitHub
 guarantees resolves to something, with the x86_64 one cross-compiling. That
-is a guess with better odds, not a verified fix; §49.6.
+is a guess with better odds, not a verified fix; §50.6.
 
-### 49.3 Linux arm64 cannot compile `gemm-f16`, and no backend avoids it
+### 50.3 Linux arm64 cannot compile `gemm-f16`, and no backend avoids it
 
 Eleven instances of `error: instruction requires: fullfp16`, ending
 `error: could not compile gemm-f16 (lib) due to 11 previous errors`. The
@@ -12199,7 +13167,7 @@ shipping it, so **there is no Linux arm64 asset.** The decision is recorded
 rather than hidden behind a target list, because the next person to add that
 target will hit the same eleven errors.
 
-### 49.4 What the one green leg actually proved
+### 50.4 What the one green leg actually proved
 
 More than the matrix did. `x86_64-unknown-linux-gnu` ran every step — cache
 miss, fetch at the pinned revision, `--check` over what it fetched, build,
@@ -12227,7 +13195,7 @@ The pinned fetch working on a cold runner is the part §48 most needed and
 could not test: §48.3 only ever proved that the pins matched files already on
 this host.
 
-### 49.5 The action pins were a year stale
+### 50.5 The action pins were a year stale
 
 The run warned that `actions/checkout@v4`, `actions/cache@v4` and
 `actions/upload-artifact@v4` target Node 20 and were being forced onto
@@ -12240,17 +13208,17 @@ the version this file now uses too; the rest move to current majors.
 This is the kind of thing a dry run is for and a review is not: every one of
 those pins reads as plausible.
 
-### 49.6 The second run: `macos-latest` schedules, and the road to the test had a pothole
+### 50.6 The second run: `macos-latest` schedules, and the road to the test had a pothole
 
-Run `47675105731`, the same workflow with §49.2's and §49.3's fixes, on the
+Run `47675105731`, the same workflow with §50.2's and §50.3's fixes, on the
 branch carrying them.
 
 `macos-latest` resolves. Both macOS legs were assigned runners within four
 seconds, and both went on to build and archive, which also puts the pinned
-fetch and its `--check` on a macOS runner for the first time. So §49.2's
+fetch and its `--check` on a macOS runner for the first time. So §50.2's
 guess was right, and the earlier failure was the label and nothing deeper.
 
-The leg that had passed then failed, and not for any reason in §49.5's pin
+The leg that had passed then failed, and not for any reason in §50.5's pin
 bump, which was the first guess and the wrong one. `GITHUB_REF_NAME` is the
 tag on a release and the *branch* on a dispatch, and this branch is
 `claude/release-dry-run-fixes`. The slash went into the archive name, so
@@ -12273,7 +13241,7 @@ hidden it: run on `main`, which is also slash-free.
 The fix flattens the ref for the file name and leaves `NOTICE` quoting the
 real one.
 
-### 49.7 The third run: three artifacts, and one of them runs here
+### 50.7 The third run: three artifacts, and one of them runs here
 
 Run `47677109451`, the ref-name fix on the same branch. Every leg green,
 `publish` skipped as designed, and three archives on disk for the first time:
@@ -12318,10 +13286,10 @@ recording because the next person to grep will find them:
 * `rerank_model` is a serde field name in the index metadata, next to
   `embedding_model` and `updated_at`. It is the index format, not weights.
 
-### 49.8 Not settled
+### 50.8 Not settled
 
 * **Neither macOS binary has run on an x86_64 Mac.** The arm64 one runs
-  here (§49.7); the cross-compiled one is the right architecture and that is
+  here (§50.7); the cross-compiled one is the right architecture and that is
   all that is known about it. There is no Intel Mac in reach to settle it.
 * **A macOS binary is 34.5 MiB larger than the Linux one** and nothing here
   explains the difference. `metal` against default features is the obvious
@@ -12335,3 +13303,9 @@ recording because the next person to grep will find them:
 * **No install path is documented** — unchanged from §48.7, and now there
   are three verified artifacts to document one for. This is the largest
   thing left: the pipeline produces assets nobody is told how to use.
+* **The Linux asset walks straight into §49.6.** `index_dir` falls back to
+  `$HOME/Library/Application Support/man-rag`, a literal, so the Linux
+  binary this pipeline now ships will put its index somewhere no Linux
+  machine keeps data. §49.6 found that by reading; shipping a Linux asset is
+  what turns it from untidy into user-facing, and the install path above
+  cannot honestly be written before it is fixed.
