@@ -77,7 +77,7 @@ jobs:
           # a configuration this repository can run (DESIGN.md §49.2), and
           # `macos-latest` is the only label GitHub guarantees resolves. The
           # x86_64 leg therefore cross-compiles, which the macOS SDK supports
-          # and which nothing here has yet proved.
+          # and which nothing here has yet proved (DESIGN.md §49.7).
           - target: aarch64-apple-darwin
             runner: macos-latest
             features: metal
@@ -132,7 +132,16 @@ jobs:
         id: pack
         run: |
           set -euo pipefail
-          name="man-mcp-server-${GITHUB_REF_NAME:-dev}-${{ matrix.target }}"
+          # A ref name can hold a slash. `GITHUB_REF_NAME` is the tag on a
+          # release and the branch on a dispatch, so this is "v0.1.0" when it
+          # matters and "claude/some-branch" when somebody is testing — and
+          # the slash in the second one made `tar -czf "dist/$name.tar.gz"`
+          # write into a subdirectory, so `dist/*.tar.gz` matched nothing and
+          # the upload failed with the archive sitting on disk one level down.
+          # An artifact name cannot hold a slash either. DESIGN.md §49.6.
+          version="${GITHUB_REF_NAME:-dev}"
+          version="${version//\//-}"
+          name="man-mcp-server-${version}-${{ matrix.target }}"
           mkdir -p "dist/$name/models/bge-small-en-v1.5/1_Pooling"
           cp "target/${{ matrix.target }}/release/man-mcp-server" "dist/$name/"
           cp crates/man-embed/models/bge-small-en-v1.5/config.json \

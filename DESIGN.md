@@ -12240,14 +12240,47 @@ the version this file now uses too; the rest move to current majors.
 This is the kind of thing a dry run is for and a review is not: every one of
 those pins reads as plausible.
 
-### 49.6 Not settled
+### 49.6 The second run: `macos-latest` schedules, and the road to the test had a pothole
 
-* **`macos-latest` is unproven and so is the cross-compile.** Two of three
-  legs have never run. If `macos-latest` also fails to schedule, this
-  repository cannot build a macOS asset in Actions at all, and macOS is the
-  platform every measurement in this file was made on.
+Run `47675105731`, the same workflow with §49.2's and §49.3's fixes, on the
+branch carrying them.
+
+`macos-latest` resolves. Both macOS legs were assigned runners within four
+seconds and cleared six steps each, which also puts the pinned fetch and its
+`--check` on a macOS runner for the first time. So §49.2's guess was right,
+and the earlier failure was the label and nothing deeper.
+
+The leg that had passed then failed, and not for any reason in §49.5's pin
+bump, which was the first guess and the wrong one. `GITHUB_REF_NAME` is the
+tag on a release and the *branch* on a dispatch, and this branch is
+`claude/release-dry-run-fixes`. The slash went into the archive name, so
+
+```
+tar -czf "dist/$name.tar.gz"
+```
+
+wrote `dist/man-mcp-server-claude/release-dry-run-fixes-….tar.gz` — one
+directory down, created without complaint by the `mkdir -p` above it. The
+step reported success with the archive on disk, and `upload-artifact` failed
+on a glob that matched nothing. An artifact *name* cannot contain a slash
+either, so the next step would have failed too.
+
+`v0.1.0` has no slash. A tagged release would never have hit this, which
+makes it a defect that exists only on the road driven to test the road — and
+the reason it is worth a subsection is that the first run's green leg had
+hidden it: run on `main`, which is also slash-free.
+
+The fix flattens the ref for the file name and leaves `NOTICE` quoting the
+real one.
+
+### 49.7 Not settled
+
+* **No macOS artifact has been produced yet.** §49.6 got both legs as far
+  as `Build` and no further, because the same run carried the ref-name
+  defect. That `macos-latest` schedules is settled; that it finishes,
+  archives and uploads is not.
 * **Cross-compiling `x86_64-apple-darwin` with `metal`** is a thing the SDK
-  supports and nothing here has done.
+  supports and nothing here has yet finished doing.
 * **The attestation and the publish job remain unrun.** Both are gated on
   `github.event_name == 'push'`, so only a tag reaches them, and
   `gh attestation verify` has still never been pointed at anything.
