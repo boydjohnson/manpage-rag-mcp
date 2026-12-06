@@ -2347,6 +2347,198 @@ async fn a_cold_index_fails_as_a_tool_and_names_the_recovery() -> anyhow::Result
     Ok(())
 }
 
+/// A flag that differs only in case survives a family too large to offer.
+///
+/// §43.4. `near_flags` lowercases both sides and the exact lookup does not,
+/// so a case-insensitive rescue has always been delivered by the distance-0
+/// path: `-W` on `g++-16` has no exact entry — the page documents `-w` — and
+/// the near list returned it. §43's prefix rule nearly dropped that on the
+/// floor, because `W` is a family of 498 on that page and a family that
+/// large is not offered. The measurement is what caught it, and the fix is
+/// that a flag which *is* the query but for case is a correction rather
+/// than a menu item.
+#[tokio::test]
+async fn a_case_difference_is_offered_even_from_a_family_too_large_to_list() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    std::fs::write(served.root.join("man1/prefixctl.1"), prefix_flags_page())?;
+    let root = served.root.to_string_lossy().into_owned();
+    served
+        .ok("reindex_man_pages", json!({ "paths": [root] }))
+        .await?;
+
+    let found = served
+        .ok("lookup_flag", json!({ "name": "prefixctl", "flag": "-H" }))
+        .await?;
+    assert_eq!(
+        found["exact"].as_array().map(Vec::len),
+        Some(0),
+        "the fixture documents --h and not --H: {found}"
+    );
+    assert_eq!(found["near_by_prefix"], json!(true), "{found}");
+    // Twelve begin with `h`, which is past the point where a menu is
+    // offered — and one of them is the query in another case.
+    assert_eq!(found["near_found"], json!(12), "{found}");
+    let near = found["near"].as_array().expect("near is an array");
+    assert_eq!(
+        near.len(),
+        1,
+        "the case-insensitive correction was lost with the menu: {found}"
+    );
+    assert_eq!(near[0]["term"], json!("--h"), "{found}");
+    Ok(())
+}
+
+/// A flag too short to compare for resemblance gets a rule of its own.
+///
+/// §38.9 proved — by arithmetic on two constants, not by measurement — that
+/// `near` is empty for any flag of two bare characters or fewer with no
+/// exact match: the edit budget is `min(n/4, 3)`, which is zero below four
+/// characters, and containment needs three characters of agreement. Driven
+/// against the host's index, `lookup_flag{name:"g++-16", flag:"-f"}` offered
+/// nothing while 828 of that page's 3,740 flag entries begin with `f`.
+///
+/// §43 leaves both floors where §11.6 measured them and gives the excluded
+/// queries a prefix rule. This asserts the rule, the cap, the count that
+/// makes the cap legible, and the field that says which rule answered.
+#[tokio::test]
+async fn a_one_character_flag_is_answered_by_prefix_and_says_so() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    std::fs::write(served.root.join("man1/prefixctl.1"), prefix_flags_page())?;
+    let root = served.root.to_string_lossy().into_owned();
+    served
+        .ok("reindex_man_pages", json!({ "paths": [root] }))
+        .await?;
+
+    let found = served
+        .ok("lookup_flag", json!({ "name": "prefixctl", "flag": "-f" }))
+        .await?;
+    assert_eq!(found["page_found"], json!(true), "{found}");
+    assert_eq!(
+        found["exact"].as_array().map(Vec::len),
+        Some(0),
+        "the fixture documents no bare -f: {found}"
+    );
+    assert_eq!(found["near_by_prefix"], json!(true), "{found}");
+
+    // Six flags begin with `f`, which is a menu, so all six are offered.
+    assert_eq!(found["near_found"], json!(6), "{found}");
+    let near = found["near"].as_array().expect("near is an array");
+    assert_eq!(
+        near.len(),
+        6,
+        "a complete prefix family was not offered: {found}"
+    );
+
+    // Shortest first: the shortest flag beginning with `f` is the likeliest
+    // thing a caller typing `-f` meant.
+    assert_eq!(
+        near[0]["term"],
+        json!("--fy"),
+        "the prefix list is not shortest-first: {found}"
+    );
+
+    // Twelve begin with `g`, which is not a menu. §43.3: a sample of a
+    // large prefix family is noise, and the count is the answer — which is
+    // the assertion that an empty `near` here is not §38.9 again.
+    let many = served
+        .ok("lookup_flag", json!({ "name": "prefixctl", "flag": "-g" }))
+        .await?;
+    assert_eq!(many["near_by_prefix"], json!(true), "{many}");
+    assert_eq!(many["near_found"], json!(12), "{many}");
+    assert_eq!(
+        many["near"].as_array().map(Vec::len),
+        Some(0),
+        "a prefix family too large to be a menu was sampled anyway: {many}"
+    );
+
+    // A short flag that nothing begins with still answers honestly, and the
+    // count is what separates this from the two cases above.
+    let nothing = served
+        .ok("lookup_flag", json!({ "name": "prefixctl", "flag": "-q" }))
+        .await?;
+    assert_eq!(nothing["near_by_prefix"], json!(true), "{nothing}");
+    assert_eq!(nothing["near_found"], json!(0), "{nothing}");
+    assert_eq!(
+        nothing["near"].as_array().map(Vec::len),
+        Some(0),
+        "{nothing}"
+    );
+    Ok(())
+}
+
+/// A mistyped long flag still gets resemblance, and says it was resemblance.
+///
+/// The control for the test above: §43 added a rule for the queries the
+/// floors exclude and changed nothing for the queries they admit. §11.6's
+/// own case — one character too many on a long flag — is the one that must
+/// not have moved.
+#[tokio::test]
+async fn a_mistyped_long_flag_is_still_answered_by_resemblance() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    std::fs::write(served.root.join("man1/prefixctl.1"), prefix_flags_page())?;
+    let root = served.root.to_string_lossy().into_owned();
+    served
+        .ok("reindex_man_pages", json!({ "paths": [root] }))
+        .await?;
+
+    let found = served
+        .ok(
+            "lookup_flag",
+            json!({ "name": "prefixctl", "flag": "--fastst" }),
+        )
+        .await?;
+    assert_eq!(found["near_by_prefix"], json!(false), "{found}");
+    let near = found["near"].as_array().expect("near is an array");
+    assert!(
+        near.iter().any(|entry| entry["term"] == "--fastest"),
+        "one character too many stopped finding the flag: {found}"
+    );
+    assert!(
+        found["near_found"].as_u64().unwrap_or(0) >= near.len() as u64,
+        "the count is smaller than the list it counts: {found}"
+    );
+
+    // And §11.6's original defect, on the fixture that has had it since:
+    // --strip-component finds --strip-components by resemblance, not prefix.
+    let tar = served
+        .ok(
+            "lookup_flag",
+            json!({ "name": "tar", "flag": "--strip-component" }),
+        )
+        .await?;
+    assert_eq!(tar["near_by_prefix"], json!(false), "{tar}");
+    assert_eq!(tar["near_found"], json!(1), "{tar}");
+    Ok(())
+}
+
+/// A page with three prefix families and no bare `-f` or `-g`.
+///
+/// Six flags begin with `f`, which is a menu a caller can read, and twelve
+/// begin with `g`, which is not. §43.3 is the measurement that made the
+/// difference matter. `--fy` is the unique shortest of the `f` family, so
+/// the ordering §43 chose is testable. The twelve beginning with `h` include
+/// a bare `--h`, which is the family too large to offer that still has one
+/// entry worth offering — §43.4.
+fn prefix_flags_page() -> String {
+    let mut page = String::from(
+        ".Dd January 1, 2024\n.Dt PREFIXCTL 1\n.Os\n.Sh NAME\n.Nm prefixctl\n\
+         .Nd a page whose flags share a first letter\n.Sh SYNOPSIS\n.Nm\n\
+         .Sh OPTIONS\n.Bl -tag -width indent\n",
+    );
+    for flag in [
+        "fy", "fan", "fast", "fawn", "fastest", "faster", "gy", "gan", "gast", "gawn", "geed",
+        "gelt", "gern", "gathom", "gatten", "gavour", "gaster", "gastest", "h", "han", "hast",
+        "hawn", "heed", "helt", "hern", "hathom", "hatten", "havour", "haster", "hastest",
+    ] {
+        page.push_str(&format!(
+            ".It Fl Fl {flag}\nWhat {flag} does, said at enough length to be an \
+             entry rather than a word.\n"
+        ));
+    }
+    page.push_str(".El\n");
+    page
+}
+
 /// Every clamped parameter publishes its range, found by enumeration.
 ///
 /// This test used to name three pairs — `get_man_section.max_chars`,

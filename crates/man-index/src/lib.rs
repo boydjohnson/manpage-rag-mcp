@@ -1541,6 +1541,8 @@ impl ManIndex {
             return Ok(FlagResponse {
                 exact: Vec::new(),
                 near: Vec::new(),
+                near_found: 0,
+                near_by_prefix: false,
                 page_found: false,
             });
         };
@@ -1548,11 +1550,13 @@ impl ManIndex {
         let near = if exact.is_empty() {
             self.meta.near_flags(page.page_id, request.flag.trim())?
         } else {
-            Vec::new()
+            crate::query::NearFlags::default()
         };
         Ok(FlagResponse {
             exact,
-            near,
+            near: near.matches,
+            near_found: near.found,
+            near_by_prefix: near.by_prefix,
             page_found: true,
         })
     }
