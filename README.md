@@ -121,6 +121,12 @@ for `aarch64-apple-darwin`, `x86_64-apple-darwin` or
 `config.json` files and a `NOTICE`; verify it against the published
 `.sha256` before unpacking.
 
+The three are built by one job and are not equally exercised. All three
+archives have been unpacked and checked — digest, entries and `NOTICE` —
+but only the `aarch64-apple-darwin` binary has been *run*. The other two
+are the right architecture and that is all anyone knows about them; no
+Intel Mac has started one. On those two, prefer `cargo install --path`.
+
 ### Point a client at it
 
 ```json

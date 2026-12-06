@@ -15213,26 +15213,172 @@ CLAUDE.md's "trust the commit part" earns its place. The flag itself is not
 changed here: it is a decision about build ids and does not belong in a
 commit about the index directory.
 
-### 58.7 Not settled
+### 58.7 Settled at `v0.1.0`
 
-* **Nothing migrates the directory.** The fallback reads the old name; it
-  does not move it, and it prints the same line on every start until the user
-  acts. A `--migrate` flag or a one-time rename was considered and declined:
-  this server's whole contract is that it does not write the index without
-  being asked, and moving 1.3 GB on startup because a default changed is a
-  larger decision than the one being made here. The cost is a stderr line
-  that never stops.
-* **The legacy arm has no expiry.** It says "this fallback will stop being
-  checked" and nothing enforces that. The honest version is that it will be
-  removed when someone remembers, which for a project with no released
-  binary and therefore no users is a cost of zero and an obligation of zero.
-  Worth a decision at `v0.1.0` rather than drifting.
-* **`choose_native_strategy` is untested on Windows and Linux here.** The
-  macOS arm is verified by this host and the resolver's six tests are
-  platform-independent, but the claim that `Xdg::data_dir()` is
-  `$XDG_DATA_HOME` or `~/.local/share` is read from `etcetera`'s source
-  rather than measured. CI compiles for Linux and does not run the server, so
-  nothing in this repository executes the Linux arm.
-* **The README's install section names three targets and tests none of
-  them.** §50 handshook the `aarch64-apple-darwin` artifact; the other two
-  have been built and never run. The section describes them as equals.
+The four items this section used to list as open were held for the
+release decision. One is closed by code, two by saying out loud what was
+already true, and the fourth was decided a while ago and only looked
+open. What genuinely remains is §58.8.
+
+**Nothing migrates the directory, and that stands.** `--migrate` and a
+one-time rename stay declined for §58.2's reason: this server does not
+write the index without being asked, and moving 1.3 GB because a default
+changed is a larger decision than the one being made here. What was
+wrong was the price, not the decision. The line said "Rename it to adopt
+the new default", which names no destination, on a platform whose data
+directory has a space in it — which is the part people get wrong. It now
+prints the `mv`, both paths quoted. The cost is still a stderr line on
+every start; it is now a line you can paste.
+
+That is not abstract here. This host's index is still at
+`~/Library/Application Support/man-rag`, 1.3 GB of it, and
+`manpage-rag` does not exist beside it. The fallback is the live path on
+the machine the project is developed on, which is also why removing it
+is a decision and not a tidy-up.
+
+**The legacy arm's expiry is enforced now, not promised.** The old
+wording was that it "will be removed when someone remembers, which for a
+project with no released binary and therefore no users is a cost of zero
+and an obligation of zero". An obligation of zero is drift with a nicer
+name. It is now a test:
+`the_legacy_index_arm_is_due_for_removal_after_0_1_x` asserts that
+`CARGO_PKG_VERSION` still begins `0.1.`, and its doc comment lists what
+to delete when it stops doing so.
+
+A version is the right trigger rather than a date, because of what
+`v0.1.0` is: the first release. No released version has ever written
+`man-rag`, so for anyone arriving through `v0.1.0` or later the legacy
+arm is unreachable by construction. It exists for checkouts that predate
+§56 — developer machines, a population that does not grow. Carrying it
+through the first release costs one branch and four tests; carrying it
+past that is carrying dead code for a case that cannot arise. The gate
+fires on the version bump, which is the one moment someone is already
+deciding what this release contains.
+
+**The Linux arm executes now, and the reason it did not was not the
+reason recorded.** The bullet said "CI compiles for Linux and does not
+run the server, so nothing in this repository executes the Linux arm".
+Every job in `ci.yml` runs on `ubuntu-latest`, and the `test` job's
+first step is `cargo test --workspace --lib --bins --tests`, which runs
+`main.rs`'s test module. Linux was never un-runnable. It was unreached,
+because all six resolver tests take a `&Path` and so stop short of
+`etcetera` entirely — a narrower fault than the one written down, and
+one that needed no new job to fix.
+`the_native_data_dir_has_the_shape_the_usage_text_claims` calls
+`choose_native_strategy()` and checks the shape per platform; CI runs it
+on Linux the moment it runs at all.
+
+The shapes are etcetera 0.11.0's, read off `base_strategy/apple.rs:63`
+and `xdg.rs:198` rather than off the usage text the test exists to
+check. `Apple::data_dir` is `$HOME/Library/Application Support/`.
+`Xdg::data_dir` is `$XDG_DATA_HOME` when that is set *and absolute*, and
+`$HOME/.local/share/` otherwise, because `env_var_or_none`
+(`xdg.rs:175`) discards a relative value. The usage text and the README
+both say "`$XDG_DATA_HOME` or `~/.local/share`", which omits the
+discard; the test asserts against the absolute case only, so it agrees
+with the code rather than with the prose. The prose is not wrong enough
+to chase — a relative `XDG_DATA_HOME` is already a broken environment —
+but the test should not be made to vouch for it.
+
+**The README no longer calls the three targets equals.** §50.7 unpacked
+all three, matched each recorded `.sha256`, found the same five entries in
+each and a substituted `NOTICE` in each, and confirmed the architectures
+with `lipo -archs`. One binary was then *executed*: the arm64 macOS one,
+handshaken outside any build tree. §50.8 records that no Intel Mac has run
+the cross-compiled asset. The README described the three as equals and now
+states that asymmetry. It does not test the other two.
+
+The first draft of this bullet said the other two had been "built and never
+started". The second half is right and the first half is not: §50.7
+inspected all three thoroughly, and saying "built" throws that away, which
+would leave a reader thinking less is known than is. Inspected and not
+executed is the distinction, and it is the one the README now draws.
+
+### 58.8 Still not settled
+
+* **Windows executes nowhere.** There is no Windows job, so
+  `choose_native_strategy`'s `Windows` arm is read and not run, and the
+  new test asserts only that the path is absolute there. The honest
+  position is that Windows is untried in the sense that matters, while
+  the code compiles for it and nothing in the README says so.
+* **Only one of three release assets has ever been executed.** §50.7
+  inspected all three and ran one. The Linux leg could close itself: the
+  job builds the archive and could unpack it and start the binary in the
+  same step, on the same runner, for the cost of a few lines. The x86_64
+  macOS leg cannot be closed here at all — §50.8 has no Intel Mac in
+  reach, and a cross-compiled binary nothing has started is exactly what
+  that bullet says it is.
+* **Attestation and `publish` have still never run.** Not a new finding;
+  §50.8's third bullet. Both are gated on `github.event_name == 'push'`,
+  so the first time either executes will be the real release. §58.10
+  removes the input that appeared to control this and leaves the gates
+  alone, so that remains true.
+* **This host's index is still at the old name.** The migration is the
+  single `mv` the fallback now prints, and it has not been run. It is
+  the owner's to run, not the code's to do on its behalf.
+
+### 58.9 What these corrections have in common
+
+§56.3, §58.6, §58.6.1 and §58.7's Linux bullet are four in a row where
+the defect was a claim about a *mechanism* — why something is covered,
+why something stays silent, why something cannot be reached — and the
+claim was wrong in a way no gate could see. None changed behaviour. Each
+would have been believed by the next person to read it, which is the
+entire cost.
+
+What caught the last two was not more care in the writing. It was
+declining to take the mechanism on trust and measuring it: two scratch
+crates carrying only the two lines in question for the mtime behaviour
+(§58.6.1), and `grep -n runs-on .github/workflows/ci.yml` for this one.
+Each took about a minute. Neither would have come out of rereading the
+sentence, because both sentences read as plausible and their authors had
+no reason to doubt them.
+
+So the rule worth keeping is a narrow one: a sentence explaining *why* a
+thing behaves as it does is a claim to run, not prose to polish. A
+citation link-checker over a commit's diff — proposed, not built — would
+have caught none of these four, because every reference in them
+resolves. The thing that catches them is executing what the sentence is
+about.
+
+§58.10 is the fifth, and it arrived before this section was finished — the
+rule caught a sentence of mine on its way out rather than after it had been
+believed for a while. That is the only one of the five that cost nothing,
+which is the argument for the rule and not for the prose above it.
+
+### 58.10 `release.yml`'s `dry_run` input controlled nothing
+
+Checking whether a dispatch was a safe rehearsal — before recommending one
+— turned up a control that did not work. `release.yml` declared
+
+```yaml
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and check the artifacts, publish nothing"
+        type: boolean
+        default: true
+```
+
+and the string `dry_run` appeared nowhere else in the file. The only two
+conditions in it are `github.event_name == 'push'`, on `Attest the archive`
+and on the `publish` job. So the input drew a checkbox in the Actions UI,
+defaulted it to ticked, and changed nothing whichever way it was left.
+
+It failed safe — a dispatch publishes nothing with the box ticked or clear
+— which is why §50's three dry runs went by without anyone noticing. A
+control ignored in the safe direction is still a control that lies, and the
+next person to clear it expecting a publish would get a green run and no
+release.
+
+Deleted rather than wired up. Wiring it would mean letting a dispatch
+publish, and on a dispatch `GITHUB_REF_NAME` is the branch — §50.6 already
+records what that string does to a filename, and `action-gh-release`
+pointed at it would cut a release named after a branch. The event gate is
+the right mechanism; §50.7 called `publish` "skipped as designed", so the
+design was never in question. Only the knob bolted on beside it was.
+
+This is the fifth in §58.9's series and the first caught by the rule rather
+than after the fact. The sentence being checked was mine, unsent: "dry-run
+it first, that is what the input is for." Checking it cost one `grep -n
+dry_run .github/workflows/release.yml`, and the sentence did not survive.

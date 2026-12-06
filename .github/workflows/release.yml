@@ -45,12 +45,20 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # A manual run is always the rehearsal. `publish` and `Attest the archive`
+  # are both gated on `github.event_name == 'push'`, so only a tag reaches
+  # them — §50.7's "`publish` skipped as designed", and §50.8's third bullet
+  # recording that neither has ever run.
+  #
+  # There is deliberately no input to override that. A `dry_run: false` would
+  # have to publish from a dispatch, where `GITHUB_REF_NAME` is a branch and
+  # not a tag, so `action-gh-release` would cut a release named after the
+  # branch. That is a footgun bought for nothing: a tag push is how a release
+  # is meant to happen, and §50's three dry runs needed no switch to stay dry.
+  #
+  # There was such an input until §58.10 — declared here, named by no
+  # condition anywhere in the file, offering a choice that changed nothing.
   workflow_dispatch:
-    inputs:
-      dry_run:
-        description: "Build and check the artifacts, publish nothing"
-        type: boolean
-        default: true
 
 permissions:
   contents: read
