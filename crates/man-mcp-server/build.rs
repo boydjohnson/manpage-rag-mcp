@@ -71,10 +71,10 @@ fn main() {
 /// `rerun-if-changed` path reads to cargo as perpetually changed, which
 /// would rebuild the crate on every invocation.
 fn watch(path: &str) {
-    if let Some(resolved) = git(&["rev-parse", "--git-path", path]) {
-        if std::path::Path::new(&resolved).exists() {
-            println!("cargo::rerun-if-changed={resolved}");
-        }
+    if let Some(resolved) = git(&["rev-parse", "--git-path", path])
+        && std::path::Path::new(&resolved).exists()
+    {
+        println!("cargo::rerun-if-changed={resolved}");
     }
 }
 
