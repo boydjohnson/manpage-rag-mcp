@@ -1505,6 +1505,15 @@ What makes it trustworthy is that it moves with the thing it is a proxy for:
 | ×4 (shipped) | **0.962** | 0.760 | 77.0% | 0.587 |
 | ×8 | 0.979 | 0.860 | 77.0% | 0.589 |
 
+> **§47.9.6 reran this grid on the current store and the monotonicity is
+> gone.** Recall@6 is 82.4% at ×1, ×2, ×4 and ×8 — the same 61 cases, not
+> just the same count — the paraphrase set does not move at all, and MRR
+> *falls* as the budget widens, 0.644 → 0.630. The probe mean still rises,
+> 0.841 → 0.939, so the proxy moves and the thing it proxies for does not.
+> Either it stopped tracking when the corpus reached 16,292 pages, which
+> would leave the shipped ×4 unjustified and 46% slower for nothing, or
+> recall@6 was always too coarse to see what it sees. Unsettled.
+
 Four configurations, monotone in both columns, on a corpus where the labelled
 set independently agrees. That is the whole claim: not that 0.962 is good,
 but that a drop in it means a drop in answers.
@@ -8675,7 +8684,12 @@ and §34 forced:
 > gets the recalls exactly and the MRRs as 0.630 and 0.321.** Both recall
 > figures reproduce to the case; neither MRR does, and an outside tester
 > read 0.630 and 0.321 too. The discrepancy is not the label edit of
-> §47.9.3, which is neutral in all eight cells. Unresolved — §47.10.
+> §47.9.3, which is neutral in all eight cells. **§47.9.6
+> resolves it:** the store these columns were measured on no longer exists —
+> it was a `cp -Rc` clone, and the live index matches none of the three on
+> trees, `next_id` or repeat count — and MRR at three decimals is a property
+> of the forest, which the ANN budget alone moves by 0.014 while recall@6
+> holds at 61/74.
 
 ### 36.1 The two cases come back exactly
 
@@ -11843,7 +11857,9 @@ getting the same number out of them, and that is now on record.
 > recalls reproduce to the case. Both MRRs come back as `critique2.md`'s
 > 0.630 and 0.321, not as §36's 0.627 and 0.320, with and without §47.9.3's
 > label edit. So this paragraph has it backwards: the agreement is to three
-> decimals, and it is `DESIGN.md` that disagrees.
+> decimals, and it is `DESIGN.md` that disagrees. §47.9.6 says why: both the
+> reviewer and this run read the live store, and §36 read a clone that has
+> since been deleted.
 
 The schema figures do the opposite, and usefully. Three readings of the two
 frames a client is handed before it asks anything:
@@ -12473,6 +12489,81 @@ are **lost** by adding the semantic half, `stop a copy from saturating the
 network` from rank 4 and `what do the error numbers in errno mean` from rank
 1. That is 21 gained against 2 lost, and the 2 are not hypothetical.
 
+#### 47.9.6 Why §36's MRRs are 0.627 and 0.320: the store is gone, and MRR at three decimals is a property of the forest
+
+§47.9.5 left this open and declined to name a mechanism. Three experiments
+name it.
+
+**The code is not the cause, decisively.** §36 landed in `5796080`. Built
+there in a detached worktree with the same backend and run against the same
+cloned index, its own evaluator reports **82.4% (61/74) at 0.630** and
+**55.3% (21/38) at 0.321** — and 56.8% / 0.437 and 28.9% / 0.208 for the
+lexical halves. Identical to current `main` in all eight cells. `git log`
+also shows no commit touching `cases.txt` or `paraphrases.txt` between
+§36 and `819ebb7`, and the files in that worktree are byte-identical to
+pre-§47.9.3 `main`. So neither the retrieval code nor the sets moved.
+
+**The store is the cause, and it is a fourth store.** `examples/store
+--audit` on the live index against §36's own three columns:
+
+| | §36 cold | §36 forced | §36 fixed | **live index** |
+| --- | --- | --- | --- | --- |
+| arroy items | 224,085 | 448,170 | 224,085 | 224,085 |
+| trees | 110 | 91 | 103 | **104** |
+| `next_id` | 224,085 | 448,170 | 448,170 | **226,297** |
+| repeated vectors | 3,844 / 134 chunks | 227,929 / 88,661 | 3,844 / 134 | **3,608 / 130** |
+| probe mean / worst | 95.2% / 70.0% | 91.3% / 44.0% | 94.5% / 64.0% | **93.9% / 64.0%** |
+
+It matches none of them. `updated_at` is 2026-12-04 12:10 and §36's commit
+is 2026-12-05 17:05, so the store every figure in §47.9.5 was read from
+predates the section whose numbers it fails to reproduce — and §38.1's
+`cp -Rc` discipline is why: §34, §35 and §36 ran their forced passes on
+clones, so the store they measured was never the live one and no longer
+exists anywhere. §20's rule is that a number nobody can attribute is
+worthless; §36's two MRRs are numbers nobody can reproduce, because the
+forest they were computed over was thrown away.
+
+**And three decimals of MRR is well inside what the forest decides.**
+Varying only arroy's `search_k` multiplier on this one store, same code,
+same cases:
+
+| oversampling | probe mean | worst probe | labelled recall@6 | labelled MRR | paraphrase |
+| --- | --- | --- | --- | --- | --- |
+| ×1 | 0.841 | 0.180 | 82.4% (61/74) | **0.644** | 55.3% / 0.321 |
+| ×2 | — | — | 82.4% (61/74) | **0.636** | 55.3% / 0.321 |
+| ×4, shipped | 0.939 | 0.640 | 82.4% (61/74) | **0.630** | 55.3% / 0.321 |
+| ×8 | — | — | 82.4% (61/74) | **0.630** | 55.3% / 0.321 |
+
+Recall@6 does not move — the same 61 cases, not merely the same count. MRR
+spans 0.014, which is more than four times the 0.003 this subsection set out
+to explain, and 0.636 and 0.630 are both in that span alongside §32.4's
+"unsorted" 0.636 and §36's 0.627. **So the answer is that MRR at this
+precision is a property of the approximate layer and the forest, not of the
+retrieval design, and publishing it to three decimals asserts a
+reproducibility the store cannot deliver.** Recall@6, which is what every
+comparison in §10, §15, §16, §25, §32, §34 and §36 actually turns on,
+reproduces exactly across two stores, two commits and four ANN budgets.
+
+**The experiment also contradicts §9, which is a bigger problem than the
+thing it was run to settle.** §9 justifies the shipped ×4 with a four-row
+grid monotone in both columns — ×1 at 73.0% / 0.556 rising to ×4 at 77.0% /
+0.587 — and states the claim plainly: "not that 0.962 is good, but that a
+drop in it means a drop in answers." On this store a drop in it is not a
+drop in answers. The probe mean falls 0.939 → 0.841 and the worst probe
+0.640 → 0.180, which is a large drop in the proxy; recall@6 stays at exactly
+61/74, the paraphrase set does not move in either column at any setting, and
+MRR gets **better**. The shipped ×4 costs 46% more hybrid query time across
+the 74 cases — 6.23s against 4.26s — for no measured gain on this corpus.
+
+Two readings, and this subsection does not choose. Either the proxy stopped
+tracking when the corpus grew to 16,292 pages, in which case §9's argument
+for ×4 has expired and the default is unjustified; or recall@6 at a window
+of six is simply too coarse to see what the proxy sees, in which case §9's
+grid was reading seed noise as signal in the first place and the agreement
+it rests on was luck. Settling it needs the labelled set scored at a wider
+window — recall@20, say — where a change of order has somewhere to show up,
+and that has never been run. §10.3's open items are the right place for it.
+
 ### 47.10 Not settled
 
 * **Neither review's headline finding is the most expensive one in here, and
@@ -12530,18 +12621,19 @@ network` from rank 4 and `what do the error numbers in errno mean` from rank
   case, only as this prose. A third file — shared vocabulary, filtered,
   its own denominator — is the obvious answer and is not designed; the
   question it would have to settle first is what it is a baseline *for*.
-* **§36's two MRRs are the open discrepancy now.** §47.9.5 confirms both
-  recalls to the case and measures `gcp(1)` as exactly score-neutral in all
-  eight cells, so §47.9.3's reasoned claim is verified and the bullet that
-  stood here is closed. What replaces it is smaller and stranger: the
-  labelled MRR is 0.630 and the paraphrase MRR 0.321 on this corpus and this
-  build, where §36 records 0.627 and 0.320. Three thousandths and one, on a
-  deterministic computation over a fixed corpus, reproduced across two case
-  files and two runs, and matching what an outside tester reported. Either
-  §36 measured a state this tree can no longer produce, or one of the two is
-  an average over a different denominator. Nothing here says which, and
-  §46.5's unsettled walker question is the same shape: two readings of one
-  quantity and neither retired.
+* **§9's proxy no longer tracks what it is a proxy for.** §47.9.6 went
+  looking for §36's missing three thousandths, found them — the store was a
+  clone and is gone, and MRR at that precision is a forest property — and on
+  the way falsified something load-bearing. §9 picks the shipped oversampling
+  of ×4 off a grid monotone in recall and MRR, and argues the probe mean is
+  trustworthy because "a drop in it means a drop in answers". On this store
+  the probe mean drops 0.939 → 0.841 and the worst probe 0.640 → 0.180 with
+  **no** change in recall@6 — the same 61 cases — no change anywhere in the
+  paraphrase set, and MRR moving the wrong way. So ×4 buys 46% more query
+  time for nothing this project can measure. Whether the proxy expired with
+  corpus growth or recall@6 at a window of six was always too coarse to see
+  it is undecided, and the experiment that would decide it — the labelled set
+  at recall@20 — has never been run.
 * **No tester was asked to run again.** Four of seven top findings are
   answered by commits that landed after both runs, which is the best
   possible outcome and also means the reviews cannot be used to check the
