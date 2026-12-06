@@ -2557,6 +2557,380 @@ fn prefix_flags_page() -> String {
 /// caller that reads only the prose is the caller §26.5 was about. The named
 /// expectations stay underneath, so the numbers are still pinned and a
 /// changed ceiling still fails here.
+/// Nothing a caller reads carries this file's provenance.
+///
+/// DESIGN.md §45. The doc comments on these structs are published verbatim
+/// as JSON Schema `description`, so a paragraph explaining which section
+/// measured a defect and which decision reversed it is payload a caller
+/// pays for once a session and cannot decline. §38.11 counted 8,417
+/// characters of it, 31.8% of the schema; §26.10 had already named one
+/// 705-character instance and the next pass found the proportion unchanged.
+///
+/// Three markers, and each one is a sentence written for a reader of
+/// `DESIGN.md` rather than for a caller:
+///
+/// * `§` or `DESIGN.md` — a citation only this repository can resolve.
+/// * `` [`Type::field`] `` — a rustdoc link, which renders as itself in
+///   JSON and which §38.11 found seven of, two of them circular.
+///   `get_see_also.build` read, in full: "The commit this server was built
+///   from. See [SectionOut::build]."
+///
+/// The repair was never "write less": §38.11's own words. Every sentence a
+/// caller acts on stayed, and where a rustdoc link had stood in for content
+/// the content was written out. What left is the history.
+///
+/// This test is the half that keeps it gone. The provenance has not been
+/// deleted — it is in `//` comments beside the fields, which do not reach
+/// the wire — so the cost of putting it back is one character, and §26.10
+/// to §38.11 is the measured record of that happening over four passes.
+#[tokio::test]
+async fn no_published_description_carries_this_files_provenance() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+
+    // A citation, a `DESIGN.md` reference, or a rustdoc link.
+    let provenance = |text: &str| -> Option<String> {
+        if let Some(at) = text.find('§') {
+            return Some(text[at..].chars().take(60).collect());
+        }
+        if let Some(at) = text.find("DESIGN.md") {
+            return Some(text[at..].chars().take(60).collect());
+        }
+        // `[`Ident::ident`]`, the form rustdoc resolves and JSON does not.
+        let bytes = text.as_bytes();
+        for (at, _) in text.char_indices() {
+            if !bytes[at..].starts_with(b"[`") {
+                continue;
+            }
+            let rest = &text[at + 2..];
+            let Some(end) = rest.find("`]") else { continue };
+            let inner = &rest[..end];
+            if inner.contains("::") && !inner.contains(' ') {
+                return Some(text[at..].chars().take(60).collect());
+            }
+        }
+        None
+    };
+
+    // Every `description` in a published schema, at any depth: properties,
+    // `$defs`, array items and enum variants all carry one.
+    fn descriptions(path: &str, node: &Value, into: &mut Vec<(String, String)>) {
+        let Some(object) = node.as_object() else {
+            return;
+        };
+        if let Some(Value::String(described)) = object.get("description") {
+            into.push((path.to_string(), described.clone()));
+        }
+        for key in ["properties", "$defs"] {
+            if let Some(Value::Object(children)) = object.get(key) {
+                for (name, child) in children {
+                    descriptions(&format!("{path}.{name}"), child, into);
+                }
+            }
+        }
+        if let Some(items) = object.get("items") {
+            descriptions(&format!("{path}[]"), items, into);
+        }
+        for key in ["oneOf", "anyOf"] {
+            if let Some(Value::Array(variants)) = object.get(key) {
+                for (which, variant) in variants.iter().enumerate() {
+                    descriptions(&format!("{path}|{which}"), variant, into);
+                }
+            }
+        }
+    }
+
+    let mut published: Vec<(String, String)> = Vec::new();
+    for tool in &served.client.list_all_tools().await? {
+        if let Some(described) = &tool.description {
+            published.push((
+                format!("{} (tool description)", tool.name),
+                described.to_string(),
+            ));
+        }
+        descriptions(
+            &format!("{}.inputSchema", tool.name),
+            &Value::Object((*tool.input_schema).clone()),
+            &mut published,
+        );
+        if let Some(schema) = &tool.output_schema {
+            descriptions(
+                &format!("{}.outputSchema", tool.name),
+                &Value::Object((**schema).clone()),
+                &mut published,
+            );
+        }
+    }
+    for template in &served.client.list_all_resource_templates().await? {
+        if let Some(described) = &template.description {
+            published.push((
+                format!("{} (resource template)", template.name),
+                described.clone(),
+            ));
+        }
+    }
+    published.push((
+        "INSTRUCTIONS".to_string(),
+        served
+            .client
+            .peer_info()
+            .and_then(|info| info.instructions.clone())
+            .unwrap_or_default(),
+    ));
+
+    // A loop over nothing would pass, which is the §39.3 failure.
+    assert!(
+        published.len() > 50,
+        "only {} published strings were examined; the surface has more",
+        published.len()
+    );
+    let mut offenders = Vec::new();
+    for (what, text) in &published {
+        if let Some(quoted) = provenance(text) {
+            offenders.push(format!("{what}: …{quoted}…"));
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "provenance a caller cannot resolve is published in {} place(s) (§38.11, §45);          move it to a `//` comment beside the field:\n{}",
+        offenders.len(),
+        offenders.join("\n")
+    );
+    Ok(())
+}
+
+/// `40_000` as `40,000`, independently of the server's own renderer.
+///
+/// DESIGN.md §40.6. The test states the typography rather than importing it,
+/// for §40.3's reason: a test that reads its expected value from the code
+/// under test asserts only that the code is self-consistent.
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// The prose doors and the schema state the same three numbers.
+///
+/// DESIGN.md §40.6. `get_man_section` and `lookup_flag` publish the section
+/// budget as `default`, `minimum` and `maximum`; the resource templates and
+/// `INSTRUCTIONS` state it in words, because a resource template publishes
+/// no schema and prose is the only machine-readable part that door has. Two
+/// statements of one budget is §39.2's shape again — one number, two doors —
+/// and this is the assertion that they agree.
+///
+/// It is what §40.5 found missing: the prose used to restate the numbers
+/// with nothing comparing it to the schema, and a perturbation of the
+/// ceiling left the sentences naming the old one while the suite stayed
+/// green.
+#[tokio::test]
+async fn the_prose_doors_state_the_bounds_the_schema_publishes() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let tools = served.client.list_all_tools().await?;
+
+    // Every integer parameter says what it does when it is omitted, not
+    // only what it refuses. `default` is a JSON Schema keyword and the
+    // sentences that used to carry the number no longer do (§40.6).
+    let mut defaulted = 0;
+    for tool in &tools {
+        let Some(properties) = tool.input_schema.get("properties") else {
+            continue;
+        };
+        let Some(properties) = properties.as_object() else {
+            continue;
+        };
+        for (argument, declared) in properties {
+            let integral = match declared.get("type") {
+                Some(Value::String(one)) => one == "integer",
+                Some(Value::Array(many)) => many.iter().any(|name| name == "integer"),
+                _ => false,
+            };
+            if !integral {
+                continue;
+            }
+            defaulted += 1;
+            assert!(
+                declared.get("default").and_then(Value::as_u64).is_some(),
+                "{}.{argument} publishes no default, so the value it uses when omitted is                  nowhere a program can read it: {declared}",
+                tool.name
+            );
+        }
+    }
+    assert!(
+        defaulted >= 4,
+        "only {defaulted} integer parameters were examined; the surface has four"
+    );
+
+    // The section budget, read off the tool that takes it.
+    let budget = tools
+        .iter()
+        .find(|listed| listed.name == "get_man_section")
+        .expect("get_man_section is listed")
+        .input_schema
+        .get("properties")
+        .and_then(|properties| properties.get("max_chars"))
+        .expect("get_man_section publishes max_chars")
+        .clone();
+    let number = |key: &str| {
+        budget
+            .get(key)
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| panic!("get_man_section.max_chars publishes no {key}: {budget}"))
+    };
+    let (floor, ceiling, default) = (
+        thousands(number("minimum")),
+        thousands(number("maximum")),
+        thousands(number("default")),
+    );
+    let range = format!("{floor}..={ceiling}");
+    let by_default = format!("{default} by default");
+
+    // Both resource templates, which have no schema to say it in.
+    let templates = served.client.list_all_resource_templates().await?;
+    assert!(!templates.is_empty(), "no resource templates are published");
+    for template in &templates {
+        let described = template.description.clone().unwrap_or_default();
+        assert!(
+            described.contains(&range),
+            "the {} template does not state the budget's range as {range}: {described}",
+            template.name
+        );
+        assert!(
+            described.contains(&by_default),
+            "the {} template does not state the budget's default as {by_default}: {described}",
+            template.name
+        );
+    }
+
+    // And `INSTRUCTIONS`, which says it for the read path in prose.
+    let instructions = served
+        .client
+        .peer_info()
+        .and_then(|info| info.instructions.clone())
+        .unwrap_or_default();
+    assert!(
+        instructions.contains(&range),
+        "INSTRUCTIONS does not state the budget's range as {range}"
+    );
+    assert!(
+        instructions.contains(&format!("{default} characters of body by default")),
+        "INSTRUCTIONS does not state the budget's default as {default}"
+    );
+    Ok(())
+}
+
+/// Every bound the schema publishes is clamped to, not refused.
+///
+/// DESIGN.md §40. `the_published_schema_states_the_range_a_bound_is_clamped_to`
+/// asserts the first half of the property — that the range a clamp applies
+/// is in the machine-readable part of the schema. This is the other half:
+/// that the numbers it publishes are the numbers a caller actually gets
+/// when it asks for something outside them. §30.5 settled that the server
+/// clamps rather than refuses, so a published `maximum` is a promise about
+/// what comes back and not only about what is accepted.
+///
+/// Four other tests already assert this behaviour on one parameter each
+/// (§40.4 tables them), and every one of them states its expected value as
+/// a literal. None of them reads the schema, and the schema pin below does
+/// not call a tool, so nothing compared the published bound against the
+/// applied one. This does: the bounds are read out of `tools/list` and the
+/// expected result is the bound that was read, so no number appears here at
+/// all. That is §39.3's move — enumerate the surface, not the instances —
+/// applied to a pair of claims rather than to one of them, and it is what
+/// lets the constants behind the two sites be named once (§40.1).
+///
+/// It cannot notice a bound that *moves*: after the fold the two sites agree
+/// by construction. The tests that notice that are the ones with numbers in
+/// them, including the pin below — §40.3 measured this and argues they must
+/// stay.
+#[tokio::test]
+async fn a_value_outside_a_published_range_is_clamped_to_it_rather_than_refused()
+-> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let root = served.root.to_string_lossy().into_owned();
+    let tools = served.client.list_all_tools().await?;
+
+    // The echoed field, per parameter, and arguments that reach a real
+    // answer on the fixture so the clamp is observed through a response
+    // rather than through a refusal.
+    let cases: [(&'static str, &str, &str, Value); 4] = [
+        (
+            "search_man",
+            "limit",
+            "limit",
+            json!({ "query": "archive" }),
+        ),
+        (
+            "get_man_section",
+            "max_chars",
+            "max_chars",
+            json!({ "name": "tar" }),
+        ),
+        (
+            "lookup_flag",
+            "max_chars",
+            "max_chars",
+            json!({ "name": "tar", "flag": "-z" }),
+        ),
+        (
+            "reindex_man_pages",
+            "reports",
+            "reports",
+            json!({ "paths": [root] }),
+        ),
+    ];
+
+    for (tool, argument, echoed, base) in cases {
+        let declared = tools
+            .iter()
+            .find(|listed| listed.name == tool)
+            .unwrap_or_else(|| panic!("{tool} is listed"))
+            .input_schema
+            .get("properties")
+            .and_then(|properties| properties.get(argument))
+            .unwrap_or_else(|| panic!("{tool} publishes no {argument}"))
+            .clone();
+        let floor = declared
+            .get("minimum")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| panic!("{tool}.{argument} publishes no floor: {declared}"));
+        let ceiling = declared
+            .get("maximum")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| panic!("{tool}.{argument} publishes no ceiling: {declared}"));
+
+        // Below the floor. Zero is below every floor on this surface and is
+        // what a caller that meant "no opinion" sends instead of omitting
+        // the parameter.
+        let mut arguments = base.clone();
+        arguments[argument] = json!(0);
+        let under = served.ok(tool, arguments).await?;
+        assert_eq!(
+            under[echoed].as_u64(),
+            Some(floor),
+            "{tool}.{argument}=0 did not come back as the published floor {floor}: {under}"
+        );
+
+        // Far above the ceiling, rather than one past it: a caller that has
+        // mistaken a budget for a limit is the case §30.5 decided, and the
+        // response has to say which number it used.
+        let mut arguments = base.clone();
+        arguments[argument] = json!(ceiling * 50 + 1);
+        let over = served.ok(tool, arguments).await?;
+        assert_eq!(
+            over[echoed].as_u64(),
+            Some(ceiling),
+            "{tool}.{argument} past its ceiling did not come back as {ceiling}: {over}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_published_schema_states_the_range_a_bound_is_clamped_to() -> anyhow::Result<()> {
     let served = Served::new().await?;
