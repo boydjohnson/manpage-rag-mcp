@@ -40,6 +40,11 @@ PROTECT = [
     "~/.cache/man-rag",                        # ditto, in a README example
 ]
 SUBS = [
+    # The uppercase environment-variable prefix. Added after the fact: the
+    # original table had only the hyphenated and snake_case spellings, so the
+    # code was renamed by hand and three prose mentions survived the pass
+    # (DESIGN.md §56.3).
+    (re.compile(r"MAN_RAG_"),           "MANPAGE_RAG_"),
     (re.compile(r"\bman_mcp_server\b"), "manpage_mcp_server"),
     (re.compile(r"man-mcp-server"),     "manpage-mcp-server"),
     (re.compile(r"\bman_parser\b"),     "manpage_parser"),

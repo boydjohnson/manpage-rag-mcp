@@ -5025,7 +5025,7 @@ any improvement happened.
 
 ### 20.2 What the build id is, and where it is
 
-`build.rs` stamps `MAN_RAG_BUILD` with the commit — `git rev-parse
+`build.rs` stamps `MANPAGE_RAG_BUILD` with the commit — `git rev-parse
 --short=12 HEAD`, plus `-dirty` when the tree carried uncommitted changes,
 and `unknown` where there was no git to ask. The commit leads because the
 commit is what a number has to be diffed against. Cargo decides when to
@@ -12383,13 +12383,14 @@ from a client is worse than one that answers less well and says so.
 ### 49.6 The default index path is macOS-only, in a project that compiles for Linux in CI
 
 `crates/manpage-mcp-server/src/main.rs`, `index_dir`: `--index`, then
-`MAN_RAG_INDEX`, then `$HOME/Library/Application Support/man-rag`. The
-third is written out as a literal. CI's `gpu-backends` job compiles the
-`vulkan` backend on amd64 Linux (§9.4), §2 reads `MANPATH` and `manpath(1)`
-rather than assuming `/usr/share/man` precisely so the corpus is not
-Mac-shaped, and the fallback that decides where the index lands is the one
-place that still is. On Linux it produces a path under `$HOME` that nothing
-else on the machine uses.
+`MANPAGE_RAG_INDEX` (and the old `MAN_RAG_INDEX`, §56.3), then
+`$HOME/Library/Application Support/man-rag`. The third is written out as a
+literal. CI's `gpu-backends` job compiles the `vulkan` backend on amd64
+Linux (§9.4), §2 reads `MANPATH` and `manpath(1)` rather than assuming
+`/usr/share/man` precisely so the corpus is not Mac-shaped, and the
+fallback that decides where the index lands is the one place that still is.
+On Linux it produces a path under `$HOME` that nothing else on the machine
+uses.
 
 Work: an OS-aware data directory. `$XDG_DATA_HOME` then
 `$HOME/.local/share` on Linux, the existing path on macOS, and the known-good
@@ -12437,7 +12438,7 @@ that has said **Implemented** for some time. The README also offers
 it as a design intention. And the file has a `## manpage-parser` section with a
 `### Try it`, a `## manpage-index` section with a `### Try it`, and nothing for
 the server — no install line, no MCP client configuration, no mention of
-`--read-only` or `MAN_RAG_INDEX`.
+`--read-only` or `MANPAGE_RAG_INDEX`.
 
 Both reviews raised this and `CRITIQUE.md` scored distribution readiness
 5/10, which is the only score in either review that is about something
@@ -13639,6 +13640,13 @@ a store with no entry ids in it is indistinguishable from a corpus of
 nothing but prose. The attribution arrives with the next full pass, not
 with the binary.
 
+> **§55 corrects that last sentence.** It is true of the vector store and
+> false of the lexical index. A tantivy directory holds its own schema, so
+> a forced pass over an index that predates `entry_id` rewrites all 16,292
+> pages *without* the field; the directory has to be deleted and rebuilt.
+> §55 is the run that found it, on this host's live index, and the identical
+> claim about `environments` had been standing since §10.5.
+
 ## 53. Two test files had never run in CI once, and the job that runs them became affordable only because §50 happened
 
 ### 53.1 What was driven
@@ -14056,6 +14064,149 @@ text is the thing that travels.
   current.
 
 
+## 55. A field is added to a new directory, not to an index, and two comments had said otherwise
+
+### 55.1 What was driven
+
+§52 shipped and the obvious next step was to see it work on this host: install
+the server, pass the index, ask for `--strip-components`. The pass reported
+`updated 16292 skipped 0` in 112.7 s and the answer came back
+
+```
+tar(1)/OPTIONS   matched_flag null
+```
+
+which is the one outcome §52.5 had ruled out. The field was in the schema the
+binary builds, every document had just been rewritten, and the hit carried
+nothing.
+
+### 55.2 The schema is a property of the directory
+
+`tantivy/meta.json`, read straight off the live index after that pass:
+
+```
+chunk_id page_name page_name_exact section section_group heading
+flags entry_flags body summary environments
+```
+
+`entry_id` is not there, and no pass could have put it there. `Index::open`
+uses the schema it finds in the directory; `schema::fields_of` resolves the
+field to `None`; `entry_document` skips a field it does not have; the search
+reads `None` back. Every step of that is the graceful degradation §52.5
+designed, working exactly as intended and adding up to a feature that cannot
+be switched on.
+
+Deleting `tantivy/` and running the same forced pass again rebuilt it with
+the current schema in 61.9 s — `updated 16292`, `entry_id` present — and the
+same query then answered:
+
+```
+tar(1)/OPTIONS        matched_flag {"flags":["--strip-components"],
+                                   "term":"--strip-components count"}
+npm-install(1)/NAME   matched_flag null
+```
+
+The second line is §5.2's mention-versus-definition distinction arriving in
+the response: `npm-install(1)` names `--strip-components` once while
+explaining what it does to a tarball, which is why it is a hit at all, and
+it documents no such flag — so it is attributed to nothing.
+
+### 55.3 The two stores do not degrade alike
+
+| | old data readable | a forced pass fixes it |
+| --- | --- | --- |
+| vector store (`owner`) | yes — a bare chunk id is the no-entry encoding | **yes**, it rewrites every value |
+| lexical index (tantivy) | yes — the field resolves to `None` | **no**, the schema is fixed at creation |
+
+Both halves of §52.5's "no migration" claim are true. Only one half of the
+*recovery* claim is, and §52.6 asserted the wrong one for the lexical index.
+
+### 55.4 The same sentence had been standing for `environments`
+
+`Fields::environments` carries the identical promise — "the next full reindex
+writes the field and turns the clause on" — and §52 copied its shape
+deliberately, as the precedent for a field that may be absent. The promise is
+false there too, and worse: `can_confine` is `environments.is_some()` and
+`set_confining` is gated on it, so an index created before that field
+confines post-hoc *forever*, however many full passes run over it. §12.4 is
+the measurement of what an unconfined retriever does to a narrowed query —
+`sections: ["2","3"]` coming back six-for-six in section 1 — and nothing
+anywhere said the only way out of the path that replaced it is a new
+directory.
+
+Both comments now say so, and name the measurement rather than the intention.
+
+### 55.5 Two operational notes from the same run
+
+**The server's index root is not the directory it indexes.** `ManServer::open`
+does `ManIndex::open(dir.join("index"))` with the vector store at
+`dir/vectors`, so the lexical half of this host's index lives at
+`~/Library/Application Support/man-rag/index` and a pass aimed at the parent
+quietly builds a second, parallel index beside the live one. `lsof` on the
+running server is what says which directory is the live one; mine built 211 MB
+of index nobody was reading.
+
+**`manpage-index`'s example could not force a pass.** §34 added `--force` to
+`manpage-embed`'s example and left its sibling without one, and the sibling
+is the only tool in the workspace that can rewrite the lexical half *without*
+an encoder beside it — which is the whole of the 113-second path above,
+against a full re-embed's 26 minutes (§34.1). It takes `--force` now.
+
+### 55.6 Three branches held `## 53` at once, and two numbers crossed in the post
+
+This section was written as §53, which main took while it was open. It is
+the sixth instance of §44.7, and the first with three claimants:
+
+| branch | PR | opened | number |
+| --- | --- | --- | --- |
+| `claude/ci-weights-job` | #41 | 18:27 | merged 18:47, holds §53 |
+| `claude/model-redistribution` | #42 | 18:36 | merged 19:01, holds §54 |
+| `claude/schema-fields-are-not-added-in-place` | #43 | 18:45 | §55, this one |
+
+Each branch checked the highest `## N` on main and each check was right when
+it ran. The first to merge keeps its number; for the rest the only tie-break
+left is the order the pull requests were opened, which is what settled §54
+and §55 — agreed between the two sessions holding them rather than derived
+from anything in the repository. #44 is a fourth concurrent branch editing
+this file and claims no number at all, which is why it is not in the table.
+§54 was absent from this branch until #42 merged, which it did at 19:01,
+before this section landed; §54 now sits directly above §55 here because of
+that merge and not because of anything this branch did. The gap is a
+property of the scheme, not a mistake, and it closes when the
+earlier-opened branch merges.
+
+§51.7 concluded that §45.5's snapshot check cannot catch this and named the
+fix: a CI check that fails when the branch's highest `## N` is not greater
+than main's. It is still unwritten, and this is the sixth section to say so.
+
+Merging main also left two sentences stale rather than wrong, recorded here
+because the alternative is editing another section's measurement:
+
+* §52 says the semantic round trip is tested in `trees.rs` "because
+  `tests/store.rs` is gated on `have_onnx_model` and runs neither here nor
+  in CI". The second half stopped being true nine minutes before this
+  branch opened: §53's fourth job fetches the pinned encoder and runs both
+  gated suites. The reason for putting the round trip in `trees.rs` stands
+  on its own — it needs no weights, so it runs in the job that has none.
+* §53.5's counts went stale within the hour of being written, and §53.5
+  says so itself: the paragraph re-landed as #44 reports lib 23 and
+  `trees.rs` 9 on the merged branch, against the 20 and 8 of the run
+  before it, because §52 added three lib tests and a ninth to `trees.rs`.
+  So the number this section was going to correct corrects itself
+  upstream, and the §49.9.4 argument it makes — that a guard pinning its
+  counts would have gone red on somebody else's merge — is this collision
+  seen from the CI side.
+
+Run locally against §52's changes with the weights symlinked in, the two
+suites §53 added to CI agree with it: `embed.rs` 7, `store.rs` 9, the
+latter exercising `encode_owner` through a real LMDB store rather than a
+unit test. §53.5 reports the same two numbers from two runners, and the
+session that wrote that job measured them a third time. §53's fourth job
+has since run on this branch as well, on the push before the rebase that
+wrote this paragraph, and reports 7 and 9 again beside 23 in the
+`manpage-embed` lib, so four independent measurements agree and none of this
+rests on the local run alone.
+
 ## 56. The rename: what a mechanical change still had four decisions in it
 
 ### 56.1 What was driven
@@ -14098,6 +14249,31 @@ The two user-facing environment variables are read under both names.
 `MAN_RAG_LOG` are still honoured and print one line on stderr saying they are
 the old names. `MANPAGE_RAG_BUILD`, `_DEEP` and `_LENS` are renamed outright,
 being build-time or dev-only.
+
+None of that uppercase renaming was the script's work. Its rules covered the
+hyphenated and snake_case spellings only, so every `MAN_RAG_*` occurrence was
+renamed by hand. The three in code were safe without anyone being careful:
+`env!` and `try_from_env` fail loudly when a name moves on one side only. The
+three in prose had nothing checking them and went through the pass untouched
+— §20.2 still said `build.rs` stamps `MAN_RAG_BUILD`, and §49.6 and §49.8
+still named `MAN_RAG_INDEX` beside crate paths the script *had* rewritten in
+the same sentence. They were caught by re-grepping while merging §55, not by
+the rename, and a tenth rule covering `MAN_RAG_` now exists so a second
+checkout does not inherit the omission. The gap is the inverse of the one-shot
+problem in §56.6 — there a rule was too broad for the prose quoting the old
+names, here the table was too narrow for the prose describing them — and both
+times the compiler covered the code while nothing covered the document.
+
+The tenth rule does not escape that problem so much as extend it to the
+uppercase names. Those are the two spellings the server still *reads*, and
+prose that discusses the transition has to quote them as the old names to say
+anything true about it, so a second pass would now corrupt those quotations
+the way the first pass corrupted §56.2's. Adding them to `PROTECT` is not the
+answer and is worth saying why: `PROTECT` swaps exact strings, and the bare
+`MAN_RAG_INDEX` is also every occurrence the rule exists to rewrite on an
+un-renamed checkout, so protecting it would defeat the rule rather than
+narrow it. Run-once-on-an-unrenamed-checkout stays the whole guarantee, and
+the tenth rule is one more reason it has to hold.
 
 The `_meta` key prefix is not treated that way: `man-rag/max_chars` and its
 five siblings become `manpage-rag/…` with no transition. Six keys, 15
@@ -14185,7 +14361,13 @@ after this merges pays the two seconds once more.
   substitution tool cannot tell a name from a name being discussed. It is
   documented as run-once-on-an-unrenamed-checkout and that is the whole
   guarantee.
-* **The section number was taken on a guess.** 53, 54 and 55 were claimed
-  within one hour by three branches. This is 56 because 55 is pushed on a
-  branch that has not merged. §51.7's check is still unwritten and this is
-  the seventh instance.
+* **The section number was taken on a guess, and the guess held.** 53, 54 and
+  55 were claimed within one hour by three branches. This is 56 because 55
+  was pushed on a branch that had not merged; it has since merged as §55 and
+  this section needed no renumbering, the first pair today that cost neither
+  side a renumber. That is not the check working — §51.7's is still
+  unwritten, and this is the seventh instance. It is the number having been
+  agreed between two sessions before either branch pushed, which is what the
+  unwritten check would automate. The cost of a late collision is in §55.6;
+  the cost of an early one is zero, which is the better argument for building
+  the thing than any of the six renumbers.

@@ -2,6 +2,10 @@
 //!
 //! ```text
 //! cargo run --release -p manpage-index --example build -- /tmp/manpage-index
+//! # Rewrite every page's documents, changed or not. The lexical half of
+//! # what DESIGN.md §34 added to `manpage-embed`'s example, which is the only
+//! # way to reach the force path without an encoder beside it.
+//! cargo run --release -p manpage-index --example build -- /tmp/manpage-index --force
 //! cargo run --release -p manpage-index --example build -- /tmp/manpage-index --query "throttle bandwidth"
 //! cargo run --release -p manpage-index --example build -- /tmp/manpage-index --flag tar:--strip-components
 //! ```
@@ -37,12 +41,14 @@ fn main() -> anyhow::Result<()> {
     let mut flag = None;
     let mut section = None;
     let mut evaluate = false;
+    let mut force = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--query" => query = args.next(),
             "--flag" => flag = args.next(),
             "--section" => section = args.next(),
             "--eval" => evaluate = true,
+            "--force" => force = true,
             other => anyhow::bail!("unknown argument {other}"),
         }
     }
@@ -54,7 +60,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     if query.is_none() && flag.is_none() && section.is_none() {
-        build(&mut index)?;
+        build(&mut index, force)?;
     }
 
     if let Some(query) = query {
@@ -74,11 +80,11 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn build(index: &mut ManIndex) -> anyhow::Result<()> {
+fn build(index: &mut ManIndex, force: bool) -> anyhow::Result<()> {
     eprintln!("indexing into {}", index.directory().display());
     let started = Instant::now();
     let report = index.reindex(
-        &ReindexRequest::new(),
+        &ReindexRequest::new().forced(force),
         &mut |tick| {
             // The pass decides how often to report now, so this prints what it
             // is given rather than striding again on top of it.
