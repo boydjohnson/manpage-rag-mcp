@@ -15136,24 +15136,56 @@ dangle, and `build.rs:33` is `if !std::path::Path::new(onnx).exists()` —
 goes unset and `embed.rs` and `store.rs` compile to nothing.
 
 So: repair the checkout holding the real copies first, or repoint the links
-afterwards at `crates/manpage-embed/models/…`. And verify with `--list`
-rather than with a pass, because a pass is what you get either way.
+afterwards at `crates/manpage-embed/models/…`.
 
-**This is not silent, and where it becomes silent is the part worth knowing.**
-The absent branch prints `cargo::warning=manpage-embed:
-models/bge-small-en-v1.5/model.onnx is absent, building without the encoder`,
-naming the models README. But the line above it is
-`cargo::rerun-if-changed={onnx}`, so once the script has run against a path
-that does not exist, cargo re-runs it only when that path appears. The next
-`cargo test` with nothing else changed does not re-run `build.rs`, prints no
-warning, and reports two empty suites as successes.
+**And then move `build.rs`'s own mtime, because the repair does not take
+effect on its own.** This is the part the first two versions of this
+subsection got wrong, in opposite directions. It does not go silent after one
+build — it warns on *every* build while the path is absent. What it does
+instead is keep warning *after the repair*, and keep reporting empty suites,
+until something invalidates the build script's fingerprint.
 
-The announcement is therefore one build wide and every build after it is
-fully silent — which is worse than uniformly silent, because the warning
-scrolls past in the single run that had it and its absence afterwards reads
-as confirmation. A repaired checkout reports 24 / 7 / 6 / 9 / 9 / 2 from
-`cargo test -p manpage-embed --tests`; anything shorter is the answer, not a
-shorter run.
+Measured in a scratch crate carrying just the two lines `build.rs:32` and
+`:33` use — `cargo::rerun-if-changed={onnx}` and the `exists()` check — so
+the variable is isolated rather than inferred from the real crate:
+
+| state | next build warns? |
+| --- | --- |
+| path absent, four consecutive builds | yes, every time |
+| file created with a **current** mtime | **no** — cargo re-ran |
+| same file set to an **old** mtime | **yes** — cargo did not re-run |
+| after `touch build.rs` | no |
+
+mtime is the whole of it. A fresh fetch writes files newer than the last
+build, so cargo re-runs the script and the `cfg` turns on. A *move* or a
+repointed symlink presents the same bytes with their original dates, which
+are older than the build that already ran, so nothing looks changed and the
+script is not re-run. The `cfg` stays off, `embed.rs` and `store.rs` keep
+compiling to nothing, and the absent-weights warning keeps printing — which
+now reads as evidence that the move failed, when in fact it worked and only
+the fingerprint is stale.
+
+So the recipe needs a third step and the check has to come after it:
+
+```bash
+touch crates/manpage-embed/build.rs     # or: cargo clean -p manpage-embed
+for s in embed store; do
+  n=$(cargo test -p manpage-embed --test "$s" -- --list | grep -c ': test$')
+  echo "$s: $n"
+done
+```
+
+A repaired checkout reports 24 / 7 / 6 / 9 / 9 / 2 from `cargo test -p
+manpage-embed --tests` — verified target by target on this host. Anything
+shorter is the answer and not a shorter run. Without the `touch`, the
+`--list` loop reports 0 and 0 whether the move worked or not, which makes it
+a check that cannot fail usefully: the §53.2 problem reappearing inside the
+instruction written to detect it.
+
+This also supplies a mechanism for a note in another session's history that
+had none — that symlinking weights in required a `touch build.rs` before the
+gated suites appeared. It was recorded as a cargo caching quirk. The quirk is
+that weights arrive with mtimes older than the last build.
 
 §56.2's argument against renaming the index directory was that it would
 orphan what is already on disk. The weights are the same argument with a
