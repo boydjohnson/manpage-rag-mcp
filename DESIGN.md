@@ -13098,6 +13098,218 @@ over here.
   fixes. A rerun of `critique2.md`'s probe against `819ebb7` would cost one
   invocation and settle §49.2's third column; nothing has requested it.
 
+## 50. Three dry runs of `release.yml`: the risk was not where §48.7 put it, and two of the three failures were not where I looked first
+
+### 50.1 What was driven
+
+`release.yml` dispatched manually against `main` at `2ca279f`, run
+`47674133939`, which is the first time any of it executed. §48.7 listed six
+unverified things and ranked `ubuntu-24.04-arm` being a real runner label as
+the headline risk. That label was fine. Two things nobody had listed broke
+instead, and the leg expected to be least interesting passed end to end.
+
+| leg | verdict |
+| --- | --- |
+| `x86_64-unknown-linux-gnu` | success, artifact verified |
+| `aarch64-unknown-linux-gnu` | failure, in `Build` |
+| `aarch64-apple-darwin` | cancelled in the same second, no runner |
+| `x86_64-apple-darwin` | never started; cancelled by hand after 20 minutes queued |
+
+### 50.2 `macos-14` is not a configuration this repository can run
+
+The arm64 macOS job was cancelled at `16:37:08`, having started at
+`16:37:08`, with no runner assigned and no steps. The reason is not in the
+job log — there is none — but in the check run's annotation:
+
+> failure: The configuration 'macos-14-arm64-us-default' is not supported
+
+So the label was wrong, and wrong in a way that produces no log, no error in
+the run view, and a conclusion of `cancelled` rather than `failure`. The
+repository is public, so this is not a minutes or billing limit.
+
+`macos-13` behaved differently and no better: queued for twenty minutes with
+no runner and no annotation at all, until it was cancelled by hand. Nothing
+distinguishes "this label will never be scheduled" from "the queue is busy"
+from the outside, which is worth knowing before anybody waits on one again.
+
+Both macOS targets now build on `macos-latest`, the only label GitHub
+guarantees resolves to something, with the x86_64 one cross-compiling. That
+is a guess with better odds, not a verified fix; §50.6.
+
+### 50.3 Linux arm64 cannot compile `gemm-f16`, and no backend avoids it
+
+Eleven instances of `error: instruction requires: fullfp16`, ending
+`error: could not compile gemm-f16 (lib) due to 11 previous errors`. The
+baselines explain it exactly:
+
+| target | baseline features |
+| --- | --- |
+| `aarch64-apple-darwin` | `fp16`, `neon`, `v8.1a`, `v8.2a`, `v8.3a`, `v8.4a` |
+| `aarch64-unknown-linux-gnu` | `neon` |
+
+Apple Silicon has FP16 in its baseline and generic ARM64 Linux does not, so
+the same crate that compiles silently on every machine this project has been
+developed on cannot compile for the other ARM64 target.
+
+The tempting fix was a different backend, and it does not exist.
+`gemm-f16` arrives as `gemm` → `burn-flex` → `burn-dispatch`, and
+`burn-dispatch` depends on `burn-flex` unconditionally: `cargo tree -i
+burn-flex` with `--no-default-features --features ndarray` shows it anyway.
+Every backend this project can select pulls the crate that cannot build.
+
+`-C target-feature=+fp16` does compile it, and raises the floor to
+ARMv8.2-A. That is satisfied by Graviton2 and later, by Ampere Altra, and by
+anything that calls itself cloud ARM; it is not satisfied by a Cortex-A72,
+which is a Raspberry Pi 4, where the binary would die of `SIGILL` on its
+first matrix multiply. Shipping an artifact whose entire claim is
+self-containment and which crashes on a plausible machine is worse than not
+shipping it, so **there is no Linux arm64 asset.** The decision is recorded
+rather than hidden behind a target list, because the next person to add that
+target will hit the same eleven errors.
+
+### 50.4 What the one green leg actually proved
+
+More than the matrix did. `x86_64-unknown-linux-gnu` ran every step — cache
+miss, fetch at the pinned revision, `--check` over what it fetched, build,
+archive, digest, upload — and the artifact holds up to inspection:
+
+* 82.0 MiB `tar.gz` from a 148.79 MiB ELF. Smaller than the 92.7 MiB and
+  189.88 MiB of §48.5's macOS figures, which is the backend: no Metal
+  shaders.
+* The digest the runner wrote is the digest recomputed locally after
+  download: `02a837e5…810e`.
+* `models/bge-small-en-v1.5/1_Pooling/config.json` is in the tree, so
+  CLAUDE.md's rule holds in the artifact a user receives and not only in a
+  checkout.
+* `NOTICE` substituted both placeholders: "man-mcp-server main, built from
+  2ca279f35c8475b5c582da84dbe1e4bf2713be46". `main` because `GITHUB_REF_NAME`
+  on a dispatch is the branch; a tag would put the tag there, which is the
+  case nobody has run.
+* The binary names no `model.bpk` path and contains no `ms-marco` string.
+
+That last point is §47.5 reproduced on a different operating system, a
+different backend and a different linker, by a machine that has never seen
+this checkout. The dead-strip was not an artifact of one toolchain.
+
+The pinned fetch working on a cold runner is the part §48 most needed and
+could not test: §48.3 only ever proved that the pins matched files already on
+this host.
+
+### 50.5 The action pins were a year stale
+
+The run warned that `actions/checkout@v4`, `actions/cache@v4` and
+`actions/upload-artifact@v4` target Node 20 and were being forced onto
+Node 24. Current majors are `checkout` v7, `cache` v6, `upload-artifact` v7,
+`download-artifact` v8, `attest-build-provenance` v4 and
+`action-gh-release` v3 — so the file was written against versions old enough
+to be deprecated at birth. `ci.yml` was already on `checkout@v5`, which is
+the version this file now uses too; the rest move to current majors.
+
+This is the kind of thing a dry run is for and a review is not: every one of
+those pins reads as plausible.
+
+### 50.6 The second run: `macos-latest` schedules, and the road to the test had a pothole
+
+Run `47675105731`, the same workflow with §50.2's and §50.3's fixes, on the
+branch carrying them.
+
+`macos-latest` resolves. Both macOS legs were assigned runners within four
+seconds, and both went on to build and archive, which also puts the pinned
+fetch and its `--check` on a macOS runner for the first time. So §50.2's
+guess was right, and the earlier failure was the label and nothing deeper.
+
+The leg that had passed then failed, and not for any reason in §50.5's pin
+bump, which was the first guess and the wrong one. `GITHUB_REF_NAME` is the
+tag on a release and the *branch* on a dispatch, and this branch is
+`claude/release-dry-run-fixes`. The slash went into the archive name, so
+
+```
+tar -czf "dist/$name.tar.gz"
+```
+
+wrote `dist/man-mcp-server-claude/release-dry-run-fixes-….tar.gz` — one
+directory down, created without complaint by the `mkdir -p` above it. The
+step reported success with the archive on disk, and `upload-artifact` failed
+on a glob that matched nothing. An artifact *name* cannot contain a slash
+either, so the next step would have failed too.
+
+`v0.1.0` has no slash. A tagged release would never have hit this, which
+makes it a defect that exists only on the road driven to test the road — and
+the reason it is worth a subsection is that the first run's green leg had
+hidden it: run on `main`, which is also slash-free.
+
+The fix flattens the ref for the file name and leaves `NOTICE` quoting the
+real one.
+
+### 50.7 The third run: three artifacts, and one of them runs here
+
+Run `47677109451`, the ref-name fix on the same branch. Every leg green,
+`publish` skipped as designed, and three archives on disk for the first time:
+
+| asset | archive | binary |
+| --- | --- | --- |
+| `aarch64-apple-darwin` | 93.41 MiB | 183.33 MiB |
+| `x86_64-apple-darwin` | 93.56 MiB | 186.24 MiB |
+| `x86_64-unknown-linux-gnu` | 82.00 MiB | 148.79 MiB |
+
+Each archive's recorded `.sha256` matches what `shasum` computes here, each
+holds the same five entries — the binary, `NOTICE`, `models/README.md`,
+`models/bge-small-en-v1.5/config.json` and
+`models/bge-small-en-v1.5/1_Pooling/config.json` — and each `NOTICE` has its
+`@VERSION@` and `@COMMIT@` substituted. `lipo -archs` confirms `arm64` and
+`x86_64` respectively, so **the cross-compile works**: that bullet leaves
+"Not settled".
+
+The arm64 archive was extracted on this machine, outside any build tree, and
+handshaken. It answered `initialize` in 1.7 s, listed its eight tools, and
+returned
+
+```
+"page_name":"clock","score":0.04040800407528877
+```
+
+— the same seventeen digits every local build has returned since §47. Nothing
+on `stderr`. This is the first time a release artifact has been *executed*
+rather than inspected, and it is the one thing §47's whole investigation was
+for: a binary built on a machine that no longer exists, run from a directory
+that was never its `OUT_DIR`, loading its weights anyway. The score matching
+is a second fact, since this binary was built with `metal` and the local ones
+with `flex`; where that arithmetic actually ran was not determined.
+
+Two strings in the binary look like the defect and are not, which is worth
+recording because the next person to grep will find them:
+
+* `…/target/aarch64-apple-darwin/release/build/man-embed-…/out/model/model.rs`
+  is a panic location — the `file!()` of the generated source, baked in by
+  every `expect` in it. There is no `.bpk` string anywhere in the binary at
+  all, which is the check that matters.
+* `rerank_model` is a serde field name in the index metadata, next to
+  `embedding_model` and `updated_at`. It is the index format, not weights.
+
+### 50.8 Not settled
+
+* **Neither macOS binary has run on an x86_64 Mac.** The arm64 one runs
+  here (§50.7); the cross-compiled one is the right architecture and that is
+  all that is known about it. There is no Intel Mac in reach to settle it.
+* **A macOS binary is 34.5 MiB larger than the Linux one** and nothing here
+  explains the difference. `metal` against default features is the obvious
+  suspect and was not measured, so it stays a suspect.
+* **The attestation and the publish job remain unrun.** Both are gated on
+  `github.event_name == 'push'`, so only a tag reaches them, and
+  `gh attestation verify` has still never been pointed at anything.
+* **A cancelled job that never started looks like a configuration error only
+  in the annotations API.** Neither `gh run view` nor the run's own log says
+  anything. Worth remembering, not worth automating yet.
+* **No install path is documented** — unchanged from §48.7, and now there
+  are three verified artifacts to document one for. This is the largest
+  thing left: the pipeline produces assets nobody is told how to use.
+* **The Linux asset walks straight into §49.6.** `index_dir` falls back to
+  `$HOME/Library/Application Support/man-rag`, a literal, so the Linux
+  binary this pipeline now ships will put its index somewhere no Linux
+  machine keeps data. §49.6 found that by reading; shipping a Linux asset is
+  what turns it from untidy into user-facing, and the install path above
+  cannot honestly be written before it is fixed.
+
 ## 51. The token was in the argument list the whole time, and reading it turned three counts into claims about intent
 
 §49.3 named this and did not fix it: "a reindex holds the lock for hours,
