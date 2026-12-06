@@ -13097,3 +13097,190 @@ over here.
   possible outcome and also means the reviews cannot be used to check the
   fixes. A rerun of `critique2.md`'s probe against `819ebb7` would cost one
   invocation and settle §49.2's third column; nothing has requested it.
+
+## 50. The token was in the argument list the whole time, and reading it turned three counts into claims about intent
+
+§49.3 named this and did not fix it: "a reindex holds the lock for hours,
+and the token that would stop it is already in the argument list". Both
+outside reviews put it first — `critique2.md` as its one High, `CRITIQUE.md`
+in its §1 — and they are the only two findings in §49 that a user can hit
+without reading any of this file. This is the fix, and the interesting part
+is not the cancellation.
+
+### 50.1 What was driven
+
+`cargo test -p man-index --test index`, 56 cases, on `fbedb88` plus this
+change. No wall clock here is a measurement: the suite's fixtures are 12 and
+40 generated pages, and the figure that matters — §3.7.3's 7,447 seconds for
+the host's own manual — is the one this section is about and the one it did
+not re-run. What was checked is behaviour, in the four tests §50.6 lists.
+
+### 50.2 The shape, and why it is not rmcp's token
+
+rmcp puts a `CancellationToken` on `RequestContext`, cancels it on
+`notifications/cancelled` and on a dropped connection, and
+`reindex_man_pages` has taken a `RequestContext` since it was written. One
+`grep` for `.ct` over `crates/man-mcp-server/src/` returned nothing.
+
+The token does not reach `man-index`, and should not: the same `reindex` is
+called by three examples and a test suite with no async runtime between
+them, and dragging tokio into the lexical crate to ask one question would be
+the shape §47.5 complains about from the other direction. So the boundary is
+the one `semantic::SemanticIndex` already establishes — this crate names what
+it needs, somebody else implements it:
+
+```rust
+pub struct Cancel<'a> {
+    asked: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
+}
+```
+
+`Cancel::none()` for every caller with nobody to ask, which is all of them
+but one, and the server adapts its token in a line:
+
+```rust
+let withdrawn = || token.is_cancelled();
+index.reindex(&request, report, &Cancel::when(&withdrawn))
+```
+
+It is a required third argument rather than an `Option`, for the reason
+`Confinement`'s own doc comment gives for being one struct rather than three
+arguments: "adding an axis is a change every retriever has to look at". That
+cost twenty call sites, which is the price of the property.
+
+### 50.3 Where it is asked, and the floor that is left
+
+Three places, all of which the pass already stopped at to report:
+
+| Point | Granularity | What is lost |
+|---|---|---|
+| Each page, after its writes are in the transaction | 1 page | nothing |
+| Each batch, after the commit and the embed flush | 500 pages | nothing |
+| Inside the embed reporter | one flush | nothing |
+
+Stopping is not aborting. The pass stops *taking new work* and then runs the
+completion it always runs — commit the lexical writer, embed what is
+buffered, build the trees, sweep what it removed, rebuild the facets — so
+what landed is committed and searchable, and every page it never reached has
+no fingerprint written. That state is not a new one to reason about: it is an
+incremental pass that did less, which is what every pass after the first one
+is. §50.6's second test is that property.
+
+The floor is one embed flush. `SemanticIndex::index_pages` takes a reporter
+and not a predicate, so a flush cannot be interrupted part-done; widening
+that reaches every implementation of the trait, and §50.7 leaves it open.
+What this buys against 7,447 seconds is a stop inside one batch of 500
+pages rather than at the end of the pass, which is the difference the two
+reviews asked for.
+
+### 50.4 The three counts were about intent, and a stopped pass made that visible
+
+The defect this section is actually worth recording. `report.indexed`,
+`report.updated` and `report.folded` are incremented in the *decision*
+phase, before a single page is parsed — they count what the pass resolved to
+do. On a complete pass intent and outcome are the same thing and nobody had
+any reason to notice. The first test of cancellation printed this:
+
+```
+ReindexReport { indexed: 40, updated: 0, ..., cancelled: true }
+```
+
+against a `stats()?.pages` of 4. A report claiming forty indexed pages for
+four written ones is the worst available kind of wrong: §20's rule is that a
+number nobody can attribute is worthless, and this is a number that looks
+attributable and is not. It is narrowed now, from the set of pages the loop
+reached, and guarded on `stopped` so a complete pass takes a path no
+arithmetic touches and every figure in §10 through §36 stays the figure that
+was measured.
+
+Two more of the same shape, each of which would have been a silent wrong
+answer rather than a wrong number:
+
+* **`displaced` released claims from pages the pass never rewrote.** The
+  list is built in the decision phase for every page whose bytes are about
+  to move, and releasing a claim is only correct once they have. A pass
+  stopped at page 4 of 40 would have unclaimed 36 pages that are still
+  correctly indexed, and `sweep_unheld_pages` would then have dropped them.
+  It is keyed by page now and filtered to what the loop reached.
+* **The lexical environment scheme flag would have been set by a cancelled
+  first pass.** `!scoped && report.skipped == 0` is the guard, and both hold
+  on a first pass that stopped after four pages — nothing scoped, nothing
+  skipped. The flag means "every live page carries its environments, so the
+  clause can be required", and requiring it against 36 unwritten documents
+  is §12.4's defect with the filter on the other side. `!stopped` is in the
+  conjunction.
+
+And one that is a number rather than an answer: `semantic_recall` is read as
+a property of the corpus — §9's proxy was trusted for twenty sections on
+exactly that reading, until §49.9.6 — so a withdrawn pass records none.
+
+### 50.5 What is published
+
+`cancelled: bool` on `ReindexReport` and on `reindex_man_pages`'s output,
+rather than an `Err`. An error would throw away counts that are now correct,
+and §19's rule about silently widened answers cuts the other way here: a
+pass that did less and says so is the honest shape. The caller that
+cancelled has by definition withdrawn the request it would arrive in, which
+is the argument for not spending a protocol error on it; the caller that
+cancelled on a timeout and then reads `man://index/stats` is the one this
+field is for.
+
+### 50.6 The tests
+
+Four, in `crates/man-index/tests/index.rs`, over a generated tree so the
+corpus is the subject rather than a fixture's prose:
+
+* `a_withdrawn_pass_stops_early_and_says_so` — `cancelled` true, and fewer
+  than 40 pages written. This is the test that found §50.4.
+* `a_withdrawn_pass_leaves_an_index_the_next_pass_finishes` — `stats().pages`
+  equals what the report claims, then an ordinary incremental pass brings
+  the corpus to 40 and skips on their fingerprints exactly the pages the
+  first pass wrote. The resumability property, asserted rather than argued.
+* `a_withdrawn_pass_records_no_recall_check`.
+* `an_uncancelled_pass_is_unchanged` — the regression guard for every number
+  in this file.
+
+Plus two unit tests on `Cancel` itself, of which the second is the one worth
+having: `the_answer_is_read_every_time_rather_than_once`, because a `Cancel`
+that cached its first answer would run the pass to the end and pass every
+other test here.
+
+### 50.7 Not settled
+
+* **A flush cannot be interrupted.** §50.3's floor. `index_pages` takes a
+  reporter, not a predicate, and the honest fix changes
+  `semantic::SemanticIndex` for every implementation. Whether a 500-page
+  batch is a short enough stop is unmeasured on the real corpus, which is
+  the one measurement this section most obviously owes.
+* **The lock is still held for the whole pass.** This is the half of
+  `critique2.md`'s finding that is not fixed: a *running* reindex still
+  blocks every query, and cancellation only gives the caller a way out. The
+  review's other suggestion — build a replacement index and swap it in
+  atomically — is the fix for that and is a much larger change; §49.10's
+  note about §49.4 and §49.5 both wanting a reindex is the coordination
+  problem it would land in.
+* **Nothing tests that rmcp cancels the token.** The four tests above drive
+  `Cancel` directly. That `notifications/cancelled` reaches
+  `context.ct` is rmcp's documented behaviour and is read, not run — the
+  same standing §41.8's second bullet had before §42.4 measured it, and the
+  configuration that would demonstrate it is a client that cancels mid-pass.
+* **A pass cancelled during the tree build runs to completion.** `arroy`
+  builds over every vector at once and offers no way to observe it
+  part-done, which §progress already records for progress and which applies
+  here for the same reason. On a first index that is the longest step in the
+  function, so the worst case for stopping is a pass withdrawn one page
+  before the build starts.
+* **`indexed` and `updated` still count a page that failed to parse.** Found
+  while narrowing them and left alone: the increment happens in the decision
+  phase and `report.failed` is incremented later, so a complete pass over a
+  tree with a broken page reports it in both. Pre-existing, unrelated to
+  cancellation, and a one-line change nobody has priced against the figures
+  in §10 and §36 that were measured with it.
+* **The section number was checked and is still a race.** §45.5 asked for a
+  check of `origin/main`'s highest `## N` and nobody wrote it; §44.7 is the
+  first collision and §49's renumber was the third. This section ran the
+  check — across every remote branch, not just `main` — and found 49 on
+  three refs, of which `claude/release-dry-run-fixes` holds an *unmerged*
+  `## 49` that already collides with the one on `main`. So 50 was free when
+  this was written and is contested now, which is the fourth instance and
+  the first concurrent one. The two-line check is still not written.

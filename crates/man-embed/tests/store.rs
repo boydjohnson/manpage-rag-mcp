@@ -62,7 +62,11 @@ impl Fixture {
             .join("models/bge-small-en-v1.5/tokenizer.json");
         let store = VectorStore::open(&temp.path().join("vectors"), BgeSmall::new(&tokenizer)?)?;
         let mut index = ManIndex::open(temp.path().join("index"))?.with_semantic(Box::new(store));
-        index.reindex(&ReindexRequest::new().over(vec![root.clone()]), &mut |_| {})?;
+        index.reindex(
+            &ReindexRequest::new().over(vec![root.clone()]),
+            &mut |_| {},
+            &man_index::cancel::Cancel::none(),
+        )?;
         Ok(Self {
             _temp: temp,
             root,
@@ -145,6 +149,7 @@ fn a_forced_pass_does_not_duplicate_a_vector() -> anyhow::Result<()> {
                 .over(vec![fixture.root.clone()])
                 .forced(true),
             &mut |_| {},
+            &man_index::cancel::Cancel::none(),
         )?;
         assert_eq!(report.updated, 3, "pass {pass}: {report:?}");
         assert_eq!(
@@ -181,6 +186,7 @@ fn editing_a_page_replaces_its_vectors() -> anyhow::Result<()> {
     let report = fixture.index.reindex(
         &ReindexRequest::new().over(vec![fixture.root.clone()]),
         &mut |_| {},
+        &man_index::cancel::Cancel::none(),
     )?;
     assert_eq!(report.updated, 1, "{report:?}");
 
@@ -259,6 +265,7 @@ fn deleting_a_page_takes_its_vectors_with_it() -> anyhow::Result<()> {
     let report = fixture.index.reindex(
         &ReindexRequest::new().over(vec![fixture.root.clone()]),
         &mut |_| {},
+        &man_index::cancel::Cancel::none(),
     )?;
     assert_eq!(report.removed, 1, "{report:?}");
 
@@ -302,9 +309,11 @@ fn the_embedding_is_reported_before_the_pass_says_it_is_done() -> anyhow::Result
     let mut index = ManIndex::open(temp.path().join("index"))?.with_semantic(Box::new(store));
 
     let mut ticks: Vec<Tick> = Vec::new();
-    index.reindex(&ReindexRequest::new().over(vec![root]), &mut |tick| {
-        ticks.push(*tick)
-    })?;
+    index.reindex(
+        &ReindexRequest::new().over(vec![root]),
+        &mut |tick| ticks.push(*tick),
+        &man_index::cancel::Cancel::none(),
+    )?;
 
     let embed: Vec<&Tick> = ticks
         .iter()

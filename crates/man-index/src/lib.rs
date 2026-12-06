@@ -12,6 +12,7 @@
 //! ([`rrf`]), never by raw score, because BM25 and cosine similarity are not
 //! comparable quantities.
 
+pub mod cancel;
 pub mod eval;
 pub mod lexical;
 pub mod meta;
@@ -507,10 +508,20 @@ impl ManIndex {
     ///
     /// `progress` is called as pages are parsed, for MCP progress
     /// notifications during a first build.
+    ///
+    /// `cancel` is asked at every page, every batch and every embed flush,
+    /// and a pass that is withdrawn stops taking new work and then finishes
+    /// the way any pass finishes — see [`cancel`] for what that leaves
+    /// behind and why it is not a new state to reason about. It is a
+    /// required argument rather than an `Option` for the reason
+    /// [`semantic::Confinement`] gives for being one struct rather than
+    /// three: an axis every caller has to look at is one no caller can
+    /// ignore by not mentioning it.
     pub fn reindex(
         &mut self,
         request: &ReindexRequest,
         progress: &mut dyn FnMut(&progress::Tick),
+        cancel: &cancel::Cancel<'_>,
     ) -> Result<ReindexReport> {
         let started = Instant::now();
         let force = request.force;
@@ -775,8 +786,27 @@ impl ManIndex {
         // away — under the old key it could be, because the row belonged to
         // a path and the pass might be removing that path, so the fold had
         // to check it was not claiming against a row on its way out.
+        // What each page in `todo` would count as, kept beside it because
+        // `indexed`, `updated` and `folded` are incremented here — in the
+        // decision phase, before a single page is parsed. On a complete pass
+        // intent and outcome are the same thing and this is never read. On a
+        // withdrawn one they are not, and a report saying `indexed: 40` for
+        // four written pages would be the worst kind of wrong: a number that
+        // looks like a measurement. §50.4.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Outcome {
+            Indexed,
+            Updated,
+            Folded,
+        }
+        let mut intent: Vec<(usize, Outcome)> = Vec::new();
         let mut todo = Vec::new();
-        let mut displaced: Vec<String> = Vec::new();
+        // Keyed by the page it came off, because a pass that stops early
+        // may never reach it. Releasing the claims of a page whose bytes
+        // have *not* moved yet would unclaim a page that is still correctly
+        // indexed, so the list is narrowed to what the loop actually wrote
+        // before any of it is applied. §50.4.
+        let mut displaced: Vec<(usize, String)> = Vec::new();
         let mut folds: std::collections::HashMap<usize, (i64, Vec<String>)> =
             std::collections::HashMap::new();
 
@@ -808,14 +838,21 @@ impl ManIndex {
             };
             if let Some(page_id) = held {
                 report.folded += 1;
+                intent.push((at, Outcome::Folded));
                 folds.insert(at, (page_id, self.meta.chunk_ids_for_page(page_id)?));
                 todo.push((at, path));
                 continue;
             }
 
             match self.meta.fingerprint(&path)? {
-                Some(_) => report.updated += 1,
-                None => report.indexed += 1,
+                Some(_) => {
+                    report.updated += 1;
+                    intent.push((at, Outcome::Updated));
+                }
+                None => {
+                    report.indexed += 1;
+                    intent.push((at, Outcome::Indexed));
+                }
             }
             // The bytes this path is about to stop holding.
             //
@@ -831,7 +868,7 @@ impl ManIndex {
             if let Some(old) = self.meta.file_content(&path)?
                 && old != group.content
             {
-                displaced.push(old);
+                displaced.push((at, old));
             }
             todo.push((at, path));
         }
@@ -862,6 +899,13 @@ impl ManIndex {
         // deltas; the running total and the estimate live here, because the
         // store cannot see the pass and the pass must not have to ask.
         let mut passages = 0usize;
+
+        // Whether the caller withdrew, and which pages the loop reached
+        // before it did. A complete pass reaches all of them, so both are
+        // inert on the path every pass before this one took.
+        let mut stopped = false;
+        let mut reached: std::collections::HashSet<usize> =
+            std::collections::HashSet::with_capacity(todo.len());
 
         // Batched so a long rebuild neither holds one enormous transaction nor
         // pays per-page commit costs.
@@ -962,12 +1006,24 @@ impl ManIndex {
                     }
                 }
                 done += 1;
+                // Reached, whether it parsed or not, which is what the
+                // claim release below is entitled to act on. A page that
+                // failed to parse is a page this pass has had its go at.
+                reached.insert(*at);
                 if parsing.wants(done, Some(total)) {
                     progress(&progress::Tick::new(
                         progress::Phase::Parse,
                         done,
                         Some(total),
                     ));
+                }
+                // The finest grain this pass can stop at: one page, after
+                // its writes are in the transaction and before the next
+                // page is read. The transaction below still commits, so
+                // stopping here loses nothing that was done.
+                if cancel.cancelled() {
+                    stopped = true;
+                    break;
                 }
             }
             transaction.commit()?;
@@ -990,10 +1046,48 @@ impl ManIndex {
                     if embedding.wants(passages, left) {
                         progress(&progress::Tick::new(progress::Phase::Embed, passages, left));
                     }
+                    // Asked here too, so a pass withdrawn during the slow
+                    // phase stops at the end of this flush rather than at
+                    // the end of the next one. The flush itself cannot be
+                    // interrupted: `index_pages` takes a reporter and not a
+                    // predicate, and widening that reaches into every
+                    // implementation of the trait. §50.7.
+                    if cancel.cancelled() {
+                        stopped = true;
+                    }
                 };
                 self.semantic.index_pages(&parsed, &mut embedded)?;
             }
+            if stopped {
+                break;
+            }
         }
+
+        // The three counts decided before any parsing, narrowed to the pages
+        // the loop reached. Guarded on `stopped` rather than applied always,
+        // so a complete pass takes a path no arithmetic touches and these
+        // figures stay the ones every section in DESIGN.md measured.
+        if stopped {
+            let counted = |want: Outcome| {
+                intent
+                    .iter()
+                    .filter(|(at, outcome)| *outcome == want && reached.contains(at))
+                    .count()
+            };
+            report.indexed = counted(Outcome::Indexed);
+            report.updated = counted(Outcome::Updated);
+            report.folded = counted(Outcome::Folded);
+        }
+
+        // Only the pages whose bytes this pass actually moved. On a complete
+        // pass this is every entry and the filter does nothing, which is the
+        // property that makes it safe: the behaviour it changes is the one
+        // that did not exist before.
+        let displaced: Vec<String> = displaced
+            .into_iter()
+            .filter(|(at, _)| reached.contains(at))
+            .map(|(_, content)| content)
+            .collect();
 
         // The two things that can only be decided once every file row this
         // pass meant to write has been written.
@@ -1141,7 +1235,11 @@ impl ManIndex {
         // changed: `commit` rebuilds nothing otherwise, so the trees — and
         // therefore the answer — are the ones the last reindex measured,
         // and a no-op reindex should stay a no-op.
-        if report.indexed + report.updated + report.removed > 0 {
+        // Not on a withdrawn pass. The figure is read as a property of the
+        // corpus — §9's proxy was trusted for twenty sections on exactly
+        // that reading — and one measured over a corpus half-written would
+        // describe a forest nobody can rebuild. §50.4.
+        if report.indexed + report.updated + report.removed > 0 && !stopped {
             report.semantic_recall = self.semantic.recall_check(RECALL_PROBES, RECALL_WINDOW)?;
             if let Some(check) = report.semantic_recall {
                 self.meta.set_meta(
@@ -1172,7 +1270,14 @@ impl ManIndex {
         // pass predates the field they carry no label at all. So the flag is
         // only ever set by a complete pass that wrote everything, and once
         // set it stays, because every later write labels too.
-        if !scoped && report.skipped == 0 && self.lexical.can_confine() {
+        // `!stopped` belongs in this conjunction for the same reason
+        // `report.skipped == 0` does, and the comment above is the argument:
+        // the flag claims every live page carries its environments, and a
+        // pass that stopped early wrote a prefix of them. Without this a
+        // cancelled first pass would set it — nothing skipped, nothing
+        // scoped — and the clause would be required against documents that
+        // have no label at all. §50.4.
+        if !scoped && report.skipped == 0 && !stopped && self.lexical.can_confine() {
             self.meta.set_meta(LEXICAL_SCHEME, LEXICAL_ENV_SCHEME)?;
             self.lexical.set_confining(true);
         }
@@ -1181,6 +1286,7 @@ impl ManIndex {
             self.meta.set_meta("embedding_model", &model)?;
         }
 
+        report.cancelled = stopped;
         report.duration_ms = started.elapsed().as_millis() as u64;
         Ok(report)
     }

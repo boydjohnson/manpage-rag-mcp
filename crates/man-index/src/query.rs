@@ -450,6 +450,21 @@ pub struct ReindexReport {
     pub folded: usize,
     /// The environment this pass was confined to, if any.
     pub scope: Option<String>,
+    /// Whether the caller withdrew before the pass had walked everything.
+    ///
+    /// A `true` here is not a failure and the counts beside it are true: the
+    /// pages it names are indexed, their vectors are in the trees, and the
+    /// pass finished the way any pass finishes. What it means is that the
+    /// pages it did *not* reach have no fingerprint written, so the next
+    /// pass picks them up — which is what every pass after the first one
+    /// does anyway. `man_index::cancel` is the argument; DESIGN.md §50 is
+    /// the measurement.
+    ///
+    /// Reported rather than returned as an error because an error would
+    /// throw away counts that are correct, and §19's rule cuts the other
+    /// way here: a pass that did less and says so is not a silently widened
+    /// answer.
+    pub cancelled: bool,
     /// How much of the true nearest-neighbour window the approximate search
     /// returns, measured after the trees were built. `None` when nothing
     /// changed — the trees were not rebuilt, so neither was the answer — or
