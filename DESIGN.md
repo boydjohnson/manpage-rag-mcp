@@ -14615,8 +14615,43 @@ not the tree in question, and the report is a success. A symlink makes the
 tested tree smaller than the named one; an unstaged fix makes the tested tree
 newer than the committed one; `create_dir_all` makes the opened directory
 emptier than the configured one. The question that catches two of the three
-costs nothing to ask — *which tree did this number come from* — and the
-third needs the fallback in §58.2 because there is no number to ask about.
+costs nothing to ask — *which tree did this number come from* — and it is
+worth stating its limit rather than letting it look general: it is a check on
+a *reported* figure, so it catches a wrong tree behind a right number and is
+silent where there is no number at all. The index case has no report. A query
+that returns nothing produces no count whose provenance could be doubted,
+which is why §58.2 needs a fallback in code and not a habit.
+
+### 58.6.1 The recovery, because the obvious reflex destroys the weights
+
+A third session met the same husk as a plain directory rather than a symlink:
+it had fetched the weights before §56 merged, so `crates/man-embed/models/`
+held 127 MiB that the rename could not move, and `crates/man-embed/` survived
+as a directory with no `Cargo.toml`. The glob then makes every `cargo`
+invocation fail before doing anything — `fmt`, `clippy` and `test` alike —
+with `failed to load manifest for workspace member …/crates/man-embed`,
+naming a member nobody added. It reads like a corrupt checkout.
+
+The reflex that error invites is to delete the directory it names, which
+throws the weights away and costs a 127 MiB re-fetch. The fix is a move:
+
+```bash
+mv crates/man-embed/models/* crates/manpage-embed/models/
+rmdir crates/man-embed/models crates/man-embed
+```
+
+That is where a fresh fetch would have put them — `scripts/fetch-models.sh`
+line 30 defaults `MODELS_DIR` to `crates/manpage-embed/models`, and
+`.gitignore:5` ignores exactly that path — and the glob carries
+`1_Pooling/config.json` with the rest, which CLAUDE.md requires to stay
+beside the weights. `scripts/fetch-models.sh --check` then verifies every
+byte without fetching, and 7 and 9 from the gated suites confirm `build.rs`
+can see them.
+
+§56.2's argument against renaming the index directory was that it would
+orphan what is already on disk. The weights are the same argument with a
+different ending: they orphan noisily instead of silently, which is the only
+reason this one was cheap.
 
 ### 58.7 Not settled
 

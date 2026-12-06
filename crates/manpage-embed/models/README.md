@@ -75,3 +75,25 @@ decision, the arithmetic that rules out a package registry, and the reason a
 local server fetching them at runtime was the worse of the three answers
 §9.6 left open. Nothing here changes — a checkout still needs these files to
 build the semantic half — but the server a user installs does not read them.
+
+## If `cargo` cannot load the workspace
+
+A checkout that fetched the weights before the `man-*` → `manpage-*` rename
+has them at the old path. The weights are gitignored, so the rename could not
+move them, and `crates/man-embed/` is left as a directory with no
+`Cargo.toml`. The workspace's `members = ["crates/*"]` glob picks it up and
+every cargo command fails first:
+
+```
+error: failed to load manifest for workspace member `…/crates/man-embed`
+```
+
+Move them rather than deleting the directory the error names — deleting it
+costs a 127 MiB re-fetch:
+
+```bash
+mv crates/man-embed/models/* crates/manpage-embed/models/
+rmdir crates/man-embed/models crates/man-embed
+```
+
+Then `scripts/fetch-models.sh --check` verifies every byte without fetching.
