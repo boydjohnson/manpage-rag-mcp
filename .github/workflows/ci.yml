@@ -42,8 +42,18 @@
 # and contribute zero tests here — the "model-gated suites" step below asserts
 # exactly that, so an empty suite stays visible instead of reading as a pass.
 # The measurements that need weights (DESIGN.md §9.x, §10.5) are a human's job
-# on a machine that has them; a 127 MiB download per run would not make them
-# any more trustworthy. There is deliberately no job that fetches the model.
+# on a machine that has them, and the `with-weights` job below does not
+# attempt them: it runs the two suites this job compiles to nothing, and
+# asserts no figure.
+#
+# This file used to end that paragraph with "There is deliberately no job that
+# fetches the model." That sentence was about measurement — §48.6 said so at
+# the time — but it read as a flat prohibition, and the reason it gave, "a
+# 127 MiB download per run", has stopped applying: `release.yml` established
+# that `scripts/fetch-models.sh` works on a cold runner, and a cache keyed on
+# that script's hash makes it one download per change to the pins. Recorded
+# rather than quietly deleted, because the claim was load-bearing for two
+# sections of DESIGN.md. §52 is the argument.
 #
 # A second thing it now checks, and the same distinction applies. The
 # `gpu-backends` job compiles `wgpu` and `vulkan` on amd64 Linux, because the
@@ -167,6 +177,10 @@ jobs:
         #
         # `tests/trees.rs` is deliberately not in this list: it embeds an
         # eight-dimensional stand-in encoder and runs with or without weights.
+        #
+        # The `with-weights` job below runs the same loop with `-eq 0` and the
+        # message inverted. The two steps are each other's reflection, off one
+        # command, and between them the suites are covered in both states.
         if: always()
         run: |
           for suite in embed store; do
@@ -197,6 +211,155 @@ jobs:
             echo "\`tests/embed.rs\` and \`tests/store.rs\` are gated on"
             echo "\`have_onnx_model\` and contribute none of them, so this number"
             echo "is not evidence about the encoder."
+            echo
+            echo '```'
+            grep -E '^test result:' "$log" || echo "no test result lines"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  with-weights:
+    name: build + test (pinned ONNX encoder present; the model-gated suites)
+    # The job above compiles `tests/embed.rs` and `tests/store.rs` to nothing
+    # and asserts out loud that it did. This is the other half: the same two
+    # files with `have_onnx_model` set. Until this job existed they had never
+    # run in CI once, so whether they passed depended on who happened to have
+    # the weights on their machine.
+    #
+    # Why this is possible now and was not when this file was written.
+    # `release.yml` fetches the encoder at a pinned revision and verifies
+    # every byte against a sha256 in `scripts/fetch-models.sh`, and three dry
+    # runs established that this works on a cold runner (DESIGN.md §50.4,
+    # §50.7). The header's objection was "a 127 MiB download per run"; a cache
+    # keyed on that script's hash makes it one download per change to the
+    # pins. The key is `release.yml`'s on purpose, so the two workflows share
+    # one entry instead of each paying for it.
+    #
+    # What a green leg here means, exactly: with the pinned encoder on disk,
+    # `man-embed`'s own test suites pass on amd64 Linux. It is not a
+    # measurement. §9.x and §10.5 stay a human's job on hardware, and nothing
+    # here asserts a number — a test pinning a recall figure would be §9.4's
+    # table pretending to be CI, and §49.9.4 is about why that is a trap.
+    #
+    # What it does not cover, so a green check is not read as more than it is:
+    #
+    #   * The examples. `--tests` walks past them, so the with-weights case of
+    #     `examples/eval.rs`, `store.rs` and `index.rs` is still compiled by
+    #     nobody. Their weightless case is what the job above's
+    #     `--all-targets` step is for, and that asymmetry is now the gap.
+    #   * `man-mcp-server`'s semantic paths. §42.7's `0 vectors` and `hybrid`
+    #     rows of the `retrieval` field need assertions that do not exist yet;
+    #     this job makes writing them possible and does not write them.
+    #   * One lib test. `--tests` includes the lib's own unit tests, and 20
+    #     of its 21 run here: `minilm::tests::the_squash_is_bounded_monotonic
+    #     _and_centred` sits behind `#[cfg(have_rerank_model)]` because the
+    #     whole `minilm` module does, so it runs on a dev machine and nowhere
+    #     else. The gate is coarser than the test — the squash is arithmetic
+    #     and needs no weights at all — so the cheap fix is moving it out from
+    #     behind the cfg, not fetching 86 MiB of reranker. §53.6.
+    #
+    # And one trap, because the cache key is shared with `release.yml`:
+    # `models-encoder-…` names the fetch *set*, and that is load-bearing. If
+    # this job were changed to `fetch-models.sh all` under the same key,
+    # `release.yml` would restore a models directory containing the reranker,
+    # `build.rs` would set `have_rerank_model`, and the release binary would
+    # link a model its own `NOTICE` says is not in it (§47.5). A different
+    # set needs a different key.
+    runs-on: ubuntu-latest
+    # Measured, not guessed: the first run took 7m22s end to end — 1 s to
+    # restore the cache, 0 s to fetch, 6m30s to compile and run, 24 s for the
+    # guard. The first draft of this line said 60 minutes, reasoning from
+    # laptop timings plus an unknown; 30 matches the `test` job and leaves
+    # room for a cold weights cache, which costs a 127 MiB download once per
+    # change to the pins.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      # Shared with `release.yml` by key, which is the whole reason the
+      # download is affordable here. `path` has to match that workflow's, or
+      # the entry restores to the wrong place and the fetch below quietly
+      # downloads all of it again on every run.
+      - name: Cache the weights
+        uses: actions/cache@v6
+        with:
+          path: crates/man-embed/models
+          key: models-encoder-${{ hashFiles('scripts/fetch-models.sh') }}
+
+      - name: Fetch the encoder at its pinned revision
+        run: ./scripts/fetch-models.sh encoder
+
+      # A cache hit restores files the script then verifies, so a corrupt or
+      # half-written entry fails here rather than surfacing later as a
+      # mysterious test failure. This step also keeps CLAUDE.md's rule honest:
+      # `1_Pooling/config.json` is in the manifest and is checked here even
+      # though no code reads it.
+      - name: Verify every byte
+        run: ./scripts/fetch-models.sh encoder --check
+
+      - name: Install Rust ${{ env.RUST_VERSION }}
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+          rustc --version
+          cargo --version
+
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c
+        with:
+          # Not shared with `no-model`: the same crates compile under a
+          # different cfg set, and one cache for both would thrash every run.
+          key: with-model
+
+      - name: cargo test -p man-embed --tests
+        run: |
+          cargo test -p man-embed --tests 2>&1 \
+            | tee "$RUNNER_TEMP/test.log"
+
+      - name: Confirm the model-gated suites are not empty
+        # The mirror image of "Confirm the model-gated suites are empty, not
+        # failing" in the job above, read off the same command, and the reason
+        # this job is not just `cargo test` and a green tick: an empty suite
+        # and a passing suite are indistinguishable in a green check. A fetch
+        # that half-worked, a cache that restored nothing, a `build.rs` cfg
+        # that did not fire — each produces zero tests and no complaint. That
+        # is §47's lesson in a new place: during a test, a model loaded the
+        # wrong way looks perfect, so the thing to assert is that the test ran
+        # at all.
+        #
+        # `-eq 0`, not `-ne 7` and `-ne 9`. §49.9.4 concluded exactly this
+        # about pinning a count: a hard-coded expectation fails on growth
+        # instead of on a mistake. Zero catches every failure listed above and
+        # stays true when somebody adds a tenth test.
+        if: always()
+        run: |
+          for suite in embed store; do
+            count=$(cargo test -p man-embed --test "$suite" -- --list \
+                    | grep -c ': test$' || true)
+            echo "man-embed/tests/$suite.rs: $count tests"
+            if [ "$count" -eq 0 ]; then
+              echo "::error::tests/$suite.rs ran 0 tests; it is gated on have_onnx_model, so the weights are not where build.rs looks."
+              exit 1
+            fi
+          done
+
+      - name: Summarise
+        if: always()
+        run: |
+          log="$RUNNER_TEMP/test.log"
+          [ -f "$log" ] || { echo "No test log: the fetch or the build failed first." >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+          # `|| true`: with `-o pipefail` a grep that matches nothing fails the
+          # pipeline, and "no tests ran" is a summary to print, not a step to
+          # abort — the step above is what aborts on it.
+          total=$( { grep -Eo '^test result: ok\. [0-9]+ passed' "$log" \
+                     | grep -Eo '[0-9]+' \
+                     | awk '{ n += $1 } END { print n + 0 }'; } || echo 0 )
+          {
+            echo "### Tests with the pinned encoder on disk"
+            echo
+            echo "**${total} passed** (\`cargo test -p man-embed --tests\`)."
+            echo "\`tests/embed.rs\` and \`tests/store.rs\` contribute to this"
+            echo "number, which is the whole difference between this job and"
+            echo "the one above. It is not a measurement: no recall or latency"
+            echo "figure is asserted anywhere here."
             echo
             echo '```'
             grep -E '^test result:' "$log" || echo "no test result lines"
