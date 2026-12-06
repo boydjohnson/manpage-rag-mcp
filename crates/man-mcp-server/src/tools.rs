@@ -11,7 +11,8 @@
 //! Every response is bounded, and every bound says when it bit.
 
 use man_index::query::{
-    FlagMatch, FlagRequest, ManRefOut, ReindexRequest, SearchRequest, SectionFilter, SectionRequest,
+    FlagMatch, FlagRequest, ManRefOut, ReindexRequest, SearchRequest, SectionFilter,
+    SectionRequest, SectionResponse,
 };
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::model::ProgressNotificationParam;
@@ -166,6 +167,68 @@ async fn sections_not_in_index(
 /// differ only for non-ASCII text and only in the conservative direction,
 /// since a UTF-8 string is never shorter in bytes than in characters, so a
 /// list is bounded at least as tightly as the number says.
+/// How many entries of each list the budget had no room for.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct ListsOmitted {
+    pub(crate) other_sections: usize,
+    pub(crate) available_headings: usize,
+    pub(crate) see_also: usize,
+}
+
+impl ListsOmitted {
+    /// Whether any list was cut.
+    pub(crate) fn any(&self) -> bool {
+        self.other_sections > 0 || self.available_headings > 0 || self.see_also > 0
+    }
+}
+
+/// Spend one list budget over a page's three lists, in order, in place.
+///
+/// Both doors onto a page call this, and that is the point. §30.5 gave the
+/// lists a budget and §38.3 measured where it went: into `get_man_section`
+/// and not into `man://{section}/{name}`, which reaches the same text and
+/// kept printing all of it. `man://1/zshall?max_chars=200` returned 9,881
+/// characters of which 34 were body — 0.34%, which is §26.4's own figure for
+/// the defect §30.5 was fixing, in the sibling path.
+///
+/// So the order and the weighing are named once here rather than written
+/// twice, which is the fix §11.2 made for a bound, §26.9 for a codec and
+/// this file's mime constants for a type. The order is §30.5's and the
+/// reasoning is unchanged: `other_sections` is a handful of entries and
+/// disambiguates the page in hand, `available_headings` is what the
+/// follow-up call is made from, and `see_also` is the one a caller can get
+/// in full from `get_see_also` instead.
+pub(crate) fn fit_lists(page: &mut SectionResponse, budget: usize) -> ListsOmitted {
+    let mut left = budget;
+    let (other_sections, omitted_other_sections) = fit_list(
+        std::mem::take(&mut page.other_sections),
+        &mut left,
+        |section| section.as_str().len(),
+    );
+    page.other_sections = other_sections;
+    let (available_headings, omitted_headings) = fit_list(
+        std::mem::take(&mut page.available_headings),
+        &mut left,
+        String::len,
+    );
+    page.available_headings = available_headings;
+    let (see_also, omitted_see_also) =
+        fit_list(std::mem::take(&mut page.see_also), &mut left, |reference| {
+            reference.target_name.len()
+                + reference.target_section.as_str().len()
+                + reference
+                    .one_line_summary
+                    .as_deref()
+                    .map_or(0, |summary| summary.len())
+        });
+    page.see_also = see_also;
+    ListsOmitted {
+        other_sections: omitted_other_sections,
+        available_headings: omitted_headings,
+        see_also: omitted_see_also,
+    }
+}
+
 fn fit_list<T>(items: Vec<T>, budget: &mut usize, weigh: impl Fn(&T) -> usize) -> (Vec<T>, usize) {
     let total = items.len();
     let mut kept: Vec<T> = Vec::new();
@@ -679,6 +742,16 @@ pub struct ReindexParams {
     /// finishes passages a batch at a time and cannot report inside one,
     /// and the server sends at most one notification every 500ms however
     /// many the pass offers.
+    ///
+    /// The range is in the schema as well as in the sentence above, which
+    /// §38.4 is why: this parameter arrived with §37 publishing
+    /// `{"minimum": 0}` and no maximum, which is §26.5's finding on
+    /// `limit` and `max_chars` word for word — "a bound applied and not
+    /// advertised, in the one place a program would look" — on a parameter
+    /// added after those two were fixed. A value outside the range is still
+    /// clamped rather than refused, the decision §30.5 records, and
+    /// `ReindexOut::reports` says which value was applied.
+    #[schemars(range(min = 1, max = 1000))]
     pub reports: Option<usize>,
 }
 
@@ -745,6 +818,31 @@ pub struct ForgetParams {
     pub name: String,
 }
 
+/// `list_environments` takes nothing, and says so rather than ignoring what
+/// it is given.
+///
+/// A struct with no fields looks like ceremony and is not. §38.5 measured
+/// what the absence cost: this was the one tool with no parameter struct, so
+/// `deny_unknown_fields` — which §19 added to every other one and §26.12
+/// confirmed works — had nothing to attach to, and rmcp dropped the
+/// arguments. `list_environments{environment: "node-v20.18.0"}` therefore
+/// answered with all sixteen environments and `isError: false`.
+///
+/// Which argument it dropped is the reason this is a defect and not a
+/// curiosity. `INSTRUCTIONS` said "Every tool takes an optional
+/// `environment`", so the way to reach it was to believe the server: the
+/// answer silently widened from one environment to sixteen, which is §19's
+/// "an ignored call is a wrong answer" arrived at by following the
+/// instructions. The sentence is corrected too (§38.13), and a caller that
+/// read the old one still gets a refusal rather than a wrong answer.
+///
+/// Deliberately *not* an `environment` filter. Filtering a list of sixteen
+/// is something the caller can do, and a tool whose whole job is to say what
+/// the names are should not need one of them first.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct NoParams {}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ForgetOut {
     /// False when there was no such environment, which is not an error:
@@ -768,10 +866,16 @@ impl ManServer {
     /// Search the manual, lexically and semantically at once.
     #[tool(
         name = "search_man",
+        // "a readable URI for each" until §38.12: §27 withdrew that promise
+        // from `chunk_uri`, where it is now explained at length, and left it
+        // standing in the sentence a model reads *before* deciding whether to
+        // call the tool. A description is the one piece of prose a caller
+        // cannot skip, so it carries the condition rather than the slogan.
         description = "Search this host's manual pages by prose, flag or symbol. \
-                       Returns ranked chunks with a snippet and a readable URI \
-                       for each. Use this when you do not already know which \
-                       page answers the question."
+                       Returns ranked chunks with a snippet, and a readable \
+                       resource URI for each hit when the search named no \
+                       environment. Use this when you do not already know \
+                       which page answers the question."
     )]
     pub async fn search_man(
         &self,
@@ -901,28 +1005,11 @@ impl ManServer {
             })
             .collect();
         let bodies_cut = page.sections.iter().any(|section| section.truncated);
-        // The lists share a second budget of the same size, spent in order
-        // of how much a caller can do with what it gets: `other_sections`
-        // is a handful of entries and disambiguates the page it is holding,
-        // `available_headings` is what the follow-up call is made from, and
-        // `see_also` is the one a caller can get in full from
-        // `get_see_also` instead. §26.4 is the finding; the ordering is the
-        // part it did not prescribe.
-        let mut lists = max_chars;
-        let (other_sections, omitted_other_sections) =
-            fit_list(page.other_sections, &mut lists, |section| {
-                section.as_str().len()
-            });
-        let (available_headings, omitted_headings) =
-            fit_list(page.available_headings, &mut lists, String::len);
-        let (see_also, omitted_see_also) = fit_list(page.see_also, &mut lists, |reference| {
-            reference.target_name.len()
-                + reference.target_section.as_str().len()
-                + reference
-                    .one_line_summary
-                    .as_deref()
-                    .map_or(0, |summary| summary.len())
-        });
+        // The lists share a second budget of the same size. Spent by
+        // [`fit_lists`], which the resource path calls too — §38.3 is what
+        // happens when only one of the two doors spends it.
+        let mut page = page;
+        let omitted = fit_lists(&mut page, max_chars);
         Ok(Json(SectionOut {
             page_found: true,
             page_name: page.page_name,
@@ -941,20 +1028,18 @@ impl ManServer {
             headings_not_found,
             // A page that was found was found in a section this index holds.
             sections_not_in_index: Vec::new(),
-            available_headings,
-            omitted_headings,
-            other_sections: other_sections
+            available_headings: page.available_headings,
+            omitted_headings: omitted.available_headings,
+            other_sections: page
+                .other_sections
                 .into_iter()
                 .map(|section| section.to_string())
                 .collect(),
-            omitted_other_sections,
-            see_also: see_also.into_iter().map(into_ref).collect(),
-            omitted_see_also,
+            omitted_other_sections: omitted.other_sections,
+            see_also: page.see_also.into_iter().map(into_ref).collect(),
+            omitted_see_also: omitted.see_also,
             max_chars,
-            truncated: bodies_cut
-                || omitted_headings > 0
-                || omitted_other_sections > 0
-                || omitted_see_also > 0,
+            truncated: bodies_cut || omitted.any(),
             environment: confined,
             build: crate::BUILD,
         }))
@@ -1227,7 +1312,10 @@ impl ManServer {
                        registered from elsewhere. Every other tool takes one of \
                        these names."
     )]
-    pub async fn list_environments(&self) -> Result<Json<EnvironmentsOut>, ErrorData> {
+    pub async fn list_environments(
+        &self,
+        Parameters(_): Parameters<NoParams>,
+    ) -> Result<Json<EnvironmentsOut>, ErrorData> {
         let found = self.index.with(move |index| index.environments()).await?;
         Ok(Json(EnvironmentsOut {
             environments: found.into_iter().map(into_environment).collect(),
