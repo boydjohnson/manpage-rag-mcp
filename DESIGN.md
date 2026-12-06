@@ -13506,3 +13506,169 @@ other test here.
   the branch's highest `## N` is not greater than `main`'s. That is still
   not written, and it is now the only item in this file whose cost is
   measured in sections renumbered: §44, §45, §49, and this one twice.
+
+## 52. Two test files had never run in CI once, and the job that runs them became affordable only because §50 happened
+
+### 52.1 What was driven
+
+One job added to `ci.yml`, `with-weights`, and run on `claude/ci-weights-job`
+as `47684177209`. Nothing else in the workspace changed; the only edits
+outside the new job are the file header's paragraph about fetching weights
+and a cross-reference in the existing guard step.
+
+The item came from the session working on §51, which ranked it the highest
+value-per-line thing in this document before knowing §50's dry runs existed.
+Its pitch was that the job would unblock §42.7's two unasserted `retrieval`
+rows for about three lines of YAML. Both halves of that were wrong, in
+opposite directions, and the corrections are what made it worth doing.
+
+### 52.2 The state nobody covered, and how the existing job made it visible
+
+`crates/man-embed/tests/embed.rs:10` and `tests/store.rs:5` are whole-file
+`#![cfg(have_onnx_model)]`. The `test` job builds a checkout with no weights
+on purpose — that is the entire argument of `ci.yml`'s header, with the
+`cargo test` ok / `cargo build --all-targets` exit 101 pair on one tree as
+the evidence — so both files compile to nothing there, and `ci.yml:170`
+asserts out loud that they do.
+
+That assertion is why the gap was findable rather than merely true. It names
+the two files and the state they are in, so the question "and who runs them
+in the other state?" is one step away. The answer was nobody: **the property
+"these tests pass" depended on who happened to have the weights on their
+machine.** Seven tests and nine tests, passing for whoever ran them locally
+and asserted by no automation at all.
+
+So the job is not "unblock §42.7's two rows". It runs two test files that had
+never run in CI once, needs no new assertions written first, and §42.7's rows
+remain exactly as unasserted afterwards — they need tests in
+`man-mcp-server` that still do not exist. The weaker pitch undersold the part
+that was already there and oversold the part that isn't.
+
+### 52.3 The header's sentence had stopped being true, and is rewritten rather than deleted
+
+`ci.yml`'s header ended with "There is deliberately no job that fetches the
+model." §48.6 recorded that this was a claim about *measurement* — §9.x and
+§10.5 are a human's job on hardware, and a download would not make them more
+trustworthy — and that it did not transfer to a release. It also reads, in
+the file, as a flat prohibition, and the reason it gives is quantitative:
+"a 127 MiB download per run".
+
+That reason has stopped applying, and §50 is why. `release.yml` fetches the
+encoder at a pinned revision and verifies every byte against a sha256 in
+`scripts/fetch-models.sh`; three dry runs established that this works on a
+cold runner (§50.4, §50.7). A cache keyed on that script's hash makes it one
+download per change to the pins.
+
+The sentence is replaced by both halves — what was meant, and why the stated
+reason expired — because it was load-bearing for two sections of this
+document and deleting it would leave them citing something that had quietly
+vanished. §44.7's lesson, applied to a comment rather than a number.
+
+### 52.4 The guard is the job; the `cargo test` is incidental
+
+An empty test suite and a passing test suite are indistinguishable in a green
+check. A fetch that half-worked, a cache that restored nothing, a `build.rs`
+cfg that did not fire: each produces zero tests, no complaint, and a green
+tick. Without a guard this job would be a decoration that cannot fail for the
+one reason it exists.
+
+This is §47's lesson in a new place. There, a model loaded from a build-time
+path worked perfectly in every test, because during a test that directory
+still exists; the defect was invisible to the suite by construction. Here the
+analogous invisibility is a suite that runs nothing. In both cases the thing
+worth asserting is not the result but that the code ran at all.
+
+The step is the mirror of `ci.yml:170`, read off the same command, with
+`-eq 0` where that one has `-ne 0`. Not `-ne 7` and `-ne 9`: §49.9.4 reached
+exactly this conclusion about pinning a count — a hard-coded expectation
+fails on growth instead of on a mistake — and zero catches every failure
+listed above while staying true when somebody adds a tenth store test.
+
+### 52.5 What the first run measured, including the number the comment guessed wrong
+
+Green on the first attempt, 7m22s end to end:
+
+| step | time |
+| --- | --- |
+| Cache the weights | 1 s |
+| Fetch the encoder | 0 s |
+| Verify every byte | 1 s |
+| Install Rust 1.95.0 | 8 s |
+| `cargo test -p man-embed --tests` | 6m30s |
+| Confirm the suites are not empty | 24 s |
+
+The guard saw `embed.rs: 7 tests` and `store.rs: 9 tests`. Totals, against
+the same command on an M-series laptop with the weights already present:
+
+| suite | CI (amd64 Linux) | laptop |
+| --- | --- | --- |
+| lib | 20 passed | 21 passed |
+| `embed.rs` | 7 passed, 71.87 s | 7 passed, 32.97 s |
+| `store.rs` | 9 passed, 138.72 s | 9 passed, 100.22 s |
+| `trees.rs` | 8 passed, 6.12 s | 8 passed |
+| `weights.rs` | 2 passed | 2 passed |
+
+Two things in that table are worth saying out loud. The runner is roughly
+twice as slow on the encoder work, which is the cost of this job and is now
+known rather than assumed. And the lib count differs by one — §52.6.
+
+**The fetch cost nothing, and not because of luck.** The log says
+`Cache hit for: models-encoder-8c8d0282…` and the script reports `4
+verified, 0 fetched, 0 failed`: zero bytes from Hugging Face. The cache API
+says that entry was created at `16:42:41` by `release.yml`'s *first* dry run
+on `main` and last read at `18:16:07.999`, which is the second this job's
+cache step ran. The two workflows shared one entry on the first opportunity
+they had, and the entry is 74 MiB because the cache compresses. So §52.3's
+argument is a measurement now, and a better one than the argument: not "one
+download per change to the pins" but, in this instance, no download at all.
+
+`timeout-minutes` was first written as 60, reasoning from laptop timings plus
+an unknown. The measurement says 7m22s, so it is now 30, matching the `test`
+job, with room for a cold cache. Recorded because a timeout nobody has
+measured is a number that looks like a decision.
+
+### 52.6 The twenty-first test, and a gate coarser than the thing it gates
+
+CI runs 20 of `man-embed`'s 21 lib tests. The missing one is
+`minilm::tests::the_squash_is_bounded_monotonic_and_centred`, and it is
+missing because the whole `minilm` module is `#[cfg(have_rerank_model)]`, so
+a checkout without 86 MiB of reranker on disk does not compile it.
+
+The test is arithmetic. It asserts that a squash function is bounded,
+monotonic and centred, and it needs no weights whatsoever — it is gated on a
+*file* because the module it lives in is. So the cheap fix is not fetching
+the reranker in CI; it is moving the function, or the test, out from behind a
+cfg that is about linking a model. The job's comment says so rather than
+reaching for `fetch-models.sh all`.
+
+There is also a trap in doing it the other way, and it is worth naming
+because the cache key is shared. `models-encoder-…` encodes the fetch *set*.
+If this job were changed to fetch `all` under that same key, `release.yml`
+would restore a models directory containing the reranker, `build.rs` would
+set `have_rerank_model`, and a release binary would link a model its own
+`NOTICE` says is not in it (§47.5, and the NOTICE text verified in §50.7).
+A different set needs a different key. The comment carries this where
+somebody editing that line will read it.
+
+### 52.7 Not settled
+
+* **The examples with weights are still compiled by nobody.** `--tests`
+  walks past them, so `examples/eval.rs`, `store.rs` and `index.rs` are
+  covered in their weightless state by the `test` job's `--all-targets` and
+  in their with-weights state not at all. That asymmetry is now the gap this
+  job's existence makes visible, exactly as §52.2's guard made the previous
+  one visible.
+* **§42.7's two `retrieval` rows are no closer.** `0 vectors` and `hybrid`
+  need assertions in `man-mcp-server`, whose suite is lexical-only by
+  construction (`Index::new(.., None)`). This job makes writing them
+  possible and is not a substitute for writing them.
+* **The twenty-first test still runs nowhere but a dev machine** — §52.6,
+  which also says what to do about it and why it is not a fetch.
+* **The guard cannot tell a compile failure from an empty suite.** Both
+  reach it as a count of zero, and the message it prints names the cfg. The
+  `cargo test` step above it fails first in the compile case, so the
+  misleading text is never the only signal, but it is misleading text.
+* **Nothing measures the cold-cache path.** Every figure in §52.5 was taken
+  on a cache hit. The first run after `scripts/fetch-models.sh` changes will
+  pay the 127 MiB fetch, and what that costs here is still a laptop-derived
+  guess.

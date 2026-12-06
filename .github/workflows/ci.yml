@@ -249,15 +249,29 @@ jobs:
     #   * `man-mcp-server`'s semantic paths. §42.7's `0 vectors` and `hybrid`
     #     rows of the `retrieval` field need assertions that do not exist yet;
     #     this job makes writing them possible and does not write them.
-    #   * The reranker. `fetch-models.sh encoder`, not `all`: nothing in these
-    #     suites is gated on `have_rerank_model`, and §47.5 established that
-    #     the linker drops that model anyway.
+    #   * One lib test. `--tests` includes the lib's own unit tests, and 20
+    #     of its 21 run here: `minilm::tests::the_squash_is_bounded_monotonic
+    #     _and_centred` sits behind `#[cfg(have_rerank_model)]` because the
+    #     whole `minilm` module does, so it runs on a dev machine and nowhere
+    #     else. The gate is coarser than the test — the squash is arithmetic
+    #     and needs no weights at all — so the cheap fix is moving it out from
+    #     behind the cfg, not fetching 86 MiB of reranker. §52.6.
+    #
+    # And one trap, because the cache key is shared with `release.yml`:
+    # `models-encoder-…` names the fetch *set*, and that is load-bearing. If
+    # this job were changed to `fetch-models.sh all` under the same key,
+    # `release.yml` would restore a models directory containing the reranker,
+    # `build.rs` would set `have_rerank_model`, and the release binary would
+    # link a model its own `NOTICE` says is not in it (§47.5). A different
+    # set needs a different key.
     runs-on: ubuntu-latest
-    # A guess, and the first run is what corrects it. The two suites take 30 s
-    # and 88 s on an M-series laptop with the weights already there, at the
-    # debug opt-level this workspace sets no profile for; a cold runner pays a
-    # fetch and a full `man-embed` build on top of that.
-    timeout-minutes: 60
+    # Measured, not guessed: the first run took 7m22s end to end — 1 s to
+    # restore the cache, 0 s to fetch, 6m30s to compile and run, 24 s for the
+    # guard. The first draft of this line said 60 minutes, reasoning from
+    # laptop timings plus an unknown; 30 matches the `test` job and leaves
+    # room for a cold weights cache, which costs a 127 MiB download once per
+    # change to the pins.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
 
