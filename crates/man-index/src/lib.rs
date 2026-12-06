@@ -204,6 +204,20 @@ impl ManIndex {
         self
     }
 
+    /// Whether the semantic half can answer a query right now.
+    ///
+    /// [`SemanticIndex::is_ready`] has computed this since the trait existed
+    /// — "a built index with no embeddings yet is a normal state, not an
+    /// error" — and until DESIGN.md §42 nothing published it. §38.6 is what
+    /// that cost: `search_man` reported a flag meaning *this process could
+    /// embed a query* and a caller read it as *both halves answered*. The
+    /// two differ exactly when a corpus indexed without the weights is
+    /// served by a build that has them, and this is the method that can
+    /// tell them apart.
+    pub fn semantic_ready(&self) -> bool {
+        self.semantic.is_ready()
+    }
+
     /// Attach a reranker over the fused window. Without one, the fused
     /// order stands — see [`rerank`] for what the reranker is for, which is
     /// not primarily reordering.
