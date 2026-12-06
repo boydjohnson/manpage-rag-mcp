@@ -2557,6 +2557,147 @@ fn prefix_flags_page() -> String {
 /// caller that reads only the prose is the caller §26.5 was about. The named
 /// expectations stay underneath, so the numbers are still pinned and a
 /// changed ceiling still fails here.
+/// Nothing a caller reads carries this file's provenance.
+///
+/// DESIGN.md §45. The doc comments on these structs are published verbatim
+/// as JSON Schema `description`, so a paragraph explaining which section
+/// measured a defect and which decision reversed it is payload a caller
+/// pays for once a session and cannot decline. §38.11 counted 8,417
+/// characters of it, 31.8% of the schema; §26.10 had already named one
+/// 705-character instance and the next pass found the proportion unchanged.
+///
+/// Three markers, and each one is a sentence written for a reader of
+/// `DESIGN.md` rather than for a caller:
+///
+/// * `§` or `DESIGN.md` — a citation only this repository can resolve.
+/// * `` [`Type::field`] `` — a rustdoc link, which renders as itself in
+///   JSON and which §38.11 found seven of, two of them circular.
+///   `get_see_also.build` read, in full: "The commit this server was built
+///   from. See [SectionOut::build]."
+///
+/// The repair was never "write less": §38.11's own words. Every sentence a
+/// caller acts on stayed, and where a rustdoc link had stood in for content
+/// the content was written out. What left is the history.
+///
+/// This test is the half that keeps it gone. The provenance has not been
+/// deleted — it is in `//` comments beside the fields, which do not reach
+/// the wire — so the cost of putting it back is one character, and §26.10
+/// to §38.11 is the measured record of that happening over four passes.
+#[tokio::test]
+async fn no_published_description_carries_this_files_provenance() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+
+    // A citation, a `DESIGN.md` reference, or a rustdoc link.
+    let provenance = |text: &str| -> Option<String> {
+        if let Some(at) = text.find('§') {
+            return Some(text[at..].chars().take(60).collect());
+        }
+        if let Some(at) = text.find("DESIGN.md") {
+            return Some(text[at..].chars().take(60).collect());
+        }
+        // `[`Ident::ident`]`, the form rustdoc resolves and JSON does not.
+        let bytes = text.as_bytes();
+        for (at, _) in text.char_indices() {
+            if !bytes[at..].starts_with(b"[`") {
+                continue;
+            }
+            let rest = &text[at + 2..];
+            let Some(end) = rest.find("`]") else { continue };
+            let inner = &rest[..end];
+            if inner.contains("::") && !inner.contains(' ') {
+                return Some(text[at..].chars().take(60).collect());
+            }
+        }
+        None
+    };
+
+    // Every `description` in a published schema, at any depth: properties,
+    // `$defs`, array items and enum variants all carry one.
+    fn descriptions(path: &str, node: &Value, into: &mut Vec<(String, String)>) {
+        let Some(object) = node.as_object() else {
+            return;
+        };
+        if let Some(Value::String(described)) = object.get("description") {
+            into.push((path.to_string(), described.clone()));
+        }
+        for key in ["properties", "$defs"] {
+            if let Some(Value::Object(children)) = object.get(key) {
+                for (name, child) in children {
+                    descriptions(&format!("{path}.{name}"), child, into);
+                }
+            }
+        }
+        if let Some(items) = object.get("items") {
+            descriptions(&format!("{path}[]"), items, into);
+        }
+        for key in ["oneOf", "anyOf"] {
+            if let Some(Value::Array(variants)) = object.get(key) {
+                for (which, variant) in variants.iter().enumerate() {
+                    descriptions(&format!("{path}|{which}"), variant, into);
+                }
+            }
+        }
+    }
+
+    let mut published: Vec<(String, String)> = Vec::new();
+    for tool in &served.client.list_all_tools().await? {
+        if let Some(described) = &tool.description {
+            published.push((
+                format!("{} (tool description)", tool.name),
+                described.to_string(),
+            ));
+        }
+        descriptions(
+            &format!("{}.inputSchema", tool.name),
+            &Value::Object((*tool.input_schema).clone()),
+            &mut published,
+        );
+        if let Some(schema) = &tool.output_schema {
+            descriptions(
+                &format!("{}.outputSchema", tool.name),
+                &Value::Object((**schema).clone()),
+                &mut published,
+            );
+        }
+    }
+    for template in &served.client.list_all_resource_templates().await? {
+        if let Some(described) = &template.description {
+            published.push((
+                format!("{} (resource template)", template.name),
+                described.clone(),
+            ));
+        }
+    }
+    published.push((
+        "INSTRUCTIONS".to_string(),
+        served
+            .client
+            .peer_info()
+            .and_then(|info| info.instructions.clone())
+            .unwrap_or_default(),
+    ));
+
+    // A loop over nothing would pass, which is the §39.3 failure.
+    assert!(
+        published.len() > 50,
+        "only {} published strings were examined; the surface has more",
+        published.len()
+    );
+    let mut offenders = Vec::new();
+    for (what, text) in &published {
+        if let Some(quoted) = provenance(text) {
+            offenders.push(format!("{what}: …{quoted}…"));
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "provenance a caller cannot resolve is published in {} place(s) (§38.11, §45);          move it to a `//` comment beside the field:\n{}",
+        offenders.len(),
+        offenders.join("\n")
+    );
+    Ok(())
+}
+
 /// `40_000` as `40,000`, independently of the server's own renderer.
 ///
 /// DESIGN.md §40.6. The test states the typography rather than importing it,

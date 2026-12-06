@@ -9344,6 +9344,13 @@ intends.
 
 ### 38.11 Thirty-two kilobytes of prose before the first answer
 
+> **§45 splits it,** and the split is `///` into `//` rather than either form
+> proposed below: the rustdoc *is* the published description, so there is no
+> second text to drift. 8,947 characters of provenance and five unresolvable
+> links to none, `tools/list` 30,319 bytes to 25,385, every field keeping a
+> description. §39.7's objection to the attribute form was sound and
+> inapplicable.
+
 The doc comments on the parameter and output structs are published verbatim
 as JSON Schema `description`. They are therefore the most-read text in the
 project after `INSTRUCTIONS`, and they are written for a reader of this file.
@@ -9897,6 +9904,9 @@ Five of §38's findings need a decision and have none:
 * §38.11, the 8,417 characters of provenance in the tool schema. The proposed
   split — a short `schemars` description beside the long rustdoc one — is
   unverified against `schemars` 1.2.3 and risks two descriptions that drift.
+  **Done by §45,** which needed neither: `///` becomes `//` and the risk of
+  drift does not arise, because the rustdoc was never a copy of the
+  published description.
 * The clamp constants are still written twice: once in `#[schemars(range(...))]`
   as literals and once where the clamp is applied. §38.4's fix added a fourth
   instance of that duplication rather than removing it, and folding it needs
@@ -10336,10 +10346,11 @@ rather than repaired, and the server's floor silently drifting below
 
 ### 40.9 Not settled
 
-* **Which half of §38.11 §40.6 has taken.** §40.6 shortened the four
-  bounded parameters' descriptions by 723 characters and moved the new
-  provenance into `//` comments, which is a step in the direction §38.11
-  argues for without being its fix: the other four tools' descriptions are
+* **Which half of §38.11 §40.6 has taken.** *(§45 takes the rest: the same
+  `//` move applied to all 27 that carried any, 8,096 characters of
+  provenance to none.)* §40.6 shortened the four bounded parameters' descriptions by 723
+  characters and moved the new provenance into `//` comments, which is a
+  step in the direction §38.11 argues for without being its fix: the other four tools' descriptions are
   untouched, and whether provenance belongs in a published description at
   all is still the open question. §38.11 proposed a split — a short
   `schemars` description beside the long rustdoc one — and §40.6's fourth
@@ -11219,3 +11230,265 @@ nowhere.
 - Whether `open_semantic` should degrade instead of failing when the
   tokenizer cannot be loaded. It cannot happen now, which is an argument
   that the question is moot and also the argument that was made last time.
+
+## 45. The rustdoc on these structs *is* the published description, so §38.11's split is one character per paragraph
+
+§38.11 counted 8,417 characters of provenance in the tool schema — 31.8% of
+its bytes — and proposed "a `#[doc(hidden)]`-style split, or a `schemars`
+attribute carrying a short description beside the long rustdoc one". §39.7
+left it open on the grounds that the second form "risks two descriptions
+that drift".
+
+Neither form was needed, and the objection dissolves rather than being
+answered. The doc comment on a published field is not a *copy* of the
+description a caller reads; it is that description. So the split is between
+`///` and `//`: the sentences a caller acts on stay doc comments, the
+history becomes an ordinary comment two lines below them, and there is never
+a second text for the first to drift from. The repair §38.11 asked for is one
+slash per paragraph.
+
+### 45.1 Which doc comments are payload, which is not discoverable from the source
+
+The reason 8,417 characters accumulated is that nothing in the source says
+which rustdoc crosses the wire. Measured on this surface:
+
+| doc comment on | published as | costs bytes |
+| --- | --- | --- |
+| a field of a parameter or output struct | that property's `description` | **yes** |
+| a variant of an enum | that variant's `description` in `oneOf` | **yes** |
+| **an enum itself** | `$defs.<Name>.description` | **yes** |
+| **a struct itself** | nothing — `inputSchema.description` is absent | no |
+| a `fn`, a `const`, a module | nothing | no |
+
+The two bold rows are the trap. `SearchParams` carries sixteen lines about
+§19 and `deny_unknown_fields`, and `NoParams` carries twenty-two about §38.5;
+both are free. `Retrieval`, an enum four lines long, carries eight lines
+about §41 and §38.6 and they cost 408 characters on every `tools/list`. A
+contributor writing the second cannot tell it from the first, and §42 — the
+pass immediately before this one — wrote exactly that, in good faith, three
+sections after §38.11 measured the problem.
+
+That is §26.14's sentence in its sharpest form yet. The defect did not
+survive because nobody had named it; it was named, quantified and left
+open, and the surface grew while it was open:
+
+| | `inputSchema` | `outputSchema` | provenance | % of schema | unresolvable links |
+| --- | --- | --- | --- | --- | --- |
+| §38.11, on `062b573` | 7,399 | 19,030 | 8,417 | 31.8% | 7 |
+| `1b09586`, this section's base | 8,028 | 20,084 | **8,947** | **31.8%** | 5 |
+
+The proportion is identical to the figure §38.11 published and the absolute
+is 530 characters larger. Nothing was watching it, so it held its share of a
+growing schema.
+
+> **A third instance, and the first one an instrument caught.** This section
+> was written on `1b09586` and rebased twice while open: onto §43 (#31,
+> `8df30bd`) and then onto §44 (#32, `1270204`). It was numbered 43 when it
+> was written, 44 after the first rebase and 45 after the second — both
+> landed sections had taken the number already. Every reference to it moved
+> twice, in DESIGN.md and in five code comments.
+>
+> The rebase onto §43 is the part worth recording. §43 added `near_found` and
+> `near_by_prefix` to `FlagOut` and rewrote `near`'s description, and all
+> three carried their provenance in the published text: `DESIGN.md §43 added
+> it because…`, `§38.9 proved that…`, and `(§43.3)` / `(§43.4)` inline. 223
+> characters, written in good faith while this branch was removing 8,947 of
+> exactly that — the third pass in a row to do it, after §42 and this one's
+> own base.
+>
+> §45.4's test was checked against that text rather than assumed to cover it:
+> §43's `FlagOut` block was restored verbatim and the test run alone.
+>
+> ```
+> provenance a caller cannot resolve is published in 4 place(s) (§38.11, §45);
+> lookup_flag.outputSchema.max_chars: …§26.5's reason, which this tool has the chance to get right …
+> lookup_flag.outputSchema.near: …§43.3), so above eight the count is the answer and this list…
+> lookup_flag.outputSchema.near_by_prefix: …§38.9 proved that neither resemblance rule can fire there — …
+> lookup_flag.outputSchema.near_found: …§43 added it because `near` alone cannot say how much it is…
+> ```
+>
+> Four, not three: restoring §43's block also restores the `max_chars`
+> description it inherited unchanged from `1b09586` and this section had
+> already split, so the test reports §43's three new or rewritten
+> descriptions and one older one in the same breath — which is the right
+> behaviour, since it checks the published surface and not a commit range.
+> §43 did not touch `max_chars`; that conflict was adjacency, two fields
+> inserted above it.
+>
+> That is the argument for §45.4 being a test rather than a convention, and a
+> rebase made it rather than this section's prose. Three passes noticed
+> nothing by reading; the fourth was told, in the words of the fields
+> themselves, with the path to each one. The split was then applied to §43's
+> three descriptions: its caller-facing sentences are kept verbatim, because
+> they are good, and only the attributions moved two lines down.
+
+### 45.2 What was moved, and the one rule that decided each case
+
+§38.11's own constraint is the hard part: "The repair is not 'write less'.
+§26.6's two sentences about `sections_not_in_index` are what make the field
+usable and they belong in the schema. What does not is the paragraph after
+them explaining which section measured the defect and which decision
+reversed it."
+
+So the rule applied to all 27 descriptions that carried provenance — 25
+struct fields, an enum and two of its variants — was: **a sentence stays if
+a caller can act on it; it moves if acting on it would mean reading this
+file.** A §
+number, an incident, a count of what some earlier version returned, and the
+reason a field exists at all are provenance. What the field means, when it is
+null, what to do when it is set, and the one measurement a caller needs to
+choose an argument are not.
+
+Three kinds of case came up, and the third is the one §38.11 named directly:
+
+**A citation inside a sentence a caller uses.** `reindex_man_pages.force`
+reads, in part, "without the embedding model a forced pass over this host's
+16,292 pages is about a minute against five seconds (DESIGN.md §28.2), and
+with it the re-embed dominates — §3.7.12 puts that at two hours." Every
+number there is what a caller needs to decide whether to send `force: true`.
+Only the two citations left; the sentence kept all three numbers. Same for
+`Retrieval::Lexical`'s "(DESIGN.md §10)" and `reindex_man_pages.environment`'s
+"(DESIGN.md §10.5)".
+
+**A paragraph of history after a usable one.** The common case, 18 of the 27;
+the inline-citation case above is the other 9.
+`SectionOut::truncated` keeps "True when this response stops short of the
+page — a body cut, or a list cut, or both" and "Each section's
+`omitted_chars` and the three `omitted_*` counts say where"; the paragraph
+about what the field used to mean and the 10,525-character `zshall` response
+is now a `//` comment.
+
+**A rustdoc link standing in for content.** Seven of these, which is
+§38.11's count exactly, in two forms: five `` [`Type::field`] `` and two bare
+`` [`sections_not_in_index`] ``. §38.11 quoted the worst — `get_see_also.build`
+read, in full, "The commit this server was built from. See
+[`SectionOut::build`]." A model cannot resolve that, so the field had a
+description that said nothing. These were not shortened; they were
+*written*. `get_see_also.build` and `lookup_flag.build` now carry the
+sentence itself, and the three `environment` echoes say what they are and
+when they are null.
+
+One of the seven pointed at itself. `SectionOut::sections_not_in_index`
+ended "See [`sections_not_in_index`] for why this is a field and not a
+refusal", on the field of that name; the reason lives on `SearchOut`'s field
+of the same name, which is what the link meant to say. The other bare one,
+on `SearchOut`'s own field, pointed at itself for the same reason. Two of
+the seven were therefore unresolvable *and* circular, which is the form a
+cross-reference takes when it is written from inside the file it cites.
+
+### 45.3 The measurement
+
+Host `lebesgue`, Apple M1 Pro, macOS 27.2.1, `arm64`, debug profile, probed
+off a built binary over stdio against an empty index directory — `initialize`,
+`notifications/initialized`, `tools/list`, `resources/templates/list`.
+Baseline `1b09586`, which carries §42:
+
+| | base `1b09586` | after §40, before this | **after §45** |
+| --- | --- | --- | --- |
+| `tools/list` frame | 30,319 | 29,636 | **25,385** |
+| `inputSchema`, compact | 8,028 | 7,315 | **6,325** |
+| `outputSchema`, compact | 20,084 | 20,084 | **16,628** |
+| all `description`s | 17,399 | 16,676 | **12,610** |
+| provenance paragraphs | 8,947 | 8,096 | **0** |
+| — as a share of schema bytes | 31.8% | 29.5% | **0.0%** |
+| unresolvable rustdoc links | 5 | 5 | **0** |
+| strings carrying a description | 71 | 71 | 71 |
+
+§45's own contribution is the last column against the middle one: 4,251
+characters off the frame, 4,066 off the descriptions, and the 8,096 that were
+provenance down to none. The middle column is §40 and §40.6, which took 683
+characters by a different route and are measured in §40.6's own table.
+
+The count of described strings is unchanged, which is the check that this
+was a split and not a deletion: every field, variant and enum that had a
+description still has one. (The table counts `description` strings at every
+depth, the three on `Retrieval` and its variants included; §38.11's own
+count of "fields" did not reach into `oneOf`.) The three
+longest are now `reindex_man_pages.reports` at 854, `chunk_uri` at 679 and
+`SearchOut::sections_not_in_index` at 609, against 1,217, 1,064 and 718; the
+1,076-character `get_man_section.environment` is 477.
+
+44 tests pass, in both of §38.1's configurations; `cargo clippy --workspace
+--all-targets -- -D warnings` is clean in both.
+
+### 45.4 The half that keeps it gone
+
+The provenance was not deleted. It is four lines lower, behind one fewer
+slash, which means putting it back costs one character — and §26.10 to
+§38.11 is the measured record of that happening across four passes without
+anyone noticing.
+
+`no_published_description_carries_this_files_provenance` walks every string
+a caller reads — each tool's own description, every `description` at any
+depth of both schemas including `$defs`, array items and enum variants, both
+resource templates, and `INSTRUCTIONS` — and fails on three markers: a `§`,
+the literal `DESIGN.md`, and a `` [`Type::field`] `` rustdoc link. It
+examines 82 strings — 8 tool descriptions, 71 schema descriptions, 2
+templates and `INSTRUCTIONS` — and asserts more than 50 were found, the
+`>= 4` guard of §39.3 at this surface's scale.
+
+Perturbation, reverted: adding "(§26.5). See [`SearchParams::limit`]." to
+`SearchOut::limit` fails it with
+
+```
+search_man.outputSchema.limit: …§26.5). See [`SearchParams::limit`].…
+```
+
+which names the field and quotes the offending text, because a test that
+only says "provenance is published somewhere" would send the next reader
+through 68 descriptions by hand.
+
+This is the fourth instrument of §39.3's shape in the suite — enumerate the
+surface rather than the instances — and the first that asserts a *negative*
+over it. The other three check that something published is correct; this one
+checks that nothing published is this file's business. The asymmetry noted in
+§45.1 is why it has to be mechanical: no reviewer can see from a diff whether
+a new doc comment is payload.
+
+### 45.5 Not settled
+
+* **Where the provenance should actually live.** §38.11 says it "is this
+  file's job", and this section moved it into `//` comments beside the code
+  instead of into `DESIGN.md`. That is strictly better than publishing it
+  and strictly worse than §38.11's sentence: the same history is now in two
+  places, this file and the source, and nothing checks that they agree. The
+  argument for keeping it beside the field is that a contributor about to
+  widen a description reads the comment and not §26.4; the argument against
+  is that it is the duplication §40 spent two passes removing, in prose
+  rather than in numbers.
+* **`cargo doc` lost it.** A `//` comment does not render, so the provenance
+  that used to appear on `docs.rs`-style output for these structs no longer
+  does. This crate is a binary with a thin library and nobody has published
+  its docs, so the cost is hypothetical; if that changes, the `#[doc(hidden)]`
+  half of §38.11's proposal — or `#[cfg_attr]` on the doc attribute — is
+  where to look, and neither was tried.
+* **The three markers are a heuristic.** The link marker requires a `::`,
+  so the two bare `` [`sections_not_in_index`] `` links §45.2 describes would
+  pass it; they are gone, and a reader who adds one back is not stopped. A
+  paragraph of provenance that cites no section and links to nothing passes
+  it too — "It used to mean a cut body alone" would have, before this pass
+  moved it. The test catches the form this project's provenance has always
+  taken, which is why it caught seven links and 25 citations, and it cannot
+  catch history written without one. Widening it to "no description may
+  exceed N characters" is the obvious next turn of the screw and would need
+  a number nobody has argued for.
+* **Nothing bounds a description's length.** §38.11's complaint was partly
+  about size, and the largest remaining description is 854 characters for one
+  parameter. Whether `reindex_man_pages.reports` needs 854 characters is a
+  judgment this pass did not make: it removed what was provenance and left
+  what was argument, and the argument about per-phase counting is long.
+* **The numbers here are one run each,** on a debug binary, and the schema is
+  not a wall clock: the derive produces it deterministically, the two
+  configurations agree to the byte, and the figures are reproducible by the
+  probe described in §45.3 rather than being timings.
+* **The test runs after the fact, and a section number is not checked at
+  all.** §45.4 fails a pass that has already written the provenance into a
+  published description, which is what happened on the rebase recorded in
+  §45.1 — the author's feedback is a red suite, not a warning where the doc
+  comment is typed. A `clippy` lint, or a `#[deny]`-style attribute on the
+  published structs, would say it at the point of writing, and neither was
+  attempted. Separately, nothing noticed that this section and two landed
+  ones had all claimed their number: 43 and then 44 were taken while this was
+  open, found both times by reading a rebase conflict. A check of
+  `origin/main`'s highest `## N` costs two lines and would have found it
+  before any of the three were written.

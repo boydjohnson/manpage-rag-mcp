@@ -235,26 +235,28 @@ impl Progress {
 }
 
 /// What this server can retrieve with, right now.
-///
-/// DESIGN.md §41 is the argument and §38.6 is the defect. `search_man` used
-/// to publish `semantic: bool`, which was `cfg(have_onnx_model)` and the
-/// vector store opening — *could this process embed a query* — while a
-/// caller read it off an answer as *did both halves answer this*. The two
-/// differ whenever a corpus indexed without the weights is served by a
-/// build that has them, which is this project's own CI shape.
+// An enum's own doc comment *is* published, as `$defs.Retrieval.description`,
+// where a struct's is not — §45 measured the asymmetry. So the argument below
+// is a `//` comment: DESIGN.md §41 is the argument and §38.6 is the defect.
+// `search_man` used to publish `semantic: bool`, which was
+// `cfg(have_onnx_model)` and the vector store opening — *could this process
+// embed a query* — while a caller read it off an answer as *did both halves
+// answer this*. The two differ whenever a corpus indexed without the weights
+// is served by a build that has them, which is this project's own CI shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Retrieval {
     /// Both halves answer: this build can embed a query and this index holds
     /// vectors to compare it against.
     Hybrid,
-    /// The lexical half alone. Prose questions do measurably worse
-    /// (DESIGN.md §10), which is why this is said rather than left to be
-    /// inferred from poor results.
+    /// The lexical half alone. Prose questions do measurably worse.
+    // DESIGN.md §10 for the measurement. Published rather than left to be
+    // inferred from poor results.
     Lexical,
-    /// Nothing is indexed. Reachable through `man://index/stats` only, and
-    /// §42.3 is why: a tool call against an empty index fails before it
-    /// could return an answer carrying this.
+    /// Nothing is indexed. Reachable through `man://index/stats` only: a
+    /// tool call against an empty index fails before it could return an
+    /// answer carrying this.
+    // §42.3.
     None,
 }
 
