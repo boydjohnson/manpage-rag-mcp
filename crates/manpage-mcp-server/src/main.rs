@@ -81,7 +81,7 @@ fn index_dir(given: Option<PathBuf>) -> anyhow::Result<PathBuf> {
 
 /// `MANPAGE_RAG_INDEX`, or the old `MAN_RAG_INDEX` with a line on stderr.
 ///
-/// The project was `manpage-rag` until §56 renamed it. Reading only the new name
+/// The project was `man-rag` until §56 renamed it. Reading only the new name
 /// would mean an already-configured `MAN_RAG_INDEX` is silently ignored and
 /// the server opens a different directory — a start that looks fine and did
 /// the wrong thing, which is the shape §53.4 is about. So the old name still

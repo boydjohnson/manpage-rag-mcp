@@ -13187,10 +13187,13 @@ archive, digest, upload — and the artifact holds up to inspection:
 * `models/bge-small-en-v1.5/1_Pooling/config.json` is in the tree, so
   CLAUDE.md's rule holds in the artifact a user receives and not only in a
   checkout.
-* `NOTICE` substituted both placeholders: "manpage-mcp-server main, built from
+* `NOTICE` substituted both placeholders: "man-mcp-server main, built from
   2ca279f35c8475b5c582da84dbe1e4bf2713be46". `main` because `GITHUB_REF_NAME`
   on a dispatch is the branch; a tag would put the tag there, which is the
-  case nobody has run.
+  case nobody has run. The binary carries the pre-rename name because that is
+  what the artifact says: the template at that commit reads `man-mcp-server
+  @VERSION@, built from @COMMIT@.`, and §56's pass briefly rewrote this
+  quotation of it (§56.6).
 * The binary names no `model.bpk` path and contains no `ms-marco` string.
 
 That last point is §47.5 reproduced on a different operating system, a
@@ -14372,6 +14375,20 @@ after this merges pays the two seconds once more.
   substitution tool cannot tell a name from a name being discussed. It is
   documented as run-once-on-an-unrenamed-checkout and that is the whole
   guarantee.
+
+  That accounting was short by two, both found after #45 merged. The doc
+  comment on `index_from_env` read "The project was `manpage-rag` until §56
+  renamed it", which is backwards; and §52's verification list quoted a
+  release artifact's `NOTICE` as "manpage-mcp-server main, built from
+  2ca279f…" when the template at that commit reads `man-mcp-server
+  @VERSION@, built from @COMMIT@.` — a false quotation of a file that exists
+  and can be checked. The comment is the more instructive, because a
+  corrupted comment is invisible three ways at once: it compiles, it reads as
+  a fluent sentence about the right subject, and a grep for old names cannot
+  flag it, since the new name is exactly what is wrong there. Five casualties
+  sat in prose that discusses the rename, where one thinks to look; the sixth
+  was in code and the seventh was a quotation of generated output, and
+  neither was found by looking for them.
 * **A 741-substitution rename across 56 files adds no test, and that is
   correct rather than a gap.** The existing suite *is* the test for a rename:
   if a name moved on one side only, `cargo test --workspace --all-targets`
