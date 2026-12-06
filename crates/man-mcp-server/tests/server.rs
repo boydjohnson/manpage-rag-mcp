@@ -2197,6 +2197,14 @@ async fn one_budget_bounds_a_page_through_both_doors() -> anyhow::Result<()> {
         "the read dropped cross references and counted none: {meta}"
     );
     assert_eq!(meta["man-rag/max_chars"], json!(200), "{meta}");
+    // The sixth key, asserted for being there and for being zero rather
+    // than for a cut. `other_sections` is spent first of the three and a
+    // section name costs one to three characters, so no real page reaches
+    // the ~70 sections it would take to drop one — which is exactly why
+    // this key had no assertion anywhere and why a rename of the `man-rag/`
+    // prefix could have dropped it in silence. A missing key indexes to
+    // `null` here, so this fails on an absent key as well as a wrong count.
+    assert_eq!(meta["man-rag/omitted_other_sections"], json!(0), "{meta}");
 
     // The tool door and the resource door drop the same entries, because
     // they spend one budget through one function in one order. This is the
@@ -2217,6 +2225,7 @@ async fn one_budget_bounds_a_page_through_both_doors() -> anyhow::Result<()> {
     assert_eq!(whole["man-rag/truncated"], json!(false), "{whole}");
     assert_eq!(whole["man-rag/omitted_headings"], json!(0), "{whole}");
     assert_eq!(whole["man-rag/omitted_see_also"], json!(0), "{whole}");
+    assert_eq!(whole["man-rag/omitted_other_sections"], json!(0), "{whole}");
     Ok(())
 }
 

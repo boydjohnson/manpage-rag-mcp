@@ -14055,3 +14055,167 @@ text is the thing that travels.
   and the same answer: a pin proves what was fetched, never that the pin is
   current.
 
+
+## 57. `fit_lists` decides what every bounded response drops and had no test at all; the `_meta` key that led me to it had no assertion because nothing on this host can reach it
+
+A session preparing a workspace-wide rename of `man-*` to `manpage-*` listed
+the protocol-visible part of its diff: the `man-rag/` `_meta` prefix becoming
+`manpage-rag/`, "six keys, 15 assertions in `server.rs`". Both figures are
+exact. Broken down per key against `bd6a3df`, the 15 cover five keys:
+
+| `_meta` key | assertions behind it |
+| --- | --- |
+| `man-rag/max_chars` | 5 |
+| `man-rag/truncated` | 4 |
+| `man-rag/omitted_chars` | 2 |
+| `man-rag/omitted_headings` | 2 |
+| `man-rag/omitted_see_also` | 2 |
+| **`man-rag/omitted_other_sections`** | **0** |
+
+Nothing in the workspace named that key except the constant that declares it
+(`resources.rs:87`), the line that inserts it (`:304`), and the server's own
+`INSTRUCTIONS`, which publishes it to clients by name (`lib.rs:351`). A
+rename could have changed five of the six and left a client reading a map
+with two prefixes in it, and no test would have said so.
+
+Chasing that one key is how the larger thing turned up, and it is the larger
+thing: `fit_lists` is the function that decides what every bounded response
+drops — both doors onto a page go through it, which is the whole of §38.3 —
+and it had no direct test of any kind. Everything that had ever exercised it
+arrived through a real page and a real budget — the one kind of input that
+cannot make `other_sections` non-zero at all, and which no assertion had ever
+used to check that a budget large enough for all three lists leaves all three
+whole. One key with no assertion is one key. An untested `fit_lists` is every
+bounded response in the server.
+
+That ordering is not mine. The session doing the rename read the first draft
+of this section, which led with the key, and said the function was the larger
+finding and should lead. It was right, so the heading changed.
+
+### 57.1 What was driven
+
+Two unit tests on `fit_lists`, which had no direct test of any kind, and two
+assertions added to `one_budget_bounds_a_page_through_both_doors`, which
+takes `server.rs` from 15 `man-rag/` assertions to 18 and the per-key count
+in the table above from five keys covered to six. No behaviour changed; one
+line of production code is touched and it is a doc comment.
+
+### 57.2 The key is unreachable, which is not the same as the key being wrong
+
+The gap is not an oversight, and §20's rule about attributing numbers applies
+to this one too, so here is the arithmetic rather than the assumption.
+
+`fit_lists` spends one list budget over three lists in order, and
+`other_sections` is spent **first** — §30.5's order, for the reason
+`fit_lists`'s own doc gives: it is a handful of entries and it disambiguates
+the page in hand. Its entries are `Section` values, and `fit_list` weighs
+each at `as_str().len()`: one to three characters. The floor on the budget is
+`SECTION_CHARS_MIN`, 200.
+
+So at the floor, with three-character section names, 66 entries fit in 198
+characters and the 67th is the first that can be dropped. A one-character
+section such as `n` needs 201. Against that: this host's manpath has
+**eleven** distinct section names across its nineteen roots — `1`, `1M`, `2`
+through `9` and `n` — which is the ceiling on how many sections could publish
+one name here even if every root published it. Eleven against sixty-seven.
+
+(The first figure written here was eight, from `/usr/share/man` alone. That
+is one root of nineteen, and the ceiling is a property of the manpath, not of
+a directory. Corrected rather than quietly fixed, for §20's reason.)
+
+`SectionOut::omitted_other_sections`' own doc comment has said so in prose
+since it was written — "Realistically zero: a name is published in a handful
+of sections at most, and this list is spent first of the three for that
+reason." The comment was right. What nobody had asked was the different
+question: *is the key named anywhere a change to its name would fail?*
+
+That is the finding worth keeping. A value no input can make interesting is
+exactly the value that gets no test, and a key with no test is a key that can
+be renamed, misspelled or dropped without a single assertion noticing. The
+two properties are not related — one is about the number, the other is about
+the string — and the first one quietly excused the second for as long as
+nobody wrote the rename down.
+
+### 57.3 The tests, and what each one catches
+
+`each_list_reports_its_own_omissions` builds a `SectionResponse` by hand with
+a 10-character budget and three lists sized so the three counts come back
+**3, 2 and 1** — deliberately distinct, because the thing most likely to be
+wrong in a six-field hand-written struct literal is which local went into
+which field. Verified by mutation: swapping `other_sections` and
+`available_headings` in the `ListsOmitted` literal fails the test, and the
+message prints the whole struct, so the reader sees `other_sections: 2,
+available_headings: 3` rather than a bare `left: 2, right: 3`.
+
+`a_budget_that_fits_cuts_nothing` asserts the case every assertion about a
+cut leaves untested and nearly every real read takes: a budget large enough
+for all three lists leaves all three whole and `any()` false. It also says
+that being spent first does not let `other_sections` starve the other two.
+
+The two integration assertions check the key's **presence and its zero**, at
+the 200 budget and at the ceiling. `serde_json` indexes a missing key to
+`Null`, and `assert_eq!(meta[k], json!(0))` fails on `Null`, so one assertion
+covers both the key disappearing and the number going wrong. Verified by
+mutation in the shape that prompted this section — renaming only
+`META_OMITTED_OTHER_SECTIONS`' value to `manpage-rag/omitted_other_sections`
+fails with
+
+```text
+assertion `left == right` failed: {"man-rag/max_chars":200,
+"man-rag/omitted_chars":0,"man-rag/omitted_headings":37,
+"man-rag/omitted_see_also":40,"man-rag/truncated":true,
+"manpage-rag/omitted_other_sections":0}
+  left: Null
+ right: Number(0)
+```
+
+which is the defect printed in full: five keys under one prefix and one under
+the other, in the order a client would receive them. (The map is one line in
+the real output; it is wrapped above to fit this file's width, and nothing
+else about it is edited.)
+
+### 57.4 Not settled
+
+* **The non-zero path is still only reachable synthetically.** `fit_lists`
+  now has a test that drops `other_sections` entries, but only because the
+  test hands it a budget and a list no corpus produces. Nothing asserts the
+  behaviour a client could actually observe, because there isn't any. That is
+  the right state and it is worth naming: the test defends the wiring and the
+  key's name, not a path through the server.
+* **`fit_list` stops at the first entry that does not fit** rather than
+  skipping it and trying the next. `a_budget_that_fits_cuts_nothing` and the
+  prefix assertions in the new test both document the behaviour; neither
+  argues for it. A long first cross reference can therefore cost a short
+  second one its place, and whether that is right has never been decided —
+  §30.5 chose the order of the three lists and said nothing about the rule
+  inside one.
+* **Whether the prefix should be renamed at all is not this section's
+  call.** The rename belongs to another branch and another decision. What
+  this section claims is narrower: whichever way that goes, the six keys now
+  move or stay together, and the suite says so. The dual-emit option — publish
+  both prefixes for one release, as that branch already does for
+  `MAN_RAG_INDEX` and `MAN_RAG_LOG` — was put to that session and is its
+  user's to weigh, not recorded here as a decision.
+* **The eighth section-number collision, and the first that cost nothing.**
+  This section was written as 56. The rename branch had already pushed a
+  `## 56` and its session said so before either of us had the other's
+  commit, so the renumber here was a `sed` over an unpushed file instead of
+  a renumber after a merge. Every earlier instance — §44, §45, §49, §51
+  twice, §53/§54 three ways, §55 — was found by a merge or by a sibling
+  merging first. This one was found by a message. That is not the fix
+  §51.7 named and it does not scale, since it depends on two sessions
+  happening to be talking; but it is the first evidence that the cost of
+  the defect is in the *discovery being late*, not in the numbering, which
+  is worth knowing before anybody prices the CI check.
+* **The rename that prompted this did not drop a key.** That session
+  verified its own pass by grep: `man-rag/` is 0 in `crates/` and 0 in
+  `DESIGN.md` after it. So nothing here catches a defect that happened —
+  the assertion catches the *next* one, and the printed `_meta` object in
+  its failure message names the defect outright rather than reporting a
+  bare count mismatch. A test written for a change that already went right
+  is the cheapest kind to write and the easiest kind to skip.
+* **This is still the only audit of its kind.** The question "which published
+  names does no test name?" was asked once, about one `_meta` map, because a
+  rename was coming. Nothing asks it about tool field names, error codes, or
+  the `man://` URI grammar, all of which are equally published and equally
+  reachable only through assertions somebody thought to write.
