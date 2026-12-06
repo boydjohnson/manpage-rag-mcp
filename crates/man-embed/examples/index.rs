@@ -423,19 +423,23 @@ fn build(dir: &str, scope: Option<&str>, force: bool) -> anyhow::Result<()> {
         None => ReindexRequest::new(),
     }
     .forced(force);
-    let report = index.reindex(&request, &mut |tick| {
-        let elapsed = started.elapsed().as_secs_f64();
-        match tick.total {
-            Some(total) => {
-                eprintln!(
-                    "  {} {}/{total}  {elapsed:.0}s",
-                    tick.phase.label(),
-                    tick.done
-                )
+    let report = index.reindex(
+        &request,
+        &mut |tick| {
+            let elapsed = started.elapsed().as_secs_f64();
+            match tick.total {
+                Some(total) => {
+                    eprintln!(
+                        "  {} {}/{total}  {elapsed:.0}s",
+                        tick.phase.label(),
+                        tick.done
+                    )
+                }
+                None => eprintln!("  {} {}  {elapsed:.0}s", tick.phase.label(), tick.done),
             }
-            None => eprintln!("  {} {}  {elapsed:.0}s", tick.phase.label(), tick.done),
-        }
-    })?;
+        },
+        &man_index::cancel::Cancel::none(),
+    )?;
     println!("\n=== reindex in {:?}", started.elapsed());
     println!(
         "scope {} indexed {} updated {} skipped {} folded {} shadowed {} \

@@ -115,7 +115,7 @@ impl Served {
 
         let mut index = ManIndex::open(temp.path().join("index"))?;
         let request = ReindexRequest::new().over(vec![root.clone()]);
-        index.reindex(&request, &mut |_| {})?;
+        index.reindex(&request, &mut |_| {}, &man_index::cancel::Cancel::none())?;
 
         // No semantic store: see the note at the top of this file.
         let index = Index::new(index, temp.path().to_path_buf(), None);

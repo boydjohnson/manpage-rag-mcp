@@ -10,6 +10,7 @@
 //!
 //! Every response is bounded, and every bound says when it bit.
 
+use man_index::cancel::Cancel;
 use man_index::query::{
     FlagMatch, FlagRequest, ManRefOut, ReindexRequest, SearchRequest, SectionFilter,
     SectionRequest, SectionResponse,
@@ -906,6 +907,17 @@ pub struct ReindexOut {
     pub dropped: usize,
     pub failed: usize,
     pub scope: Option<String>,
+    /// Whether this pass stopped early because the caller withdrew it.
+    ///
+    /// `true` means the counts beside it are a prefix of the work, not a
+    /// failure: what was indexed is indexed and searchable, and the pages
+    /// the pass never reached are picked up by the next one. A caller that
+    /// sent `notifications/cancelled` and is reading this at all is the
+    /// unusual case — the request it belongs to was withdrawn — but a
+    /// client that cancelled on a timeout and then asked
+    /// `man://index/stats` deserves to know which kind of partial index it
+    /// is looking at.
+    pub cancelled: bool,
     pub duration_ms: u64,
     /// Progress reports per phase this pass was willing to send, after
     /// clamping — not the number actually sent, which depends on how much
@@ -1447,12 +1459,21 @@ impl ManServer {
             });
             (sender, task)
         });
+        // The one line §49.3 is about. rmcp cancels this token on
+        // `notifications/cancelled` and on a dropped connection, it has been
+        // on `RequestContext` the whole time, and nothing read it — so a
+        // 7,447-second pass held the one mutex this server has whatever the
+        // caller did. Cloned rather than borrowed because the closure below
+        // runs on the blocking pool and must own what it asks.
+        let token = context.ct.clone();
         let report = match forwarding {
             Some((sender, task)) => {
+                let cancel = token.clone();
                 let result = self
                     .index
                     .with_progress(Progress::to(sender), move |index, report| {
-                        index.reindex(&request, report)
+                        let withdrawn = || cancel.is_cancelled();
+                        index.reindex(&request, report, &Cancel::when(&withdrawn))
                     })
                     .await;
                 // Dropping the sender ends the loop; this waits for the
@@ -1463,7 +1484,10 @@ impl ManServer {
             }
             None => {
                 self.index
-                    .with(move |index| index.reindex(&request, &mut |_| {}))
+                    .with(move |index| {
+                        let withdrawn = || token.is_cancelled();
+                        index.reindex(&request, &mut |_| {}, &Cancel::when(&withdrawn))
+                    })
                     .await?
             }
         };
@@ -1476,6 +1500,7 @@ impl ManServer {
             dropped: report.dropped,
             failed: report.failed,
             scope: report.scope,
+            cancelled: report.cancelled,
             duration_ms: report.duration_ms,
             reports,
         }))

@@ -204,7 +204,9 @@ impl Fixture {
             roots: vec![self.root.clone()],
             ..request
         };
-        Ok(self.index.reindex(&request, &mut |_| {})?)
+        Ok(self
+            .index
+            .reindex(&request, &mut |_| {}, &man_index::cancel::Cancel::none())?)
     }
 
     fn page_path(&self, section: &str, file: &str) -> PathBuf {
@@ -531,6 +533,7 @@ fn a_shadowed_duplicate_is_indexed_once_and_reported() -> anyhow::Result<()> {
     let report = fixture.index.reindex(
         &ReindexRequest::new().over(roots.clone()).forced(true),
         &mut |_| {},
+        &man_index::cancel::Cancel::none(),
     )?;
     assert_eq!(report.shadowed, 1, "{report:?}");
     assert_eq!(fixture.index.stats()?.pages, 6, "{report:?}");
@@ -542,6 +545,7 @@ fn a_shadowed_duplicate_is_indexed_once_and_reported() -> anyhow::Result<()> {
             .over(vec![other, fixture.root.clone()])
             .forced(true),
         &mut |_| {},
+        &man_index::cancel::Cancel::none(),
     )?;
     assert_eq!(report.shadowed, 1, "{report:?}");
     Ok(())
@@ -937,7 +941,11 @@ fn indexing_an_empty_tree_is_not_an_error() -> anyhow::Result<()> {
     std::fs::create_dir_all(&empty)?;
     let mut index = ManIndex::open(temp.path().join("index"))?;
 
-    let report = index.reindex(&ReindexRequest::new().over(vec![empty]), &mut |_| {})?;
+    let report = index.reindex(
+        &ReindexRequest::new().over(vec![empty]),
+        &mut |_| {},
+        &man_index::cancel::Cancel::none(),
+    )?;
     assert_eq!(report.indexed, 0);
     assert_eq!(index.stats()?.pages, 0);
     Ok(())
@@ -952,9 +960,11 @@ fn progress_is_reported_during_a_build() -> anyhow::Result<()> {
     let mut index = ManIndex::open(temp.path().join("index"))?;
 
     let mut calls: Vec<man_index::progress::Tick> = Vec::new();
-    index.reindex(&ReindexRequest::new().over(vec![root]), &mut |tick| {
-        calls.push(*tick)
-    })?;
+    index.reindex(
+        &ReindexRequest::new().over(vec![root]),
+        &mut |tick| calls.push(*tick),
+        &man_index::cancel::Cancel::none(),
+    )?;
 
     use man_index::progress::Phase;
     let parse: Vec<_> = calls
@@ -1019,6 +1029,7 @@ fn asking_for_fewer_reports_gets_fewer() -> anyhow::Result<()> {
                     ticks += 1;
                 }
             },
+            &man_index::cancel::Cancel::none(),
         )?;
         Ok(ticks)
     };
@@ -1067,11 +1078,15 @@ fn a_pass_shorter_than_the_old_stride_reports_as_it_goes() -> anyhow::Result<()>
     let mut index = ManIndex::open(temp.path().join("index"))?;
 
     let mut parse_ticks = 0usize;
-    index.reindex(&ReindexRequest::new().over(vec![root]), &mut |tick| {
-        if tick.phase == man_index::progress::Phase::Parse {
-            parse_ticks += 1;
-        }
-    })?;
+    index.reindex(
+        &ReindexRequest::new().over(vec![root]),
+        &mut |tick| {
+            if tick.phase == man_index::progress::Phase::Parse {
+                parse_ticks += 1;
+            }
+        },
+        &man_index::cancel::Cancel::none(),
+    )?;
 
     assert!(
         parse_ticks >= 4,
@@ -1970,7 +1985,7 @@ fn a_name_appearing_beside_a_page_does_not_re_embed_it() -> anyhow::Result<()> {
         .with_semantic(Box::new(SharedCounted(std::sync::Arc::clone(&counted))));
     let request = ReindexRequest::new().over(vec![root.clone()]);
 
-    let first = index.reindex(&request, &mut |_| {})?;
+    let first = index.reindex(&request, &mut |_| {}, &man_index::cancel::Cancel::none())?;
     assert_eq!(first.indexed, 1);
     assert_eq!(counted.embedded(), 1, "the page had to be embedded once");
 
@@ -1979,7 +1994,7 @@ fn a_name_appearing_beside_a_page_does_not_re_embed_it() -> anyhow::Result<()> {
         root.join("man1").join("gzip.1"),
         root.join("man1").join("gunzip.1"),
     )?;
-    let second = index.reindex(&request, &mut |_| {})?;
+    let second = index.reindex(&request, &mut |_| {}, &man_index::cancel::Cancel::none())?;
     assert_eq!(
         (
             second.indexed,
@@ -2140,7 +2155,11 @@ fn the_recall_check_is_reported_and_kept() -> anyhow::Result<()> {
         .with_semantic(Box::new(SharedMeasured(std::sync::Arc::clone(&semantic))));
 
     let roots = vec![root.clone()];
-    let first = index.reindex(&ReindexRequest::new().over(roots.clone()), &mut |_| {})?;
+    let first = index.reindex(
+        &ReindexRequest::new().over(roots.clone()),
+        &mut |_| {},
+        &man_index::cancel::Cancel::none(),
+    )?;
     assert_eq!(first.indexed, 1);
     let check = first.semantic_recall.expect("a page was indexed");
     assert_eq!(check.mean, 0.9125);
@@ -2153,7 +2172,11 @@ fn the_recall_check_is_reported_and_kept() -> anyhow::Result<()> {
     assert_eq!(kept, check);
 
     // Nothing changed: not asked again, and the stored figure stands.
-    let second = index.reindex(&ReindexRequest::new().over(roots.clone()), &mut |_| {})?;
+    let second = index.reindex(
+        &ReindexRequest::new().over(roots.clone()),
+        &mut |_| {},
+        &man_index::cancel::Cancel::none(),
+    )?;
     assert_eq!(second.skipped, 1);
     assert_eq!(second.semantic_recall, None, "no trees were rebuilt");
     assert_eq!(
@@ -2508,5 +2531,137 @@ fn without_a_reranker_search_is_untouched() -> anyhow::Result<()> {
         )?;
         assert_eq!(hits, baseline, "{query}: {hits:?}");
     }
+    Ok(())
+}
+
+/// A tree of `pages` numbered fixture pages, and a bare index over nothing.
+///
+/// Separate from `Fixture` because every test above wants a corpus already
+/// indexed and these want the pass itself to be the subject.
+fn unindexed(pages: usize) -> anyhow::Result<(tempfile::TempDir, PathBuf, ManIndex)> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("man");
+    std::fs::create_dir_all(root.join("man1"))?;
+    for n in 0..pages {
+        std::fs::write(
+            root.join("man1").join(format!("page{n}.1")),
+            format!(
+                ".Dd January 1, 2026\n.Dt page{n} 1\n.Os\n.Sh NAME\n\
+                 .Nm page{n}\n.Nd page number {n} of the fixture\n\
+                 .Sh DESCRIPTION\nA page that exists so a pass has something \
+                 to walk.\n"
+            ),
+        )?;
+    }
+    let index = ManIndex::open(temp.path().join("index"))?;
+    Ok((temp, root, index))
+}
+
+/// Cancels once `after` pages have been counted.
+fn withdraw_after(after: usize) -> impl Fn() -> bool {
+    let seen = std::sync::atomic::AtomicUsize::new(0);
+    move || seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= after
+}
+
+/// DESIGN.md §51.3. Before this the answer was "it does not": a pass held
+/// the one mutex for 7,447 seconds whatever the caller did.
+#[test]
+fn a_withdrawn_pass_stops_early_and_says_so() -> anyhow::Result<()> {
+    let (_temp, root, mut index) = unindexed(40)?;
+    let withdrawn = withdraw_after(3);
+    let report = index.reindex(
+        &ReindexRequest::new().over(vec![root]),
+        &mut |_| {},
+        &man_index::cancel::Cancel::when(&withdrawn),
+    )?;
+
+    assert!(report.cancelled, "a withdrawn pass must say so: {report:?}");
+    assert!(
+        report.indexed < 40,
+        "a pass that ran to the end is not a pass that stopped: {report:?}"
+    );
+    assert!(
+        report.indexed > 0,
+        "the check is after the page is written, so the first pages land: {report:?}"
+    );
+    Ok(())
+}
+
+/// The property that makes stopping safe rather than merely possible: what
+/// landed is real, and what did not is still on the list. §51.3.
+#[test]
+fn a_withdrawn_pass_leaves_an_index_the_next_pass_finishes() -> anyhow::Result<()> {
+    let (_temp, root, mut index) = unindexed(40)?;
+    let withdrawn = withdraw_after(3);
+    let first = index.reindex(
+        &ReindexRequest::new().over(vec![root.clone()]),
+        &mut |_| {},
+        &man_index::cancel::Cancel::when(&withdrawn),
+    )?;
+    assert!(first.cancelled);
+
+    // Searchable now, not after the pass that was abandoned would have
+    // ended: the pages it wrote are committed and their documents are in
+    // tantivy.
+    let indexed_now = index.stats()?.pages;
+    assert_eq!(
+        indexed_now, first.indexed,
+        "every page the pass reported is a page the index holds"
+    );
+
+    // And the rest are picked up, on their fingerprints, by an ordinary
+    // incremental pass — which is the whole argument that a stopped pass is
+    // not a new state to reason about.
+    let second = index.reindex(
+        &ReindexRequest::new().over(vec![root]),
+        &mut |_| {},
+        &man_index::cancel::Cancel::none(),
+    )?;
+    assert!(!second.cancelled, "{second:?}");
+    assert_eq!(
+        index.stats()?.pages,
+        40,
+        "the second pass finished what the first was told to drop: {second:?}"
+    );
+    assert_eq!(
+        second.skipped, first.indexed,
+        "what the first pass wrote, the second skipped on its fingerprint: {second:?}"
+    );
+    Ok(())
+}
+
+/// §51.4. `semantic_recall` is read as a property of the corpus — §9's proxy
+/// was trusted for twenty sections on that reading — so a pass that walked
+/// a prefix of it must not leave a figure behind.
+#[test]
+fn a_withdrawn_pass_records_no_recall_check() -> anyhow::Result<()> {
+    let (_temp, root, mut index) = unindexed(40)?;
+    let withdrawn = withdraw_after(3);
+    let report = index.reindex(
+        &ReindexRequest::new().over(vec![root]),
+        &mut |_| {},
+        &man_index::cancel::Cancel::when(&withdrawn),
+    )?;
+    assert!(report.cancelled);
+    assert!(
+        report.semantic_recall.is_none(),
+        "a figure measured over half a corpus describes nothing: {report:?}"
+    );
+    Ok(())
+}
+
+/// A pass nobody withdraws is the pass every test above runs, and it must be
+/// bit-for-bit the old one: same counts, and `cancelled` false.
+#[test]
+fn an_uncancelled_pass_is_unchanged() -> anyhow::Result<()> {
+    let (_temp, root, mut index) = unindexed(12)?;
+    let report = index.reindex(
+        &ReindexRequest::new().over(vec![root]),
+        &mut |_| {},
+        &man_index::cancel::Cancel::none(),
+    )?;
+    assert!(!report.cancelled, "{report:?}");
+    assert_eq!(report.indexed, 12, "{report:?}");
+    assert_eq!(index.stats()?.pages, 12);
     Ok(())
 }

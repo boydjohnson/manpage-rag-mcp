@@ -77,14 +77,18 @@ fn main() -> anyhow::Result<()> {
 fn build(index: &mut ManIndex) -> anyhow::Result<()> {
     eprintln!("indexing into {}", index.directory().display());
     let started = Instant::now();
-    let report = index.reindex(&ReindexRequest::new(), &mut |tick| {
-        // The pass decides how often to report now, so this prints what it
-        // is given rather than striding again on top of it.
-        match tick.total {
-            Some(total) => eprintln!("  {} {}/{total}", tick.phase.label(), tick.done),
-            None => eprintln!("  {} {}", tick.phase.label(), tick.done),
-        }
-    })?;
+    let report = index.reindex(
+        &ReindexRequest::new(),
+        &mut |tick| {
+            // The pass decides how often to report now, so this prints what it
+            // is given rather than striding again on top of it.
+            match tick.total {
+                Some(total) => eprintln!("  {} {}/{total}", tick.phase.label(), tick.done),
+                None => eprintln!("  {} {}", tick.phase.label(), tick.done),
+            }
+        },
+        &man_index::cancel::Cancel::none(),
+    )?;
     println!("\n=== reindex in {:?}", started.elapsed());
     println!(
         "indexed {} updated {} skipped {} shadowed {} removed {} failed {}",
