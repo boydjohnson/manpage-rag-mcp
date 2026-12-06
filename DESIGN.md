@@ -15054,13 +15054,18 @@ only defence is the count. `cargo test -p manpage-embed --test embed --
 --list` is that check by hand, and 7 and 9 are the numbers that mean the
 weights are where `build.rs` looks.
 
-**This cannot reach `main`, and the first draft of this subsection implied it
-could.** §53's two guard steps assert the invariant in both directions off
-one command: the no-weights job fails if either suite reports a test, the
-`with-weights` job fails if either reports none. A pushed branch whose
-weights are at the pre-rename path fails the second one. So the defect is a
-developer-machine defect and that is the whole of it — a smaller claim than
-"silent test loss" and the true one.
+**This cannot reach `main`, and two drafts of this subsection got the reason
+wrong before the simple one.** The first implied a green suite could ship it.
+The second credited §53's two guard steps — which do assert the invariant in
+both directions off one command, the no-weights job failing if either gated
+suite reports a test and `with-weights` failing if either reports none, and
+which I read before citing. But those steps are about weights present or
+absent *in the job*, not about the husk, and the guard framing implies some
+branch could carry it which the guard then stops. None can. The husk's
+contents are untracked, `git push` carries only what is tracked, and CI
+checks out fresh, so `crates/man-embed/` never exists on a runner and the
+glob has nothing to pick up. Untracked, therefore unpushable. It is a
+developer-machine defect and that is the whole of it.
 
 The correction is worth more than the finding. The guard's own comment gives
 the reason in nearly the words two sessions reached independently — an empty
@@ -15124,6 +15129,27 @@ can see them.
 orphan what is already on disk. The weights are the same argument with a
 different ending: they orphan noisily instead of silently, which is the only
 reason this one was cheap.
+
+**One thing the husk loses that is worth more care than the husk itself.**
+`.gitignore` ignores `crates/manpage-embed/models/*` — the new path, because
+the rename moved that line too. `git check-ignore` returns nothing for
+`crates/man-embed/models/`, so a husk's 127 MiB is untracked *and not
+ignored*: it shows in `git status --porcelain`, and `git add -A` would stage
+every byte of it. The weights were protected by a path, and the rename moved
+the path out from under them.
+
+That also qualifies a neighbouring asymmetry. `build.rs:56` tests
+`git status --porcelain` with no `--untracked-files=no`, so untracked files
+set `-dirty` while ignored ones cannot. Normally that makes `-dirty`
+anti-correlated with the one uncommitted thing on disk that genuinely changes
+the binary: the weights turn two suites and the encoder paths on, and being
+ignored they never mark a build, while a stray markdown file that can affect
+nothing does. On a husk checkout it inverts — those same weights are
+un-ignored and *do* mark it. §20.2 already calls the marker unreliable for a
+staleness reason; this is a second and independent one, and it is why
+CLAUDE.md's "trust the commit part" earns its place. The flag itself is not
+changed here: it is a decision about build ids and does not belong in a
+commit about the index directory.
 
 ### 58.7 Not settled
 

@@ -97,3 +97,9 @@ rmdir crates/man-embed/models crates/man-embed
 ```
 
 Then `scripts/fetch-models.sh --check` verifies every byte without fetching.
+
+Do this before any `git add -A` in such a checkout. `.gitignore` covers
+`crates/manpage-embed/models/*`, the new path; the old one is untracked and
+*not* ignored, so a blanket add would stage 127 MiB of weights. The move fixes
+that as a side effect, by putting them back under the path that ignores
+them.
