@@ -12,18 +12,32 @@ use rmcp::ServiceExt;
 use rmcp::transport::stdio;
 
 const USAGE: &str = "\
-usage: man-mcp-server [--index <dir>]
+usage: man-mcp-server [--index <dir>] [--read-only]
 
   --index <dir>   where the index lives. Defaults to $MAN_RAG_INDEX, then
                   to <data dir>/man-rag.
+  --read-only     publish only the tools that read, withholding
+                  register_environment, forget_environment and
+                  reindex_man_pages. Smaller tool surface for a client that
+                  only asks questions; the index is never written either way.
 
 Speaks MCP over stdio. Diagnostics go to stderr; set MAN_RAG_LOG to change
 the filter (default: warn).";
 
-/// Where the index lives: the flag, then the environment variable, then a
-/// default under the user's data directory.
-fn index_dir(args: &[String]) -> anyhow::Result<PathBuf> {
+/// What the command line asked for.
+struct Options {
+    index: PathBuf,
+    read_only: bool,
+}
+
+/// Parse the command line.
+///
+/// `--read-only` is a flag and not a value, so there is nothing to clamp or
+/// echo: what it does is visible in `tools/list`, which is where a caller
+/// would look anyway.
+fn options(args: &[String]) -> anyhow::Result<Options> {
     let mut given: Option<PathBuf> = None;
+    let mut read_only = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -33,6 +47,7 @@ fn index_dir(args: &[String]) -> anyhow::Result<PathBuf> {
                     .ok_or_else(|| anyhow::anyhow!("--index needs a directory\n\n{USAGE}"))?;
                 given = Some(PathBuf::from(dir));
             }
+            "--read-only" => read_only = true,
             "-h" | "--help" => {
                 // stderr, like everything else: stdout is the protocol's.
                 eprintln!("{USAGE}");
@@ -41,6 +56,15 @@ fn index_dir(args: &[String]) -> anyhow::Result<PathBuf> {
             other => anyhow::bail!("unexpected argument {other:?}\n\n{USAGE}"),
         }
     }
+    Ok(Options {
+        index: index_dir(given)?,
+        read_only,
+    })
+}
+
+/// Where the index lives: the flag, then the environment variable, then a
+/// default under the user's data directory.
+fn index_dir(given: Option<PathBuf>) -> anyhow::Result<PathBuf> {
     if let Some(dir) = given {
         return Ok(dir);
     }
@@ -66,7 +90,10 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let dir = index_dir(&args)?;
+    let Options {
+        index: dir,
+        read_only,
+    } = options(&args)?;
 
     // Opened before serving, so a broken index is an exit code and a line on
     // stderr rather than a server that accepts `initialize` and then fails
@@ -83,6 +110,7 @@ async fn main() -> anyhow::Result<()> {
             chunks = stats.chunks,
             environments = stats.environments,
             semantic = index.has_semantic(),
+            read_only,
             "serving"
         ),
         Err(error) => {
@@ -96,7 +124,12 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    let service = ManServer::new(index).serve(stdio()).await?;
+    let server = if read_only {
+        ManServer::read_only(index)
+    } else {
+        ManServer::new(index)
+    };
+    let service = server.serve(stdio()).await?;
     service.waiting().await?;
     Ok(())
 }
