@@ -12333,20 +12333,47 @@ It is not a filter the set is built by". `cases.txt:78` is now flagged, which
 is the audit working. What is recorded here is the cost, because the previous
 instance of this was not recorded at all.
 
-**The structural finding is that the audited property has no test.** §15.1
-describes a procedure a person runs and reads. Two in-convention label
-fixes, three weeks apart, have each silently moved its headline number, and
-in both cases the mechanism was identical and invisible in the diff: the
-diff shows a page name being added to a key, and the property it breaks is
-computed from the page's *text*, which is not in the diff and not in the
-repository. Nothing fails. An assertion in
-`the_bundled_paraphrases_parse_and_are_not_in_the_other_set`'s neighbourhood
-— the borrowing count of each bundled set is exactly N — would have caught
-both, and would have cost one line. That is the cheapest item in §47 and it
-is a direct consequence of §15.1's own argument, which was that a set
-claiming its queries avoid their targets' words "is worthless until 'share a
-word' means something checkable". It was made checkable and then left
-unchecked.
+**The structural finding is that the audited property has no test, and the
+obvious test cannot be written.** §15.1 describes a procedure a person runs
+and reads. Two in-convention label fixes, three weeks apart, have each
+silently moved its headline number, and in both cases the mechanism was
+identical and invisible in the diff: the diff shows a page *name* being
+added to a key, and the property it breaks is computed from that page's
+*text*, which is not in the diff and not in the repository. Nothing fails.
+
+The first draft of this subsection said an assertion on each set's borrowing
+count would have caught both "and would have cost one line". That is wrong,
+and checking it is how the useful version of the finding arrived.
+`eval::audit` takes a `&ManIndex` and needs it three times — `content_words`
+for the intent, `page_words` for each accepted page, and the share of the
+corpus carrying a word, which is the verdict itself. So the borrowing count
+is a joint function of the case files **and the corpus**, and the repository
+holds only the first. Three consequences, none of them one line:
+
+* It cannot live beside the five-word test. `man-index`'s own fixtures are
+  hand-built tempdir indexes of a few pages, and on a corpus that size the
+  0.2% threshold is unreachable in principle: a word in one of three pages
+  is 33%, and 0.2% needs at least five hundred. Asserting the real number
+  needs the real index, which no CI here builds — §9.4's `gpu-backends` job
+  compiles and does not run.
+* A hard-coded N fails on corpus growth rather than on a mistake.
+  "timestamps" at 0.15% is a fact about this host's 16,292 pages; a case can
+  cross the threshold in either direction with no edit to any file. §15.2's
+  other three columns moved exactly that way, 3 → 10 and 36 → 38, which this
+  subsection calls uninteresting two paragraphs above — and a test that
+  cries on the uninteresting movement is a test that gets deleted.
+* So what belongs under review is not an assertion but **the audit's output,
+  committed**: a table beside the sets giving, per case, the target measured
+  against, the rarest shared word and its share, stamped with the corpus
+  that produced it. That turns both breakages into lines in a diff, which is
+  the exact gap — the property moved and was not in the diff because it was
+  not in the repository. It is §47.2's prescription arriving in a second
+  place: one instrument, its output recorded, every other reading retired.
+
+§15.1's own argument was that a set claiming its queries avoid their
+targets' words "is worthless until 'share a word' means something
+checkable". It was made checkable, by a program, and then left to be checked
+by whoever remembered to run it.
 
 **On §47.9.3's own argument, the audit agrees, and by a margin.** The two
 reviewer candidates, scored as an external set beside two established
@@ -12402,15 +12429,18 @@ them.
   recorded here as a reviewer's judgment and are not treated as
   measurements; §20's rule about a number nobody can attribute applies to
   somebody else's numbers too.
-* **The audited property has no test, and that is one line.** §47.9.4's
-  mechanism broke §15.2's headline number twice, three weeks apart, and both
-  times the diff was a page name added to an answer key while the property
-  that moved was computed from that page's text — not in the diff, not in
-  the repository. An assertion that each bundled set's borrowing count is
-  exactly N, beside the five-word test that already exists, would have
-  failed on both. Writing it means choosing what N is for `cases.txt`, which
-  is a decision (19 as committed, or 18 by reverting `gcp(1)`) and not a
-  measurement.
+* **The audited property has no test, and it cannot have the cheap one.**
+  §47.9.4 is the correction: `eval::audit` needs the index, so the borrowing
+  count is a joint function of the case files and the corpus, and only the
+  files are in the repository. A hard-coded count would fail on corpus
+  growth instead of on a mistake, and no CI here builds an index to assert
+  it against. The shape that would work is designed — commit the audit's
+  per-case output, stamped with the corpus, so a label edit moves a line in
+  a diff — and what is not designed is where that table lives, what
+  regenerates it, and whether a stale one is worse than none. **`cases.txt`'s
+  count is 19 and stays there:** `gcp(1)` was kept on the 2026-12-04 rule,
+  which is a decision taken and not a measurement, and it is written down
+  here because the identical decision in December was written down nowhere.
 * **The interesting category has no file.** `paraphrases.txt` measures
   disjoint vocabulary and `cases.txt` measures shared vocabulary and is
   frozen as the unfiltered baseline. §47.9.3's three reviewer queries are
