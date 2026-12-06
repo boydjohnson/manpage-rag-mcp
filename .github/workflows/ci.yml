@@ -279,11 +279,18 @@ jobs:
       # download is affordable here. `path` has to match that workflow's, or
       # the entry restores to the wrong place and the fetch below quietly
       # downloads all of it again on every run.
+      #
+      # Both narrowed from `models/` to the encoder's own directory in
+      # §58.12: `models/README.md` is tracked, so caching the parent let a
+      # cache hit restore a stale copy of it over the checkout, which made
+      # `git status --porcelain` non-empty and `build.rs` stamp `-dirty` on a
+      # clean tree. The key gained `-v2-` at the same time because a cache
+      # key does not record the path it was written from.
       - name: Cache the weights
         uses: actions/cache@v6
         with:
-          path: crates/manpage-embed/models
-          key: models-encoder-${{ hashFiles('scripts/fetch-models.sh') }}
+          path: crates/manpage-embed/models/bge-small-en-v1.5
+          key: models-encoder-v2-${{ hashFiles('scripts/fetch-models.sh') }}
 
       - name: Fetch the encoder at its pinned revision
         run: ./scripts/fetch-models.sh encoder

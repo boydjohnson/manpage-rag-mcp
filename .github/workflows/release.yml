@@ -106,11 +106,23 @@ jobs:
 
       # Keyed on the script, because the script is where the revisions and
       # digests live: change a pin and the cache misses, which is the point.
+      #
+      # `path` is the encoder's own directory and not `models/`, because
+      # `models/README.md` is tracked and `models/` is where the only tracked
+      # file under here lives. Caching the parent meant a cache hit restored
+      # that file from whenever the entry was written, so a clean tag
+      # checkout came out modified and `build.rs` stamped the binary
+      # `-dirty`. §58.12 has the measurement; v0.1.0-rc1 shipped with it.
+      #
+      # The key moved to `-v2-` in the same change. An `actions/cache` key
+      # does not record the path it was written from, so leaving it would
+      # have unpacked a `models/`-rooted archive into the encoder directory.
+      # ci.yml carries the same pair and they have to stay identical.
       - name: Cache the weights
         uses: actions/cache@v6
         with:
-          path: crates/manpage-embed/models
-          key: models-encoder-${{ hashFiles('scripts/fetch-models.sh') }}
+          path: crates/manpage-embed/models/bge-small-en-v1.5
+          key: models-encoder-v2-${{ hashFiles('scripts/fetch-models.sh') }}
 
       - name: Fetch the encoder at its pinned revision
         run: ./scripts/fetch-models.sh encoder
