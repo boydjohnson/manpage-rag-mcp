@@ -1,4 +1,4 @@
-# man-rag
+# manpage-rag
 
 A local MCP server giving agents surgical access to the host's manual pages:
 hybrid search over per-heading chunks, exact flag lookup, and the `SEE ALSO`
@@ -12,26 +12,26 @@ measurements behind the parsing decisions.
 
 ```
 crates/
-  man-parser/      roff/mdoc -> structured ManPage & ManSectionChunk   [implemented]
-  man-index/       BM25 + SQLite + rank fusion                         [implemented]
-  man-embed/       bge-small-en-v1.5 via burn-onnx + arroy vectors    [implemented]
-  man-mcp-server/  rmcp server binary (stdio + optional HTTP)          [not started]
+  manpage-parser/      roff/mdoc -> structured ManPage & ManSectionChunk   [implemented]
+  manpage-index/       BM25 + SQLite + rank fusion                         [implemented]
+  manpage-embed/       bge-small-en-v1.5 via burn-onnx + arroy vectors    [implemented]
+  manpage-mcp-server/  rmcp server binary (stdio + optional HTTP)          [not started]
 ```
 
-Building needs a C toolchain: `man-parser` depends on `libmandoc-rs`, which
+Building needs a C toolchain: `manpage-parser` depends on `libmandoc-rs`, which
 vendors a pinned copy of libmandoc.
 
-## man-parser
+## manpage-parser
 
 Parses both macro packages (`man(7)` and `mdoc(7)`), resolves `.so` aliases,
 reads gzip and zstd, and lowers each page into per-heading chunks carrying the
 flag tokens and flag/description pairs that exact lookup needs.
 
 ```rust
-let roots = man_parser::man_roots(&[]);
-let parser = man_parser::ManParser::new().with_include_roots(roots.clone());
+let roots = manpage_parser::man_roots(&[]);
+let parser = manpage_parser::ManParser::new().with_include_roots(roots.clone());
 
-for file in man_parser::discover(&roots) {
+for file in manpage_parser::discover(&roots) {
     let page = parser.parse(&file)?;
     println!("{} — {:?}", page.id, page.summary);
 }
@@ -42,19 +42,19 @@ for file in man_parser::discover(&roots) {
 Show one page's structured record:
 
 ```bash
-cargo run -p man-parser --example show -- /usr/share/man/man1/tar.1
+cargo run -p manpage-parser --example show -- /usr/share/man/man1/tar.1
 ```
 
 Parse every page on the host and report coverage:
 
 ```bash
-cargo run --release -p man-parser --example sweep
+cargo run --release -p manpage-parser --example sweep
 ```
 
 Dump the libmandoc syntax tree, for a file or for roff source lines:
 
 ```bash
-cargo run -p man-parser --example ast -- '.Sh NAME' '.Nm tar' '.Nd an example'
+cargo run -p manpage-parser --example ast -- '.Sh NAME' '.Nm tar' '.Nd an example'
 ```
 
 On this host the sweep finds 27,142 pages across 19 manual roots and reads the
@@ -64,7 +64,7 @@ are extra copies of a `(name, section)` an earlier manual root already
 supplied — eight `node(1)`s, one per toolchain on the `MANPATH` — resolved the
 way `man(1)` resolves them.
 
-## man-index
+## manpage-index
 
 Chunk-level BM25 (`tantivy`) over the parser's output, with exact flag, section
 and heading matching; SQLite holds the prose, the flag entries, the `SEE ALSO`
@@ -73,7 +73,7 @@ semantic result lists are fused by rank, so attaching a vector retriever later
 changes no call sites.
 
 ```rust
-let mut index = man_index::ManIndex::open("~/.cache/man-rag")?;
+let mut index = manpage_index::ManIndex::open("~/.cache/man-rag")?;
 index.reindex(&[], false, &mut |done, total| eprintln!("{done}/{total}"))?;
 
 for hit in index.search(&SearchRequest::new("throttle bandwidth per transfer"))? {
@@ -86,17 +86,17 @@ let flag = index.lookup_flag(&FlagRequest::new("tar", "--strip-components"))?;
 ### Try it
 
 ```bash
-cargo run --release -p man-index --example build -- /tmp/man-index
+cargo run --release -p manpage-index --example build -- /tmp/manpage-index
 ```
 
 Then query the index it built:
 
 ```bash
-cargo run --release -p man-index --example build -- /tmp/man-index --query "extract an archive"
+cargo run --release -p manpage-index --example build -- /tmp/manpage-index --query "extract an archive"
 ```
 
 ```bash
-cargo run --release -p man-index --example build -- /tmp/man-index --flag tar:--strip-components
+cargo run --release -p manpage-index --example build -- /tmp/manpage-index --flag tar:--strip-components
 ```
 
 ## Tests
@@ -107,12 +107,12 @@ cargo test --workspace
 
 ## Embeddings and hybrid search
 
-`man-embed` imports [bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5)
+`manpage-embed` imports [bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5)
 from its ONNX export at build time with `burn-onnx`, which writes a 12-layer
 BERT encoder as ordinary Burn code — there is no ONNX runtime to ship — and
 stores the vectors in [`arroy`](https://docs.rs/arroy) over LMDB.
 
-It depends on `man-index` rather than the reverse, implementing that crate's
+It depends on `manpage-index` rather than the reverse, implementing that crate's
 `SemanticIndex` trait. So the lexical half never compiles a model: its tests
 run in 15 seconds with no GPU and no weights on disk, and `ManIndex` is
 lexical-only until a store is attached.
@@ -127,18 +127,18 @@ This host's corpus comes to 321,757 passages: one per flag entry, plus
 ~900-byte overlapping windows over the prose of sections that have no flags.
 
 The weights are not in the repository; see
-[crates/man-embed/models/README.md](crates/man-embed/models/README.md). Without
+[crates/manpage-embed/models/README.md](crates/manpage-embed/models/README.md). Without
 them the workspace still builds and tests, with the encoder absent.
 
 ```bash
 # What the embedding job comes to, without embedding any of it.
-cargo run --release -p man-embed --example index -- --count
+cargo run --release -p manpage-embed --example index -- --count
 
 # Build the hybrid index over this host and query it.
-cargo run --release -p man-embed --example index --features metal -- /tmp/man-rag
+cargo run --release -p manpage-embed --example index --features metal -- /tmp/manpage-rag
 
 # Rank passages against queries the lexical index gets wrong.
-cargo run --release -p man-embed --example probe --features man-embed/metal
+cargo run --release -p manpage-embed --example probe --features manpage-embed/metal
 ```
 
 There is deliberately no throughput command in that list any more. One used

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
-# Fetch the ONNX exports `crates/man-embed/build.rs` gates on, at pinned
+# Fetch the ONNX exports `crates/manpage-embed/build.rs` gates on, at pinned
 # revisions, and verify every byte.
 #
-# The weights are not in the repository (see crates/man-embed/models/README.md)
+# The weights are not in the repository (see crates/manpage-embed/models/README.md)
 # and they are compiled into the binary that ships (DESIGN.md §47), so they are
 # an input with the same standing as a dependency version — and until this
 # script existed they were the only input with no provenance at all. The
@@ -27,7 +27,7 @@
 
 set -euo pipefail
 
-MODELS_DIR="${MODELS_DIR:-crates/man-embed/models}"
+MODELS_DIR="${MODELS_DIR:-crates/manpage-embed/models}"
 
 # repo | revision | licence | remote path | local path | sha256
 MANIFEST=$(cat <<'EOF'

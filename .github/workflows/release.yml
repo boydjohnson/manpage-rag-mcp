@@ -28,7 +28,7 @@
 #   Linux  flex     the portable CPU backend, which needs nothing installed
 #
 # Linux does not get a GPU backend because `wgpu` and `vulkan` are, in
-# man-embed/Cargo.toml's own words, "not known to initialize on any device" —
+# manpage-embed/Cargo.toml's own words, "not known to initialize on any device" —
 # CI proves they compile and link there, which is not the same promise. A
 # Linux GPU asset is waiting on a device that starts, not on this file.
 #
@@ -101,7 +101,7 @@ jobs:
       - name: Cache the weights
         uses: actions/cache@v6
         with:
-          path: crates/man-embed/models
+          path: crates/manpage-embed/models
           key: models-encoder-${{ hashFiles('scripts/fetch-models.sh') }}
 
       - name: Fetch the encoder at its pinned revision
@@ -117,11 +117,11 @@ jobs:
           if [ -n "${{ matrix.features }}" ]; then
             cargo build --release --locked \
               --target "${{ matrix.target }}" \
-              -p man-mcp-server --features "${{ matrix.features }}"
+              -p manpage-mcp-server --features "${{ matrix.features }}"
           else
             cargo build --release --locked \
               --target "${{ matrix.target }}" \
-              -p man-mcp-server
+              -p manpage-mcp-server
           fi
 
       # The weights are inside the binary, so this is the only "beside the
@@ -141,19 +141,19 @@ jobs:
           # An artifact name cannot hold a slash either. DESIGN.md §50.6.
           version="${GITHUB_REF_NAME:-dev}"
           version="${version//\//-}"
-          name="man-mcp-server-${version}-${{ matrix.target }}"
+          name="manpage-mcp-server-${version}-${{ matrix.target }}"
           mkdir -p "dist/$name/models/bge-small-en-v1.5/1_Pooling"
-          cp "target/${{ matrix.target }}/release/man-mcp-server" "dist/$name/"
-          cp crates/man-embed/models/bge-small-en-v1.5/config.json \
+          cp "target/${{ matrix.target }}/release/manpage-mcp-server" "dist/$name/"
+          cp crates/manpage-embed/models/bge-small-en-v1.5/config.json \
              "dist/$name/models/bge-small-en-v1.5/"
-          cp crates/man-embed/models/bge-small-en-v1.5/1_Pooling/config.json \
+          cp crates/manpage-embed/models/bge-small-en-v1.5/1_Pooling/config.json \
              "dist/$name/models/bge-small-en-v1.5/1_Pooling/"
-          cp crates/man-embed/models/README.md "dist/$name/models/"
+          cp crates/manpage-embed/models/README.md "dist/$name/models/"
           # The permission that lets this archive exist. The encoder's weights
           # are compiled into the binary, so the archive redistributes
           # somebody else's work and MIT's condition is that the copyright and
           # permission notices travel with it. DESIGN.md §54; the copy is
-          # asserted by `cargo test -p man-embed --test licences`, because a
+          # asserted by `cargo test -p manpage-embed --test licences`, because a
           # release that drops it is not allowed to be distributed at all.
           mkdir -p "dist/$name/licenses"
           cp -R third-party/licenses/. "dist/$name/licenses/"

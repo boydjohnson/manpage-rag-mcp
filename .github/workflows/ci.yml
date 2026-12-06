@@ -1,8 +1,8 @@
 # What this workflow checks, and what it does not.
 #
 # It builds and tests the workspace on a checkout that has **no ONNX model**:
-# `crates/man-embed/models/bge-small-en-v1.5/model.onnx` is 127 MiB, is not in
-# the repository, and `crates/man-embed/build.rs` emits `cfg(have_onnx_model)`
+# `crates/manpage-embed/models/bge-small-en-v1.5/model.onnx` is 127 MiB, is not in
+# the repository, and `crates/manpage-embed/build.rs` emits `cfg(have_onnx_model)`
 # only when it is on disk. Everything behind that cfg therefore compiles on a
 # developer machine and is absent here, and nothing before this file ever
 # checked the second case.
@@ -21,9 +21,9 @@
 # silently corrected, because a number nobody can attribute is the thing §20
 # is about.)
 #
-# The 15 errors are three examples in crates/man-embed/examples/ that call
+# The 15 errors are three examples in crates/manpage-embed/examples/ that call
 # gated helpers from ungated code: eval.rs (13x E0425, `chosen_cases`),
-# store.rs (E0433, `man_embed::BgeSmall`) and index.rs (E0061, the
+# store.rs (E0433, `manpage_embed::BgeSmall`) and index.rs (E0061, the
 # `cfg(not(have_onnx_model))` stub of `build` takes one argument and the
 # caller passes two). So `--all-targets` is the whole point of the `test`
 # job, not a flourish: the first command above is green on exactly the tree
@@ -117,16 +117,16 @@ jobs:
         # arriving in the tree by any route would silently turn this into a
         # with-encoder build and the clean-clone break would stop being covered.
         run: |
-          onnx=crates/man-embed/models/bge-small-en-v1.5/model.onnx
+          onnx=crates/manpage-embed/models/bge-small-en-v1.5/model.onnx
           if [ -e "$onnx" ]; then
             echo "::error::$onnx is present. This job must run without weights."
             exit 1
           fi
           if git ls-files --error-unmatch "$onnx" > /dev/null 2>&1; then
-            echo "::error::$onnx is tracked by git. It is 127 MiB; see crates/man-embed/models/README.md."
+            echo "::error::$onnx is tracked by git. It is 127 MiB; see crates/manpage-embed/models/README.md."
             exit 1
           fi
-          echo "No weights present: man-embed builds with the encoder absent."
+          echo "No weights present: manpage-embed builds with the encoder absent."
 
       - name: Install Rust ${{ env.RUST_VERSION }}
         run: |
@@ -184,9 +184,9 @@ jobs:
         if: always()
         run: |
           for suite in embed store; do
-            count=$(cargo test -p man-embed --test "$suite" -- --list \
+            count=$(cargo test -p manpage-embed --test "$suite" -- --list \
                     | grep -c ': test$' || true)
-            echo "man-embed/tests/$suite.rs: $count tests"
+            echo "manpage-embed/tests/$suite.rs: $count tests"
             if [ "$count" -ne 0 ]; then
               echo "::error::tests/$suite.rs ran $count tests; it is gated on have_onnx_model and should be empty here."
               exit 1
@@ -235,7 +235,7 @@ jobs:
     # one entry instead of each paying for it.
     #
     # What a green leg here means, exactly: with the pinned encoder on disk,
-    # `man-embed`'s own test suites pass on amd64 Linux. It is not a
+    # `manpage-embed`'s own test suites pass on amd64 Linux. It is not a
     # measurement. §9.x and §10.5 stay a human's job on hardware, and nothing
     # here asserts a number — a test pinning a recall figure would be §9.4's
     # table pretending to be CI, and §49.9.4 is about why that is a trap.
@@ -246,7 +246,7 @@ jobs:
     #     `examples/eval.rs`, `store.rs` and `index.rs` is still compiled by
     #     nobody. Their weightless case is what the job above's
     #     `--all-targets` step is for, and that asymmetry is now the gap.
-    #   * `man-mcp-server`'s semantic paths. §42.7's `0 vectors` and `hybrid`
+    #   * `manpage-mcp-server`'s semantic paths. §42.7's `0 vectors` and `hybrid`
     #     rows of the `retrieval` field need assertions that do not exist yet;
     #     this job makes writing them possible and does not write them.
     #   * One lib test. `--tests` includes the lib's own unit tests, and 20
@@ -282,7 +282,7 @@ jobs:
       - name: Cache the weights
         uses: actions/cache@v6
         with:
-          path: crates/man-embed/models
+          path: crates/manpage-embed/models
           key: models-encoder-${{ hashFiles('scripts/fetch-models.sh') }}
 
       - name: Fetch the encoder at its pinned revision
@@ -309,9 +309,9 @@ jobs:
           # different cfg set, and one cache for both would thrash every run.
           key: with-model
 
-      - name: cargo test -p man-embed --tests
+      - name: cargo test -p manpage-embed --tests
         run: |
-          cargo test -p man-embed --tests 2>&1 \
+          cargo test -p manpage-embed --tests 2>&1 \
             | tee "$RUNNER_TEMP/test.log"
 
       - name: Confirm the model-gated suites are not empty
@@ -332,9 +332,9 @@ jobs:
         if: always()
         run: |
           for suite in embed store; do
-            count=$(cargo test -p man-embed --test "$suite" -- --list \
+            count=$(cargo test -p manpage-embed --test "$suite" -- --list \
                     | grep -c ': test$' || true)
-            echo "man-embed/tests/$suite.rs: $count tests"
+            echo "manpage-embed/tests/$suite.rs: $count tests"
             if [ "$count" -eq 0 ]; then
               echo "::error::tests/$suite.rs ran 0 tests; it is gated on have_onnx_model, so the weights are not where build.rs looks."
               exit 1
@@ -355,7 +355,7 @@ jobs:
           {
             echo "### Tests with the pinned encoder on disk"
             echo
-            echo "**${total} passed** (\`cargo test -p man-embed --tests\`)."
+            echo "**${total} passed** (\`cargo test -p manpage-embed --tests\`)."
             echo "\`tests/embed.rs\` and \`tests/store.rs\` contribute to this"
             echo "number, which is the whole difference between this job and"
             echo "the one above. It is not a measurement: no recall or latency"
@@ -369,7 +369,7 @@ jobs:
   gpu-backends:
     # The GPU features were declared and never compiled by anything.
     #
-    # `man-mcp-server` forwards its backend features to `man-embed`, which
+    # `manpage-mcp-server` forwards its backend features to `manpage-embed`, which
     # forwards them to burn: `wgpu` and `vulkan` are one wgpu runtime with the
     # shader compiler swapped (DESIGN.md §9.4). The `test` job above builds the
     # default `flex` and nothing else, so on Linux — the platform this project
@@ -439,8 +439,8 @@ jobs:
           # cache for both would thrash on every run.
           key: gpu-${{ matrix.backend }}
 
-      - name: cargo build -p man-mcp-server --features ${{ matrix.backend }}
-        run: cargo build -p man-mcp-server --features ${{ matrix.backend }}
+      - name: cargo build -p manpage-mcp-server --features ${{ matrix.backend }}
+        run: cargo build -p manpage-mcp-server --features ${{ matrix.backend }}
 
       - name: Summarise
         if: always()
@@ -448,7 +448,7 @@ jobs:
           {
             echo "### \`${{ matrix.backend }}\` on amd64 Linux"
             echo
-            echo "\`cargo build -p man-mcp-server --features ${{ matrix.backend }}\`,"
+            echo "\`cargo build -p manpage-mcp-server --features ${{ matrix.backend }}\`,"
             echo "on a runner with no GPU and no Vulkan SDK. A pass means the"
             echo "feature compiles and links; it says nothing about whether the"
             echo "backend initializes on a device, which needs hardware."
