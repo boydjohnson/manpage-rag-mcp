@@ -4379,7 +4379,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 
 [[package]]
-name = "man-embed"
+name = "manpage-embed"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -4388,8 +4388,8 @@ dependencies = [
  "burn-onnx",
  "burn-store",
  "heed",
- "man-index",
- "man-parser",
+ "manpage-index",
+ "manpage-parser",
  "rand 0.10.4",
  "roaring",
  "tempfile",
@@ -4398,12 +4398,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "man-index"
+name = "manpage-index"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
- "man-parser",
+ "manpage-parser",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4414,13 +4414,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "man-mcp-server"
+name = "manpage-mcp-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "man-embed",
- "man-index",
- "man-parser",
+ "manpage-embed",
+ "manpage-index",
+ "manpage-parser",
  "rmcp",
  "schemars",
  "serde",
@@ -4432,7 +4432,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "man-parser"
+name = "manpage-parser"
 version = "0.1.0"
 dependencies = [
  "anyhow",

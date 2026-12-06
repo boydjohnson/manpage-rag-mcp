@@ -1,4 +1,4 @@
-# man-rag-mcp — design
+# manpage-rag-mcp — design
 
 A local MCP server that gives an agent surgical access to the host's manual
 pages: hybrid lexical + semantic search over per-heading chunks, exact flag
@@ -12,10 +12,10 @@ Target: MCP `2026-07-28` (compatible with `2025-11-25`), built on `rmcp`
 
 | Crate | State |
 | --- | --- |
-| `man-parser` | **Implemented.** 33,982 files discovered on this host, 16,292 pages after folding the three kinds of duplicate, 0 failures. |
-| `man-index` | **Implemented.** BM25 + SQLite + rank fusion over both retrievers. |
-| `man-embed` | **Implemented.** bge-small-en-v1.5 via `burn-onnx`, 224,085 passages in `arroy`. |
-| `man-mcp-server` | **Implemented.** `rmcp` 3.12 stdio server: eight tools, two resource templates, completions, progress notifications. |
+| `manpage-parser` | **Implemented.** 33,982 files discovered on this host, 16,292 pages after folding the three kinds of duplicate, 0 failures. |
+| `manpage-index` | **Implemented.** BM25 + SQLite + rank fusion over both retrievers. |
+| `manpage-embed` | **Implemented.** bge-small-en-v1.5 via `burn-onnx`, 224,085 passages in `arroy`. |
+| `manpage-mcp-server` | **Implemented.** `rmcp` 3.12 stdio server: eight tools, two resource templates, completions, progress notifications. |
 
 ## 1. Protocol and transport
 
@@ -65,7 +65,7 @@ mandoc CLI's Markdown output would have covered 18% of this host.
 
 ## 3. Parsing: `libmandoc-rs`, not a hand-written roff parser
 
-`man-parser` delegates roff to [`libmandoc-rs`](https://crates.io/crates/libmandoc-rs),
+`manpage-parser` delegates roff to [`libmandoc-rs`](https://crates.io/crates/libmandoc-rs),
 a safe Rust boundary around a pinned copy of libmandoc. It supplies an owned
 AST with no pointers into the C parser, handles both macro packages plus `tbl`
 and `eqn`, decodes gzip and zstd, and applies page-defined macros — which
@@ -93,7 +93,7 @@ Rejected alternatives:
 ### 3.1 What `libmandoc-rs` does *not* do
 
 Four gaps sit between its AST and a useful chunk, each one a silent-data-loss
-bug if missed. All four are covered by tests in `crates/man-parser/tests/parse.rs`.
+bug if missed. All four are covered by tests in `crates/manpage-parser/tests/parse.rs`.
 
 1. **`man(7)` text keeps its roff escapes.** libmandoc processes escapes for
    mdoc during parsing, but `man(7)` text nodes arrive raw: git(1) reads
@@ -397,7 +397,7 @@ names**, so a naive fix puts 441 identical pages in the index.
 A page is now indexed once, under the name it declares, with its other names
 recorded as claims (§10.5) and resolvable.
 
-`resolve` returns a [`PageGroup`](crates/man-parser/src/discover.rs) — the one
+`resolve` returns a [`PageGroup`](crates/manpage-parser/src/discover.rs) — the one
 file to parse, and every `(name, section)` it is published under. The two
 notions of sameness stay separate: aliases group *into* a page, shadowed
 copies are excluded *between* pages.
@@ -1613,7 +1613,7 @@ text instead — a re-key of the existing vectors rather than a re-embed.
 Incremental reindexing uses `ManFile { size, mtime }` for the cheap check and
 `content_hash()` when mtime moved but bytes may not have.
 
-## 5. Storage (`man-index`)
+## 5. Storage (`manpage-index`)
 
 One local directory, three stores:
 
@@ -1621,7 +1621,7 @@ One local directory, three stores:
    `flags`, `section`, `section_group` and `heading` matching.
 2. **`meta.db`** — SQLite: the prose, flag entries, the `SEE ALSO` graph, file
    fingerprints for incremental reindexing.
-3. **`vectors/`** — `arroy` trees over LMDB, written by `man-embed` (§9).
+3. **`vectors/`** — `arroy` trees over LMDB, written by `manpage-embed` (§9).
 
 ### 5.1 SQLite owns the prose
 
@@ -1841,7 +1841,7 @@ the name.
    otherwise would come back with no flags attached.
 3. **Clusters expand at query time, as a fallback.** See §5.2.
 
-## 9. `man-embed`: the semantic half
+## 9. `manpage-embed`: the semantic half
 
 Lexical search answers what an agent *spelled*. It cannot answer what an agent
 *meant*. The measurement that defines the gap: "throttle bandwidth during
@@ -2048,7 +2048,7 @@ them is a build flag and nothing else.
 resolver had always said the feature was satisfiable for
 `x86_64-unknown-linux-gnu`, which is a different claim from compiling, and the
 two had never been separated because CI built the default `flex` and stopped.
-They are separated now: `cargo build -p man-mcp-server --features vulkan` on
+They are separated now: `cargo build -p manpage-mcp-server --features vulkan` on
 `ubuntu-latest` at Rust 1.95.0, `VULKAN_SDK` unset and no GPU present, 5m27s
 cold; `--features wgpu` the same way, 4m19s. Both at `1f5cf2c`, Actions run
 47569117101, and the `gpu-backends` job keeps it that way.
@@ -2125,7 +2125,7 @@ GPU of a Core Ultra 7 255H — Mesa 26.1.6, Vulkan API 1.4.354.
 
 Three independent runs each, and a separate table rather than rows beside the
 Mac's because the harness is not the same: 256 passages walked from laplace's
-own corpus through `man_embed::passages`, mean 305 characters against a corpus
+own corpus through `manpage_embed::passages`, mean 305 characters against a corpus
 mean of 354 and a longest of 1126. A natural length spread, which is the whole
 difference from the deleted `--bench` and its seven repeated strings. The
 token-length spread was not measured — characters were — so §31's padding
@@ -2222,9 +2222,9 @@ moved no component at all, 0.000000 drift on all three.
 
 ### 9.5 How the two halves are wired
 
-`man-embed` depends on `man-index`, not the other way around. The vector
-store implements `man_index::semantic::SemanticIndex`, so the lexical crate
-never mentions an embedding model and never compiles one: `man-index`'s 27
+`manpage-embed` depends on `manpage-index`, not the other way around. The vector
+store implements `manpage_index::semantic::SemanticIndex`, so the lexical crate
+never mentions an embedding model and never compiles one: `manpage-index`'s 27
 tests still run in 15 seconds with no GPU and no weights on disk.
 
 **The write path is part of the trait**, not a second interface.
@@ -2368,7 +2368,7 @@ queries in `examples/index.rs`. It needs a labelled set first. See §9.6.
 
 ## 10. The labelled retrieval set
 
-`crates/man-index/cases.txt`, 74 cases, scored by `man_index::eval`.
+`crates/manpage-index/cases.txt`, 74 cases, scored by `manpage_index::eval`.
 
 Every ranking decision before this one was argued from queries typed at a
 terminal: the per-page cap, the constant-score flag clauses, the query-side
@@ -3508,8 +3508,8 @@ index is allowed to forget.
 
 ## 11. The server
 
-`man-mcp-server` is the last crate and the thinnest: five modules, 1,500
-lines of which 309 are comment, over a `man-index` that already answered
+`manpage-mcp-server` is the last crate and the thinnest: five modules, 1,500
+lines of which 309 are comment, over a `manpage-index` that already answered
 every question the tools ask. Most of it is the translation — declared
 inputs and outputs, parsing a section string a model can produce into the
 `SectionFilter` the index wants — and none of that is interesting. What
@@ -3553,7 +3553,7 @@ all wrong, and those are the only things a caller ever sees. Six of the
 first seventeen failed, and all six were the server and not the test.
 
 **A bound advertised and not applied.** `get_man_section` clamped `max_chars`
-to `1..=40_000` and said so in its schema, while `man-index` clamps it to
+to `1..=40_000` and said so in its schema, while `manpage-index` clamps it to
 `200..=64_000` underneath. A caller asking for 40 characters got 200 and no
 indication of it. The fix is a `SECTION_CHARS_MIN` the server states in the
 same place it states the others; the floor itself is right, because below a
@@ -3580,7 +3580,7 @@ The test that caught it asserts every tool publishes an output schema, which
 is the general form of the bug.
 
 Two more came out of the same pass without a test failing first. The search
-hit's `chunk_uri` is built by `man-index` and parsed by `resources::read`,
+hit's `chunk_uri` is built by `manpage-index` and parsed by `resources::read`,
 which agree by construction and have no reason to keep agreeing; a test now
 reads every hit's own URI as a resource. And `register_environment` sat on
 `put_environment`, which upserts: a name already taken was silently
@@ -3735,7 +3735,7 @@ is not an entry on gcc's page at all — the page explains it inside
 `-fexceptions`'s prose and never pairs it — so `-Wno-exceptions` at two
 edits is the closest thing the page actually documents.
 
-This is `man-index`'s code and not the server's, and it had been wrong since
+This is `manpage-index`'s code and not the server's, and it had been wrong since
 §5.2. Nothing found it because nothing had asked it a question a person would
 actually mistype. The server's own test for near misses passed throughout,
 because the flag it happened to use was `--strip-component` — a prefix, the
@@ -3757,7 +3757,7 @@ was written alongside the system, so each shares vocabulary with its target.
 A query that shares none is a different question, and the set contains no
 such query.
 
-`crates/man-embed/examples/why.rs` asks it. `probe` decomposes the set's own
+`crates/manpage-embed/examples/why.rs` asks it. `probe` decomposes the set's own
 misses; `why` takes a page and a list of queries on the command line and
 reports the target's best rank in each place it could be lost: `exact` (an
 exhaustive cosine scan of all 88,661 vectors), `ann` (what arroy returns for
@@ -4185,7 +4185,7 @@ this system, so its intents share their targets' vocabulary, and three
 changes in a row have now been invisible to it: §12's paraphrase misses,
 §13's filter that confined nothing, §14's scores that were never read.
 
-`crates/man-index/paraphrases.txt` is the other instrument: 38 intents
+`crates/manpage-index/paraphrases.txt` is the other instrument: 38 intents
 phrased the way somebody who does *not* know the answer would phrase them,
 in the words of the problem rather than the words of the manual. Same
 format, same parser, same scorer, loaded by `eval::paraphrases()` and
@@ -5025,7 +5025,7 @@ any improvement happened.
 
 ### 20.2 What the build id is, and where it is
 
-`build.rs` stamps `MAN_RAG_BUILD` with the commit — `git rev-parse
+`build.rs` stamps `MANPAGE_RAG_BUILD` with the commit — `git rev-parse
 --short=12 HEAD`, plus `-dirty` when the tree carried uncommitted changes,
 and `unknown` where there was no git to ask. The commit leads because the
 commit is what a number has to be diffed against. Cargo decides when to
@@ -5286,7 +5286,7 @@ under: the shape of the contract is a design question, the model is a
 measurement, and conflating them is how a knob nobody measured gets
 installed.
 
-So `crates/man-index/src/rerank.rs` exists with no model behind it, four
+So `crates/manpage-index/src/rerank.rs` exists with no model behind it, four
 properties of the wiring gated by tests, and the download still unmade.
 
 ### 23.1 The contract is stronger than the embedder's, deliberately
@@ -5508,9 +5508,9 @@ no room for:
 
 ```json
 "_meta": {
-  "man-rag/max_chars": 8000,
-  "man-rag/truncated": true,
-  "man-rag/omitted_chars": 9173
+  "manpage-rag/max_chars": 8000,
+  "manpage-rag/truncated": true,
+  "manpage-rag/omitted_chars": 9173
 }
 ```
 
@@ -5861,7 +5861,7 @@ turned out to be the wrong quantity to estimate.
 One finding of a different kind, because it arrived with the same work and
 cost the project a red build.
 
-`crates/man-embed/build.rs` emits `have_onnx_model` only when the 127 MiB
+`crates/manpage-embed/build.rs` emits `have_onnx_model` only when the 127 MiB
 encoder is on disk, so every developer on this project satisfies that cfg
 and nothing here had ever compiled the other case. Four defects were
 sitting in it: `eval.rs`'s ungated `main` over gated helpers (mine, in
@@ -6134,7 +6134,7 @@ absence here because the bound is real and governs almost nothing.
 
 
 Separately from the above: `SectionOut` has no field naming the `max_chars`
-that was used, while the resource path puts `man-rag/max_chars` in `_meta`
+that was used, while the resource path puts `manpage-rag/max_chars` in `_meta`
 precisely because §24.3 argued it should. `search_man` echoes `limit` "after
 the default and the ceiling". `get_man_section` echoes nothing, and both ends
 of its clamp are silent:
@@ -6662,7 +6662,7 @@ The conclusion survives in sharper form, which is why the paragraph stays.
 That test asserts `sigmoid` is bounded, monotonic and centred over 401 steps;
 it loads no weights, builds no model and touches nothing in the forward pass,
 and `MiniLmCrossEncoder` is constructed only in `eval.rs`, `keyaudit.rs` and
-the factory in `man-embed/src/lib.rs`, never in a test. So **no test
+the factory in `manpage-embed/src/lib.rs`, never in a test. So **no test
 exercises the cross-encoder's inference**, which is what §25's twelve rows
 rest on. That is defensible while `NoReranking` is the default (§25) and the
 code is behind `have_rerank_model`: it is not shipped, so it is not shipping
@@ -6679,7 +6679,7 @@ manual and declined to rewrite them, because the case the tool now accepts —
 a registered tree — had never been measured either. Both are measured here.
 
 Everything below is build `b3165162a284` (`b316516`, main's tip), release,
-`--no-default-features --features man-embed/metal`, on a checkout with no ONNX
+`--no-default-features --features manpage-embed/metal`, on a checkout with no ONNX
 weights, so `cfg(have_onnx_model)` is off and nothing is embedded:
 `man://index/stats` reports `embedding_model: null` and `semantic_recall:
 null` throughout. **Every figure in §28.1 therefore excludes embedding.** A
@@ -6694,7 +6694,7 @@ written to nor reindexed; all three passes went into a scratch directory under
 The first run built 8,679 pages in 27.4 seconds, and I had it half-written up
 as the host's cold build before the page count stopped me: the live index has
 16,292. `MANPATH` is exported in the shell that spawned the server — set to
-four Xcode roots and nothing else — and `man_parser::discover` prefers
+four Xcode roots and nothing else — and `manpage_parser::discover` prefers
 `$MANPATH` over the `manpath` command, `discover.rs:48` before `discover.rs:50`.
 So the server walked 3 roots and built half a corpus, and `list_environments`
 showed 2 environments where the real host has 16. Nothing about the response
@@ -6800,9 +6800,9 @@ window, so the pass runs at roughly 1.3 cores.
 | --- | --- |
 | tantivy, the lexical index | 45.0% |
 | sqlite, the prose store | 32.0% |
-| parsing — `man_parser` / `libmandoc` | 22.3% |
+| parsing — `manpage_parser` / `libmandoc` | 22.3% |
 | blake3, the content hash | 0.4% |
-| `man_index`'s own glue | 0.3% |
+| `manpage_index`'s own glue | 0.3% |
 
 The shape matters as much as the split. The pass is one orchestrating thread —
 the blocking task holding `ManIndex::reindex` — which was non-idle in 3,324 of
@@ -7081,13 +7081,13 @@ So in a name a space is `%20`, a `_` stands for itself, and the eleven names
 that need escaping are the ones that get it.
 
 The more important half of the fix is not the scheme at all. The encoding had
-**three** independent spellings, not the two §26.9 named: `man-index` built
-`chunk_uri`, `man-mcp-server` printed the `## Headings` list and parsed the
-URI back, and `man_parser::ManSectionChunk::uri` — the method whose doc
+**three** independent spellings, not the two §26.9 named: `manpage-index` built
+`chunk_uri`, `manpage-mcp-server` printed the `## Headings` list and parsed the
+URI back, and `manpage_parser::ManSectionChunk::uri` — the method whose doc
 comment calls itself "canonical" — spelled a third copy that only an example
 ever called. A scheme with three authors has no authority. Every site that
-writes a URI segment or reads one now calls `man_parser::uri` and spells
-nothing itself; it is in `man-parser` because that is the crate the other two
+writes a URI segment or reads one now calls `manpage_parser::uri` and spells
+nothing itself; it is in `manpage-parser` because that is the crate the other two
 depend on, and because the method already calling itself canonical lives
 there. This is the same fix §11.2 made for a bound a layer advertised
 and did not enforce, and the same one `resources.rs`'s own mime constants
@@ -7178,10 +7178,10 @@ example instead. `tests/server.rs` says in its first paragraph why its index
 is a two-page fixture: a test that needed a real corpus would pass on this
 machine and fail on a clean one, which is the same argument that keeps the
 embedding model out. The labelled set is answered by whatever manual the host
-carries, so it belongs where `eval` belongs. `man-mcp-server`'s new
+carries, so it belongs where `eval` belongs. `manpage-mcp-server`'s new
 `examples/roundtrip.rs` takes manual roots, builds a scratch index, serves it
 over the real protocol and reads back every URI the server emits. Its probe
-queries come from an independent `man-parser` pass over the same files rather
+queries come from an independent `manpage-parser` pass over the same files rather
 than from the index, and the page URIs it reads are hit URIs with the last
 segment removed, so the example spells no part of the encoding anywhere — a
 round trip checked against the encoder that wrote it proves only that two
@@ -7241,7 +7241,7 @@ those headings are ones the pair this replaces lost.
 
 Neither of those two runs is a guard: one is an example somebody has to
 invoke, the other was a one-off. What stands guard on every `cargo test` is
-an exhaustive property one layer down, in `man_parser::uri`. Every string of
+an exhaustive property one layer down, in `manpage_parser::uri`. Every string of
 one, two and three characters over
 `{' ', '_', '%', '?', '#', '/', 'A', '2', 'F'}` — 819 of them — round-trips,
 and no two encode alike. The pair this replaces loses 235 of those 819. That
@@ -7265,7 +7265,7 @@ character somebody puts in a heading is not in the live index yet.
 
 
 * **The completions still disagree, and the file is not this branch's.**
-  `complete` in `man-mcp-server/src/lib.rs` serves the resource template's
+  `complete` in `manpage-mcp-server/src/lib.rs` serves the resource template's
   `{heading}` argument and `get_man_section`'s `headings` argument from the
   same list, so completing `man://{section}/{name}/{heading}` offers
   `EXIT STATUS`, with a space in it, which cannot be pasted into the URI the
@@ -7301,7 +7301,7 @@ absent** — the two numbers are equal, so no test in the workspace exercises
 the cross-encoder". The two numbers cannot be equal. `mod minilm` is behind
 `#[cfg(have_rerank_model)]` and carries one test,
 `the_squash_is_bounded_monotonic_and_centred`, which landed in #5, three
-commits before §27 was written. `man-embed` is untouched by this change — a
+commits before §27 was written. `manpage-embed` is untouched by this change — a
 zero-line diff against `3af5534` — so its lib-test count is the same on both:
 20 with the encoder alone and 21 with both. Subtracting this change's ten
 from §29.5's measurements, main is 277 with the encoder alone and **278** with
@@ -7348,9 +7348,9 @@ build script fresh, replays its cached "is absent" warning, and the cfg stays
 off. Nothing fails. The run looks exactly like the one you meant to do,
 warning included, and that replayed warning is the only thing that says
 otherwise — which is how I caught it, having run the both-models
-configuration and got the encoder-only number. `cargo clean -p man-embed`
+configuration and got the encoder-only number. `cargo clean -p manpage-embed`
 between configurations is the fix; the thing to check afterwards is whether
-`Compiling man-embed` appears at all and which "is absent" warnings survive.
+`Compiling manpage-embed` appears at all and which "is absent" warnings survive.
 It belongs here for §25.9's reason: six defects have shipped from code behind
 a cfg that everybody compiled and nobody tested, and this is a way to check
 all three configurations while testing two of them twice.
@@ -7371,7 +7371,7 @@ concentration is sharper than "a comment and a field disagree", and it is
 worth naming before the findings.
 
 `tools.rs` opens with eleven lines of argument about why the tool types are
-declared here rather than borrowed from `man-index`, and ends:
+declared here rather than borrowed from `manpage-index`, and ends:
 
 > Every response is bounded, and every bound says when it bit.
 
@@ -7436,7 +7436,7 @@ other thing there is left standing deliberately: §29.5's finding that
 template's `{heading}` — and the completions a client walks before it holds
 a URI therefore offer `EXIT STATUS` and `Script Menu` unencoded, which is
 §26.9 in the one path that leads to a URI read. The fix calls
-`man_parser::uri::encode_heading` and `encode_name`, which exist only on
+`manpage_parser::uri::encode_heading` and `encode_name`, which exist only on
 §29's branch; taking it here would make a change of seven findings depend on
 that module during its own rebase. It is pre-existing, nothing worsened it,
 and it belongs to whoever owns §29.5.
@@ -7785,10 +7785,10 @@ I was asked to leave a finding standing if one was better left, and one of
 
 * **A heading filter that matches nothing, on `search_man`.** §26.6 argues
   that "whether `NOSUCHHEADING` occurs in the index at all is a lookup
-  against 6,693 distinct headings". It is — but `man-index` publishes no such
+  against 6,693 distinct headings". It is — but `manpage-index` publishes no such
   lookup. `complete_headings` takes a page, `IndexStats` carries
   `per_section` and no heading equivalent, and nothing else is exposed. The
-  fix is a new read-only query in `man-index`, which is outside this change's
+  fix is a new read-only query in `manpage-index`, which is outside this change's
   files and in another session's hands this week. The section half of the
   same finding is fixed because §26.6 named the oracle it needed and that
   oracle was already published; the heading half is a different change and
@@ -7809,7 +7809,7 @@ I was asked to leave a finding standing if one was better left, and one of
   omission.
 * **§26.8's other two halves.** An environment that was registered and never
   walked still answers `page_found: false`, and the fix §26.8 proposes — a
-  page count per environment in `list_environments` — is a `man-index`
+  page count per environment in `list_environments` — is a `manpage-index`
   change. `man://index/stats` still reports an embedding model and a
   semantic recall this process may not be able to reproduce, and that is
   `resources.rs`. Both are outside these files.
@@ -7868,7 +7868,7 @@ I was asked to leave a finding standing if one was better left, and one of
   orders by section group, where two section-1 pages tie, leaving sqlite's
   row order to pick. So it is not flakiness in the test so much as an
   unspecified answer the test was reading as specified. The fix is in
-  `man-index::reindex`, which this change does not own, and the behaviour
+  `manpage-index::reindex`, which this change does not own, and the behaviour
   predates it; `list_environments` reporting the host's roots as a container
   tree is the part that looks worst. The test now asserts the host's own page
   while it is the only `tar(1)` in the index, and after the registration
@@ -7900,7 +7900,7 @@ The left column was measured in this worktree before #10 and #11 landed; the
 right column after merging them in. The model directories are symlinked
 from the main checkout and never renamed, which is §25.9's warning. clippy
 is clean at `-D warnings` in all three, and each configuration was confirmed
-real the way §29.6 says to — `Compiling man-embed` present, and the
+real the way §29.6 says to — `Compiling manpage-embed` present, and the
 "is absent" warnings matching the configuration intended (two, then one,
 then none).
 
@@ -7939,7 +7939,7 @@ with it, so the derivation is not repeated.
 constructed only by `eval` and `keyaudit`, both examples". There is a fourth
 site, and it makes the conclusion stronger rather than weaker:
 `MiniLmCrossEncoder::new` is also called by `open_reranker` in
-`man-embed/src/lib.rs`, and **`open_reranker` has no caller in the workspace
+`manpage-embed/src/lib.rs`, and **`open_reranker` has no caller in the workspace
 at all** — `crates/` is the only Rust root, and nothing in it names the
 function. So the examples do not reach the cross-encoder through the
 factory, the server never reaches it, and no test constructs one by either
@@ -7950,7 +7950,7 @@ model is not merely untested but absent.
 
 Reranking *as a mechanism* is tested, which is the distinction neither
 section drew at first and which the sentence "no test exercises the
-cross-encoder" runs together. `man-index/tests/index.rs` drives
+cross-encoder" runs together. `manpage-index/tests/index.rs` drives
 `with_reranker` through a hand-written `Judge` stub whose `model_id` is
 `"test-judge"`, and covers the reordering and the case worth having — a
 candidate the reranker declines to judge survives in the fused order rather
@@ -8610,7 +8610,7 @@ size of the effect is attributed and not measured, which is the distinction
 
 ### 35.4 Two tests claim this property and neither checks it
 
-`crates/man-index/tests/index.rs` says, in a comment:
+`crates/manpage-index/tests/index.rs` says, in a comment:
 
 > `force` reparses regardless, without duplicating anything.
 
@@ -8621,7 +8621,7 @@ anything to be duplicated in. The comment describes the property the test was
 written to establish and the test establishes the two numbers that were easy
 to reach.
 
-`crates/man-embed/tests/store.rs` does attach a real store, and its
+`crates/manpage-embed/tests/store.rs` does attach a real store, and its
 `editing_a_page_replaces_its_vectors` claims the property in its *name*. It
 asserts that the new text is searchable. It never asserts that the old vectors
 are gone, and it never counts the store.
@@ -8998,16 +8998,16 @@ enough here because nothing below is behind `cfg(have_rerank_model)`.
 
 | binary | `cfg(have_onnx_model)` | how |
 | --- | --- | --- |
-| `man-mcp-server-nomodel` | unset | a fresh worktree's `models/` holds only `README.md` |
-| `man-mcp-server-model` | set | the encoder symlinked in from the main checkout for the run, then removed |
+| `manpage-mcp-server-nomodel` | unset | a fresh worktree's `models/` holds only `README.md` |
+| `manpage-mcp-server-model` | set | the encoder symlinked in from the main checkout for the run, then removed |
 
 Four indexes, so that nothing wrote to the live one:
 
 | index | contents | built by |
 | --- | --- | --- |
 | clone of the live index | 16,292 pages, 114,814 chunks, 16 environments | the host's own history |
-| 34-page fixture | `/usr/share/man/man7` + `tar.1`, `ls.1`, `cp.1` | `man-mcp-server-model` |
-| the same corpus again | 34 pages, 227 chunks, **0 vectors** | `man-mcp-server-nomodel` |
+| 34-page fixture | `/usr/share/man/man7` + `tar.1`, `ls.1`, `cp.1` | `manpage-mcp-server-model` |
+| the same corpus again | 34 pages, 227 chunks, **0 vectors** | `manpage-mcp-server-nomodel` |
 | empty directory | nothing | nothing |
 
 The live index was cloned with `cp -Rc` — APFS copy-on-write, so 1.3 GB in
@@ -9076,7 +9076,7 @@ argument it did not send will try other arguments.
 two doors. §26.4 found that the budget governed the bodies and not the lists,
 §30.5 fixed it, and the fix went to the tool.
 
-Live index clone, `man-mcp-server-nomodel`, one run:
+Live index clone, `manpage-mcp-server-nomodel`, one run:
 
 | read | chars of text | `_meta` / fields |
 | --- | --- | --- |
@@ -9194,7 +9194,7 @@ semantic retrieval, and says so in the next response.
 Row two is new and it is the one that misleads. `semantic`'s description
 reads "False when this build has no embedding model, so only the lexical half
 answered", from which a caller takes `true` to mean both halves answered. The
-field is `Index::has_semantic()`, which is `man_embed::open_semantic()`
+field is `Index::has_semantic()`, which is `manpage_embed::open_semantic()`
 returning `Some`, which happens whenever `cfg(have_onnx_model)` is set —
 `VectorStore::open` is called and its contents are never consulted. So
 `semantic: true` means *this process could embed a query*, not *anything
@@ -9256,7 +9256,7 @@ failure mode is not an instrument for it.
 What has changed since §29.5 is its reason for standing: "it is not fixed
 here because another branch owns that file; the fix is small now that there is
 a codec to call." Both clauses have expired. `lib.rs` is nobody's branch now,
-and `man_parser::uri::encode_heading` is on main and called three times in
+and `manpage_parser::uri::encode_heading` is on main and called three times in
 `resources.rs` — including by `no_such_section`, which lists a page's
 headings *encoded* in the error a caller gets for pasting an unencoded one.
 The server corrects the mistake in the error message and makes it in the
@@ -9267,7 +9267,7 @@ completion.
 §30.9 left `java -XX` unmeasured and said so plainly: "the arithmetic says
 186 entries averaging 389 characters should come back as about twenty
 entries, and arithmetic is not a measurement." Live clone,
-`man-mcp-server-nomodel`, one run:
+`manpage-mcp-server-nomodel`, one run:
 
 | `max_chars` | entries | body chars | `structuredContent` | whole JSON-RPC frame | `truncated` | `omitted_matches` |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -9522,7 +9522,7 @@ checked clause by clause. Four claims are false or overstated.
 | "An empty answer says whether your filter or your words were the reason" | **true for one case of three** |
 
 The heading claim is the one a model acts on. Matching is
-`man_parser::headings::alias`, a twenty-entry table of synonyms, and nothing
+`manpage_parser::headings::alias`, a twenty-entry table of synonyms, and nothing
 in it is spelling tolerance:
 
 | `headings` asked for | result |
@@ -9569,7 +9569,7 @@ both budget echoes, the three-phase progress description, and `build` and
 defects misrepresents the surface.
 
 * **§37's progress mechanism is right and I could not fault it.** A 34-page
-  forced-equivalent pass on the fixture, `man-mcp-server-model`, with a
+  forced-equivalent pass on the fixture, `manpage-mcp-server-model`, with a
   `progressToken`: 122.9 s, **28 notifications**, every one naming its phase
   and counting in that phase's own unit, `progress` monotonic throughout,
   `total` growing at the phase boundaries exactly as §37.3 says it would
@@ -9633,7 +9633,7 @@ Not ranked above because a caller is not misled by any of them:
   premise "the reference can only be one of the two URI templates" is true of
   a well-behaved client and is never checked.
 * `NEAR_MATCHES_MAX = 8` in `tools.rs` duplicates `NEAR_FLAGS = 8` in
-  `man-index/src/meta.rs`, and the `take(8)` is therefore a no-op. The rule
+  `manpage-index/src/meta.rs`, and the `take(8)` is therefore a no-op. The rule
   this file applies to the mime constants and to `SECTION_CHARS_*` — the
   thing that must agree is named once — would fold them.
 * `limit: 0` is clamped to 1 and answered with `may_have_more: true`. §30.8
@@ -9715,7 +9715,7 @@ this host. This section is that pass. The five findings that need a decision
 are untouched and restated in §39.7.
 
 The pass is worth a section for something it turned up rather than for what
-it fixed. `crates/man-mcp-server/tests/server.rs` already contained a test
+it fixed. `crates/manpage-mcp-server/tests/server.rs` already contained a test
 called `the_published_schema_states_the_range_a_bound_is_clamped_to`, added
 when §26.5 was fixed. It asserted the property on a hand-written list of
 three parameters: the three §26.5 had just fixed. §37 then added a fourth
@@ -9788,12 +9788,12 @@ budget too — and it is why the test §39.1 added asserts a ratio between two
 reads rather than an absolute size. A caller that needs a hard byte ceiling
 is not served by either door, and this pass did not change that.
 
-`man-rag/truncated` has changed meaning. It meant the body was cut; it now
+`manpage-rag/truncated` has changed meaning. It meant the body was cut; it now
 means the body or a list was cut, which is exactly what `SectionOut::truncated`
 has meant since §30.5, and the two doors agreeing is the point. The three new
-keys — `man-rag/omitted_headings`, `man-rag/omitted_other_sections`,
-`man-rag/omitted_see_also` — are what makes the change visible rather than
-silent, and `man-rag/omitted_chars` still counts body characters only. A
+keys — `manpage-rag/omitted_headings`, `manpage-rag/omitted_other_sections`,
+`manpage-rag/omitted_see_also` — are what makes the change visible rather than
+silent, and `manpage-rag/omitted_chars` still counts body characters only. A
 client that branched on `truncated` to mean "the body is incomplete" will now
 see it set on a read whose body is whole. That is a behaviour change in a
 machine-readable field and this is the record of it; §24.3's reason for
@@ -9964,12 +9964,12 @@ the `logging`/HTTP-transport claims in §1 are also untouched.
 
 ### 39.8 Not settled
 
-* **`man-rag/truncated` changed meaning without a version to hang it on.**
+* **`manpage-rag/truncated` changed meaning without a version to hang it on.**
   §39.2 argues the new meaning is the right one and that the two doors
   agreeing matters more than the old field's stability. A client that read
   `truncated` as "the body is cut" is now wrong in a way nothing announces.
   There is no protocol affordance here that this project has identified —
-  `_meta` keys are not versioned — and adding `man-rag/truncated_body`
+  `_meta` keys are not versioned — and adding `manpage-rag/truncated_body`
   beside it would mean three fields saying two things, which is the shape
   this file has fixed four times. Recorded rather than resolved.
 * **A hard byte ceiling is still not available through either door.** The
@@ -10093,11 +10093,11 @@ baseline above is still the right comparand.
 
 One operational note, because it cost a confused reading of a build log.
 §38.1's model configuration is reached in a fresh worktree by symlinking
-`crates/man-embed/models/` at the weights, and `cargo` does not notice: the
+`crates/manpage-embed/models/` at the weights, and `cargo` does not notice: the
 build script's `rerun-if-changed` on a path that was absent did not fire when
-the symlinks appeared, and `cargo clean -p man-embed` did not clear the
+the symlinks appeared, and `cargo clean -p manpage-embed` did not clear the
 cached run either, so both "is absent, building without …" warnings replayed
-and the cfg stayed unset. `touch crates/man-embed/build.rs` forces it. A
+and the cfg stayed unset. `touch crates/manpage-embed/build.rs` forces it. A
 build log read without checking for the *absence* of those two warnings will
 claim a configuration it did not have.
 
@@ -10192,7 +10192,7 @@ Forty tests pass, in both configurations. The count was 39 after §39.
 > `extend("description" = …)` is enough and needs no dependency — and the
 > count of eight was two short.
 
-What the fold removed, counted in `crates/man-mcp-server/src/` where the
+What the fold removed, counted in `crates/manpage-mcp-server/src/` where the
 duplication §39.7 named lived:
 
 | number | declarations before | declarations after |
@@ -10280,7 +10280,7 @@ applies to a bound. All four parameters now carry
 | `reindex_man_pages.reports` | 100 | 1,217 | 882 | −335 |
 | `search_man.limit` | 6 | 495 | 218 | −277 |
 
-`reports`'s default is `man_index::progress::DEFAULT_REPORTS`, which this
+`reports`'s default is `manpage_index::progress::DEFAULT_REPORTS`, which this
 server reads and had never published; 100 is now in the schema rather than
 only in that crate.
 
@@ -10322,7 +10322,7 @@ should happen — none of this is behind a `cfg` — and is worth stating becaus
 | model release build | set | 28,607 chars | 797, identical | 4,801, identical | 41 passed |
 
 Forty-one tests, up from 40 after the constant fold and 39 after §39.
-`cargo clippy -p man-mcp-server --all-targets` is clean in both.
+`cargo clippy -p manpage-mcp-server --all-targets` is clean in both.
 
 ### 40.7 What now notices, and what is left
 
@@ -10348,7 +10348,7 @@ the separators from its own copy of the renderer, for §40.3's reason: a test
 that imports the formatter it is checking asserts only that the code agrees
 with itself.
 
-What remains in `crates/man-mcp-server/src/` after this, counted the same
+What remains in `crates/manpage-mcp-server/src/` after this, counted the same
 way §40.5 counted:
 
 | what | where | why it stays |
@@ -10367,24 +10367,24 @@ than its value; the first of those was published, the second is internal.
 That the census missed both is the §40.4 lesson again: count before
 claiming a count.
 
-### 40.8 The floor is written once more, in `man-index`, and that one is not folded
+### 40.8 The floor is written once more, in `manpage-index`, and that one is not folded
 
-`SECTION_CHARS_MIN`'s doc comment says it is "`man-index`'s own floor
+`SECTION_CHARS_MIN`'s doc comment says it is "`manpage-index`'s own floor
 (`SectionRequest::effective_max_chars`)". It is, and that crate writes it as
-a literal: `crates/man-index/src/query.rs:166` is
+a literal: `crates/manpage-index/src/query.rs:166` is
 `.clamp(200, 64_000)`, with a unit test asserting `200` beside it. So the
 floor 200 is stated twice across the workspace, in two crates, and the fold
 in §40.1 did not reach it.
 
 It is the same shape and a different decision. Folding it means exporting a
-const from `man-index` for one caller, which is the widening `clip`'s own
+const from `manpage-index` for one caller, which is the widening `clip`'s own
 comment in `tools.rs` argues against for the same reason, and the two numbers
-are not the same claim: `man-index`'s is what its own API will honour and the
+are not the same claim: `manpage-index`'s is what its own API will honour and the
 server's is what its tool schema promises, which happen to coincide at the
 floor and deliberately do not at the ceiling (40,000 against 64,000). A
 single constant would assert a relationship that does not hold. Recorded
 rather than repaired, and the server's floor silently drifting below
-`man-index`'s is a thing nothing would catch.
+`manpage-index`'s is a thing nothing would catch.
 
 ### 40.9 Not settled
 
@@ -10406,10 +10406,10 @@ rather than repaired, and the server's floor silently drifting below
   and not in the tests; a future pass that reads `assert_eq!(…, json!(20))`
   beside a constant named `SEARCH_LIMIT_MAX` will see a copy to remove. The
   tests' own doc comments now say so, which is the weakest form of the fix.
-* **Nothing checks that the server's floor and `man-index`'s agree.** §40.8
+* **Nothing checks that the server's floor and `manpage-index`'s agree.** §40.8
   decided against one constant for a reason, and left no assertion in its
   place. A test that calls `get_man_section` with `max_chars: 0` and
-  compares the body it gets against `man-index`'s own floor would be
+  compares the body it gets against `manpage-index`'s own floor would be
   constructible; whether the two floors are meant to track each other at all
   is the question §40.6 could not answer.
 * **`range` accepting an arbitrary expression was verified by compiling four
@@ -10454,9 +10454,9 @@ field is `Index::has_semantic()`, set in one place:
 
 | step | file |
 | --- | --- |
-| `man_embed::open_semantic(dir)` returns `None` under `cfg(not(have_onnx_model))` | `man-embed/src/lib.rs:148` |
-| otherwise it loads the tokenizer and calls `VectorStore::open(dir/vectors)` | `man-embed/src/lib.rs:153` |
-| `Index::new` records `semantic.is_some()` beside the store it attached | `man-mcp-server/src/index.rs:59` |
+| `manpage_embed::open_semantic(dir)` returns `None` under `cfg(not(have_onnx_model))` | `manpage-embed/src/lib.rs:148` |
+| otherwise it loads the tokenizer and calls `VectorStore::open(dir/vectors)` | `manpage-embed/src/lib.rs:153` |
+| `Index::new` records `semantic.is_some()` beside the store it attached | `manpage-mcp-server/src/index.rs:59` |
 
 `index.rs`'s own comment says why it is done there: "The store is attached
 and the flag recorded in the same place, so the two cannot come to disagree
@@ -10515,7 +10515,7 @@ keeps it too — not instead.
 
 > **§42.6 is the part of this not built.** The `retrieval` fields and the
 > single derivation are in; `embedding_model` and `semantic_recall` were
-> not moved under a qualified name, because they are `man-index`'s fields
+> not moved under a qualified name, because they are `manpage-index`'s fields
 > and the resource description now says what they describe.
 
 Replace `semantic: bool` with a named mode:
@@ -10733,7 +10733,7 @@ the reason is the part a boolean could not carry at all.
 
 The construction is what makes this durable rather than fixed. One function,
 `derive_retrieval(has_model, semantic_ready, pages)` in
-`man-mcp-server/src/index.rs`, is called by `search_man` and by
+`manpage-mcp-server/src/index.rs`, is called by `search_man` and by
 `read_stats`, which is the shape §39.2 used for the list budget and §26.9 for
 a codec. §38.6 is titled "two resources of one process disagree"; after this
 there is no second derivation for them to disagree from.
@@ -10768,7 +10768,7 @@ model told `invalid_params` about an argument it did not send will try other
 arguments", and the word was the thing that sent it.
 
 Telling this case apart from a caller's mistake needed no new error variant.
-Both arrive from `man_index` as `NoSuchEnvironment`, and what separates them
+Both arrive from `manpage_index` as `NoSuchEnvironment`, and what separates them
 is not in the error at all — it is whether the caller named the environment
 or the server defaulted to `host`. So the four tools ask one question on the
 already-failing path: did the caller name a manual, and is this index empty.
@@ -10852,7 +10852,7 @@ resource's own description now says those two fields describe the index as
 last built rather than what this process can do.
 
 §41.4 asked for them to sit "under a name that says so". They do not. Both
-are fields of `man_index::IndexStats`, which is `man-index`'s type and not
+are fields of `manpage_index::IndexStats`, which is `manpage-index`'s type and not
 this server's, and renaming them is a breaking change to the stats resource
 for a gain the description already delivers in prose. Recorded as a decision
 rather than done quietly.
@@ -10923,7 +10923,7 @@ Both configurations, because §25.9 asks: the suite passes in each (44 tests,
 41 before) and both release binaries were driven over stdio against the
 `cp -Rc` clone of the live index. Every row of §43.5 is **identical** in the
 two, which is the expected answer and worth one line rather than a table:
-`near_flags` is in `man-index`'s lexical half and nothing in it is behind
+`near_flags` is in `manpage-index`'s lexical half and nothing in it is behind
 `cfg(have_onnx_model)`.
 
 ### 43.2 The floors are not the defect, and this does not move them
@@ -11079,7 +11079,7 @@ false, by me, in the cleanup step.
 ### 44.1 What it looked like
 
 A release binary built from a temporary checkout, installed over
-`~/.cargo/bin/man-mcp-server`, and started by the client:
+`~/.cargo/bin/manpage-mcp-server`, and started by the client:
 
 ```
 Error: tokenizing failed: No such file or directory (os error 2)
@@ -11095,14 +11095,14 @@ The temporary checkout had been removed after the install, which is the
 proximate cause and the least interesting part. The durable version of the
 same fault was already in place and had been for some time: the server this
 project had been running all along resolved its tokenizer into
-`.claude/worktrees/man-rag-mcp-query-tools-62db48/crates/man-embed`, a
+`.claude/worktrees/man-rag-mcp-query-tools-62db48/crates/manpage-embed`, a
 disposable worktree. It would have failed identically the first time that
 directory was reaped, with nobody having rebuilt anything and nothing to
 point at.
 
 ### 44.2 The weights are in the binary and the tokenizer was not
 
-Two mechanisms sat next to each other in `man-embed`, and only one of them
+Two mechanisms sat next to each other in `manpage-embed`, and only one of them
 survives the build:
 
 - the ONNX graphs, through `include!(concat!(env!("OUT_DIR"), …))` — 126.93
@@ -11214,7 +11214,7 @@ nowhere.
 ### 44.6 What this does not fix
 
 - **`open_reranker` has no callers.** The only call site of either opener is
-  `man_embed::open_semantic` at `crates/man-mcp-server/src/index.rs:47`;
+  `manpage_embed::open_semantic` at `crates/manpage-mcp-server/src/index.rs:47`;
   `open_reranker` is referenced by nothing outside its own definition and
   the doc links to it. That is §25 working as decided — reranking measured
   worse on both sets, at every window — and it means the `include_bytes!`
@@ -11821,7 +11821,7 @@ invalidated every check that had passed. The handshake never completed:
 
 ```
 thread 'main' panicked at .../out/model/model.rs:4470:17:
-Failed to load burnpack file .../target819ebb7/release/build/man-embed/
+Failed to load burnpack file .../target819ebb7/release/build/manpage-embed/
 0629d00a7b226f49/out/model/model.bpk: I/O error: cannot open ...:
 No such file or directory (os error 2)
 ```
@@ -12113,7 +12113,7 @@ agrees to within 3.3e-07:
 
 macOS gets `metal` because it is native and because every binary measured in
 this file used it. Linux gets `flex`, the portable CPU backend, and does not
-get a GPU one — not because CPU is better but because `man-embed/Cargo.toml`
+get a GPU one — not because CPU is better but because `manpage-embed/Cargo.toml`
 says of `wgpu` and `vulkan` that they "are not known to initialize on any
 device", and CI proves only that they compile and link there. Shipping a
 backend on that evidence would be shipping a server that might not start. A
@@ -12257,7 +12257,7 @@ retired rather than reconciled.
 
 `Index::with` and `Index::with_progress` both take the one mutex inside the
 blocking closure and hold it until the closure returns
-(`crates/man-mcp-server/src/index.rs`). For a search that is microseconds of
+(`crates/manpage-mcp-server/src/index.rs`). For a search that is microseconds of
 contention and the deliberate ceiling the module doc defends. For
 `reindex_man_pages` it is the whole pass: §3.7.3 measured 7,447s building
 this corpus with embeddings and §9.5.3's build took 6,573s, so a forced
@@ -12301,12 +12301,12 @@ the matching passage as a first-class, independently addressable result.
 That is new work, and reading the code makes it sharper than the review
 could: **the passage is known, and it is discarded on purpose.**
 
-* Semantic. `crates/man-embed/src/store.rs`, in the query loop:
+* Semantic. `crates/manpage-embed/src/store.rs`, in the query loop:
   `self.owner.get(&rtxn, &item)?` maps the arroy item — the passage, a
   `u32` — to its chunk id, pushes a `SemanticHit { chunk_id, score }`, and
   drops `item`. `SemanticHit` has two fields and neither is the passage
-  (`crates/man-index/src/semantic.rs:26`).
-* Lexical. `crates/man-index/src/lexical.rs`: a chunk is one document plus
+  (`crates/manpage-index/src/semantic.rs:26`).
+* Lexical. `crates/manpage-index/src/lexical.rs`: a chunk is one document plus
   one per flag entry, and the collapse is "keep each chunk's best-scoring
   document and drop the rest". When a flag entry is what scored, the hit
   returned is its chunk.
@@ -12350,7 +12350,7 @@ knowing §44 existed.
   to search once it had built a binary with no weights at all.
 * `BgeSmall::from_bytes` → `with_tokenizer`, where the device is acquired
   by `Device::default()` for its value, with nowhere to put an `Err`
-  (`crates/man-embed/src/bge.rs:70`). A wgpu adapter that cannot be
+  (`crates/manpage-embed/src/bge.rs:70`). A wgpu adapter that cannot be
   acquired does not produce an error for anyone to degrade on; it panics
   behind a call whose signature cannot say so. `CRITIQUE.md`'s Metal build
   failed here. The two embedders differ in signature without differing in
@@ -12382,14 +12382,15 @@ from a client is worse than one that answers less well and says so.
 
 ### 49.6 The default index path is macOS-only, in a project that compiles for Linux in CI
 
-`crates/man-mcp-server/src/main.rs`, `index_dir`: `--index`, then
-`MAN_RAG_INDEX`, then `$HOME/Library/Application Support/man-rag`. The
-third is written out as a literal. CI's `gpu-backends` job compiles the
-`vulkan` backend on amd64 Linux (§9.4), §2 reads `MANPATH` and `manpath(1)`
-rather than assuming `/usr/share/man` precisely so the corpus is not
-Mac-shaped, and the fallback that decides where the index lands is the one
-place that still is. On Linux it produces a path under `$HOME` that nothing
-else on the machine uses.
+`crates/manpage-mcp-server/src/main.rs`, `index_dir`: `--index`, then
+`MANPAGE_RAG_INDEX` (and the old `MAN_RAG_INDEX`, §56.3), then
+`$HOME/Library/Application Support/man-rag`. The third is written out as a
+literal. CI's `gpu-backends` job compiles the `vulkan` backend on amd64
+Linux (§9.4), §2 reads `MANPATH` and `manpath(1)` rather than assuming
+`/usr/share/man` precisely so the corpus is not Mac-shaped, and the
+fallback that decides where the index lands is the one place that still is.
+On Linux it produces a path under `$HOME` that nothing else on the machine
+uses.
 
 Work: an OS-aware data directory. `$XDG_DATA_HOME` then
 `$HOME/.local/share` on Linux, the existing path on macOS, and the known-good
@@ -12426,7 +12427,7 @@ work this server wants. Left standing, deliberately, in §28.6's sense.
 ### 49.8 `README.md:18` says the server is not started
 
 ```
-man-mcp-server/  rmcp server binary (stdio + optional HTTP)          [not started]
+manpage-mcp-server/  rmcp server binary (stdio + optional HTTP)          [not started]
 ```
 
 Eight tools, two resource templates, completions, progress notifications,
@@ -12434,10 +12435,10 @@ Eight tools, two resource templates, completions, progress notifications,
 that has said **Implemented** for some time. The README also offers
 "optional HTTP", for which there is no code at all: `grep -rn
 "streamable_http\|StreamableHttp\|127.0.0.1" crates/` is empty, and §1 lists
-it as a design intention. And the file has a `## man-parser` section with a
-`### Try it`, a `## man-index` section with a `### Try it`, and nothing for
+it as a design intention. And the file has a `## manpage-parser` section with a
+`### Try it`, a `## manpage-index` section with a `### Try it`, and nothing for
 the server — no install line, no MCP client configuration, no mention of
-`--read-only` or `MAN_RAG_INDEX`.
+`--read-only` or `MANPAGE_RAG_INDEX`.
 
 Both reviews raised this and `CRITIQUE.md` scored distribution readiness
 5/10, which is the only score in either review that is about something
@@ -12684,7 +12685,7 @@ right, so it is reported rather than fixed.
 
 §15.1 built `eval --audit` to stop the paraphrase set's defining claim from
 being an assertion. Run now, against the §49.9.1 clone, with the encoder
-built in — `cargo build --release -p man-embed --example eval
+built in — `cargo build --release -p manpage-embed --example eval
 --no-default-features --features metal`, 3m 58s:
 
 | | cases | mean word overlap | sharing a word in <0.2% of pages | in BM25's own top 6 |
@@ -12767,7 +12768,7 @@ corpus carrying a word, which is the verdict itself. So the borrowing count
 is a joint function of the case files **and the corpus**, and the repository
 holds only the first. Three consequences, none of them one line:
 
-* It cannot live beside the five-word test. `man-index`'s own fixtures are
+* It cannot live beside the five-word test. `manpage-index`'s own fixtures are
   hand-built tempdir indexes of a few pages, and on a corpus that size the
   0.2% threshold is unreachable in principle: a word in one of three pages
   is 33%, and 0.2% needs at least five hundred. Asserting the real number
@@ -13186,7 +13187,7 @@ archive, digest, upload — and the artifact holds up to inspection:
 * `models/bge-small-en-v1.5/1_Pooling/config.json` is in the tree, so
   CLAUDE.md's rule holds in the artifact a user receives and not only in a
   checkout.
-* `NOTICE` substituted both placeholders: "man-mcp-server main, built from
+* `NOTICE` substituted both placeholders: "manpage-mcp-server main, built from
   2ca279f35c8475b5c582da84dbe1e4bf2713be46". `main` because `GITHUB_REF_NAME`
   on a dispatch is the branch; a tag would put the tag there, which is the
   case nobody has run.
@@ -13232,7 +13233,7 @@ tag on a release and the *branch* on a dispatch, and this branch is
 tar -czf "dist/$name.tar.gz"
 ```
 
-wrote `dist/man-mcp-server-claude/release-dry-run-fixes-….tar.gz` — one
+wrote `dist/manpage-mcp-server-claude/release-dry-run-fixes-….tar.gz` — one
 directory down, created without complaint by the `mkdir -p` above it. The
 step reported success with the archive on disk, and `upload-artifact` failed
 on a glob that matched nothing. An artifact *name* cannot contain a slash
@@ -13284,7 +13285,7 @@ with `flex`; where that arithmetic actually ran was not determined.
 Two strings in the binary look like the defect and are not, which is worth
 recording because the next person to grep will find them:
 
-* `…/target/aarch64-apple-darwin/release/build/man-embed-…/out/model/model.rs`
+* `…/target/aarch64-apple-darwin/release/build/manpage-embed-…/out/model/model.rs`
   is a panic location — the `file!()` of the generated source, baked in by
   every `expect` in it. There is no `.bpk` string anywhere in the binary at
   all, which is the check that matters.
@@ -13326,7 +13327,7 @@ is not the cancellation.
 
 ### 51.1 What was driven
 
-`cargo test -p man-index --test index`, 56 cases, on `fbedb88` plus this
+`cargo test -p manpage-index --test index`, 56 cases, on `fbedb88` plus this
 change. No wall clock here is a measurement: the suite's fixtures are 12 and
 40 generated pages, and the figure that matters — §3.7.3's 7,447 seconds for
 the host's own manual — is the one this section is about and the one it did
@@ -13337,9 +13338,9 @@ not re-run. What was checked is behaviour, in the four tests §51.6 lists.
 rmcp puts a `CancellationToken` on `RequestContext`, cancels it on
 `notifications/cancelled` and on a dropped connection, and
 `reindex_man_pages` has taken a `RequestContext` since it was written. One
-`grep` for `.ct` over `crates/man-mcp-server/src/` returned nothing.
+`grep` for `.ct` over `crates/manpage-mcp-server/src/` returned nothing.
 
-The token does not reach `man-index`, and should not: the same `reindex` is
+The token does not reach `manpage-index`, and should not: the same `reindex` is
 called by three examples and a test suite with no async runtime between
 them, and dragging tokio into the lexical crate to ask one question would be
 the shape §47.5 complains about from the other direction. So the boundary is
@@ -13444,7 +13445,7 @@ field is for.
 
 ### 51.6 The tests
 
-Four, in `crates/man-index/tests/index.rs`, over a generated tree so the
+Four, in `crates/manpage-index/tests/index.rs`, over a generated tree so the
 corpus is the subject rather than a fixture's prose:
 
 * `a_withdrawn_pass_stops_early_and_says_so` — `cancelled` true, and fewer
@@ -13663,7 +13664,7 @@ opposite directions, and the corrections are what made it worth doing.
 
 ### 53.2 The state nobody covered, and how the existing job made it visible
 
-`crates/man-embed/tests/embed.rs:10` and `tests/store.rs:5` are whole-file
+`crates/manpage-embed/tests/embed.rs:10` and `tests/store.rs:5` are whole-file
 `#![cfg(have_onnx_model)]`. The `test` job builds a checkout with no weights
 on purpose — that is the entire argument of `ci.yml`'s header, with the
 `cargo test` ok / `cargo build --all-targets` exit 101 pair on one tree as
@@ -13680,7 +13681,7 @@ and asserted by no automation at all.
 So the job is not "unblock §42.7's two rows". It runs two test files that had
 never run in CI once, needs no new assertions written first, and §42.7's rows
 remain exactly as unasserted afterwards — they need tests in
-`man-mcp-server` that still do not exist. The weaker pitch undersold the part
+`manpage-mcp-server` that still do not exist. The weaker pitch undersold the part
 that was already there and oversold the part that isn't.
 
 ### 53.3 The header's sentence had stopped being true, and is rewritten rather than deleted
@@ -13733,7 +13734,7 @@ Green on the first attempt, 7m22s end to end:
 | Fetch the encoder | 0 s |
 | Verify every byte | 1 s |
 | Install Rust 1.95.0 | 8 s |
-| `cargo test -p man-embed --tests` | 6m30s |
+| `cargo test -p manpage-embed --tests` | 6m30s |
 | Confirm the suites are not empty | 24 s |
 
 The guard saw `embed.rs: 7 tests` and `store.rs: 9 tests`. Totals, against
@@ -13780,7 +13781,7 @@ measured is a number that looks like a decision.
 
 ### 53.6 The twenty-first test, and a gate coarser than the thing it gates
 
-CI runs 20 of `man-embed`'s 21 lib tests. The missing one is
+CI runs 20 of `manpage-embed`'s 21 lib tests. The missing one is
 `minilm::tests::the_squash_is_bounded_monotonic_and_centred`, and it is
 missing because the whole `minilm` module is `#[cfg(have_rerank_model)]`, so
 a checkout without 86 MiB of reranker on disk does not compile it.
@@ -13810,7 +13811,7 @@ somebody editing that line will read it.
   job's existence makes visible, exactly as §53.2's guard made the previous
   one visible.
 * **§42.7's two `retrieval` rows are no closer.** `0 vectors` and `hybrid`
-  need assertions in `man-mcp-server`, whose suite is lexical-only by
+  need assertions in `manpage-mcp-server`, whose suite is lexical-only by
   construction (`Index::new(.., None)`). This job makes writing them
   possible and is not a substitute for writing them.
 * **The twenty-first test still runs nowhere but a dev machine** — §53.6,
@@ -13913,7 +13914,7 @@ points at it and no longer draws §54.2's wrong conclusion.
 
 The texts being in the repository does nothing for somebody holding a
 `tar.gz`, which is §47.6's argument in a new place, so the guard is four
-tests in `crates/man-embed/tests/licences.rs`:
+tests in `crates/manpage-embed/tests/licences.rs`:
 
 * `the_encoder_licence_carries_what_mit_asks_to_be_carried` — the copyright
   line and the permission sentence, by their own words, plus the body's exact
@@ -13995,7 +13996,7 @@ text is the thing that travels.
   byte count suggests.
 * **Nobody has looked at the 312 other things in the binary.** The weights
   were the redistribution question somebody thought to ask. `cargo tree
-  -p man-mcp-server --edges normal` is 312 crates, the lock holds 817
+  -p manpage-mcp-server --edges normal` is 312 crates, the lock holds 817
   packages, and a release statically links their code as surely as it links
   the encoder. There is no `deny.toml` and no `about.toml`, so no licence in
   that tree has ever been enumerated, let alone carried. `cargo about` would
@@ -14061,6 +14062,7 @@ text is the thing that travels.
   nothing here notices — the same limit §50.8 records for the weight pins,
   and the same answer: a pin proves what was fetched, never that the pin is
   current.
+
 
 ## 55. A field is added to a new directory, not to an index, and two comments had said otherwise
 
@@ -14144,11 +14146,11 @@ quietly builds a second, parallel index beside the live one. `lsof` on the
 running server is what says which directory is the live one; mine built 211 MB
 of index nobody was reading.
 
-**`man-index`'s example could not force a pass.** §34 added `--force` to
-`man-embed`'s example and left its sibling without one, and the sibling is the
-only tool in the workspace that can rewrite the lexical half *without* an
-encoder beside it — which is the whole of the 113-second path above, against
-a full re-embed's 26 minutes (§34.1). It takes `--force` now.
+**`manpage-index`'s example could not force a pass.** §34 added `--force` to
+`manpage-embed`'s example and left its sibling without one, and the sibling
+is the only tool in the workspace that can rewrite the lexical half *without*
+an encoder beside it — which is the whole of the 113-second path above,
+against a full re-embed's 26 minutes (§34.1). It takes `--force` now.
 
 ### 55.6 Three branches held `## 53` at once, and two numbers crossed in the post
 
@@ -14202,5 +14204,238 @@ unit test. §53.5 reports the same two numbers from two runners, and the
 session that wrote that job measured them a third time. §53's fourth job
 has since run on this branch as well, on the push before the rebase that
 wrote this paragraph, and reports 7 and 9 again beside 23 in the
-`man-embed` lib, so four independent measurements agree and none of this
+`manpage-embed` lib, so four independent measurements agree and none of this
 rests on the local run alone.
+
+## 56. The rename: what a mechanical change still had four decisions in it
+
+### 56.1 What was driven
+
+`man-*` → `manpage-*` across the workspace, asked for before a `v0.1.0` tag
+exists. Four crate directories moved with `git mv`; 741 substitutions in 56
+files; `man://` at 241 occurrences before the pass and 241 after. (`git grep`
+counts 243 now: this subsection mentions the scheme twice. A number nobody can
+reproduce is what §20 is about, so the two figures are the tree the pass ran
+over, not the file you are reading.) A script does it, kept at
+`scripts/rename-to-manpage.py` for one release so the other branches in flight
+can run it instead of resolving it by hand.
+
+The mechanical part is not interesting and is not what this section is about.
+Four things in it were decisions, and three of them are visible to somebody
+outside this repository.
+
+### 56.2 What is deliberately not renamed
+
+* **`man://` URIs.** 241 of them. A man page is a man page; the scheme names
+  the subject, not the project.
+* **The `Man*` types** — `ManPage`, `ManIndex`, `ManSectionChunk`,
+  `ManServer`. Same reason.
+* **The index directory.** `man-rag` stays, in all seven places, protected by
+  name in the script. §56.4.
+* **`man-rag-mcp-query-tools-62db48`**, a worktree path quoted in §44. The
+  path is a fact about a machine at a time; rewriting it would falsify the
+  quote, and the crate segment inside it is left at `man-embed` for the same
+  reason.
+
+The last two are why the script carries a `PROTECT` list that is swapped out
+before substitution and back afterwards, rather than a cleverer regex. A
+blanket `man-rag` → `manpage-rag` is the right rule for 61 of 68 occurrences;
+the remaining seven are not a pattern, they are a list.
+
+### 56.3 Input keeps working, output does not
+
+The two user-facing environment variables are read under both names.
+`MANPAGE_RAG_INDEX` and `MANPAGE_RAG_LOG` are primary; `MAN_RAG_INDEX` and
+`MAN_RAG_LOG` are still honoured and print one line on stderr saying they are
+the old names. `MANPAGE_RAG_BUILD`, `_DEEP` and `_LENS` are renamed outright,
+being build-time or dev-only.
+
+None of that uppercase renaming was the script's work. Its rules covered the
+hyphenated and snake_case spellings only, so every `MAN_RAG_*` occurrence was
+renamed by hand. The three in code were safe without anyone being careful:
+`env!` and `try_from_env` fail loudly when a name moves on one side only. The
+three in prose had nothing checking them and went through the pass untouched
+— §20.2 still said `build.rs` stamps `MAN_RAG_BUILD`, and §49.6 and §49.8
+still named `MAN_RAG_INDEX` beside crate paths the script *had* rewritten in
+the same sentence. On `origin/main` all three sentences are correct — the
+code there reads those names — so this is not a pre-existing defect but one
+the pass introduced by omission.
+
+Two of the three were stale rather than false. `MANPAGE_RAG_INDEX` has the
+runtime fallback above, so prose naming the old spelling still described a
+name the server reads. §20.2's was in a third class: `MANPAGE_RAG_BUILD` is
+`cargo::rustc-env` and `env!`, compile-time, where a fallback is not a thing
+that can exist — so after the rename nothing anywhere read `MAN_RAG_BUILD`
+and the sentence named a variable that was gone. Only the first class is a
+deprecation note worth leaving for later; the second was wrong the moment the
+rename landed. They were caught by re-grepping while merging §55, not by the
+rename, and a tenth rule covering `MAN_RAG_` now exists so a second
+checkout does not inherit the omission. The gap is the inverse of the one-shot
+problem in §56.6 — there a rule was too broad for the prose quoting the old
+names, here the table was too narrow for the prose describing them — and both
+times the compiler covered the code while nothing covered the document.
+
+The tenth rule does not escape that problem so much as extend it to the
+uppercase names. Those are the two spellings the server still *reads*, and
+prose that discusses the transition has to quote them as the old names to say
+anything true about it, so a second pass would now corrupt those quotations
+the way the first pass corrupted §56.2's. Adding them to `PROTECT` is not the
+answer and is worth saying why: `PROTECT` swaps exact strings, and the bare
+`MAN_RAG_INDEX` is also every occurrence the rule exists to rewrite on an
+un-renamed checkout, so protecting it would defeat the rule rather than
+narrow it. Run-once-on-an-unrenamed-checkout stays the whole guarantee, and
+the tenth rule is one more reason it has to hold.
+
+The `_meta` key prefix is not treated that way: `man-rag/max_chars` and its
+five siblings become `manpage-rag/…` with no transition. Six keys, 15
+assertions, and the server's own `INSTRUCTIONS` text moves with them.
+
+The asymmetry is deliberate and the argument is the direction of the data.
+An environment variable is *input*, already written down somewhere this
+project does not control, so reading only the new name would mean a
+configured value is silently ignored and the server opens a different
+directory — a start that looks fine and did the wrong thing, which is the
+shape §53.4 is about. `_meta` is *output*, chosen fresh on every response.
+Nothing is released, so the only client is one reading `INSTRUCTIONS` from
+the same binary, and those two move together or not at all.
+
+Dual-emitting both prefixes for a release was proposed and costed at six
+inserts and no schema change, which is correct and cheap. It was declined
+because the cost is not the six inserts: it is a doubled `_meta` object on
+every truncated response until somebody remembers to remove it, and a
+project with no released binary has no one to be compatible with. Taking the
+break before `v0.1.0` is the reason to rename now rather than later.
+
+### 56.4 The index directory moves later, with the thing that makes it safe
+
+`index_dir` falls back to a literal `$HOME/Library/Application Support/man-rag`
+— §49.6's finding, and the reason this branch exists at all. Renaming that
+directory here would strand an existing index: the server opens the index
+before it serves, so a directory that moved is an exit code at startup, not a
+degraded mode. §53.4's property does not help, because there is nothing to
+degrade *to* when the data is simply elsewhere.
+
+So the directory moves in the commit that adds the OS-aware resolver and the
+migration that finds the old location, and not before. "Nothing happens to
+your index yet, on purpose" is a better answer than a migration bolted onto
+a rename.
+
+### 56.5 The cold cache cost two seconds, which retires the sentence this rename rewrote
+
+`MODELS_DIR` moved, so `hashFiles('scripts/fetch-models.sh')` moved, so the
+weights cache key moved. That made this branch's own CI run the cold-cache
+path §53.6 listed as unmeasured, and run `47690073977` is the measurement:
+
+```
+Cache not found for input keys: models-encoder-ef9fa1dc…
+0 verified, 4 fetched, 0 failed
+```
+
+A real fetch of all four files from Hugging Face, and the step ran from
+`19:13:15` to `19:13:17`. **Two seconds.** `--check` then re-read them in
+under one, the entry was saved under the new key, and the guard saw 7 and 9
+with the renamed paths.
+
+That number is worth more than the tidiness of closing an item. `ci.yml`'s
+header rested its refusal on "a 127 MiB download per run", and §53.3
+retired that sentence by arguing the cache made the download rare. The
+argument was sound and the premise was wrong in the other direction too: on
+a GitHub runner the download is not expensive even when it happens. Datacentre
+bandwidth, not cleverness. §53.3 is right for a reason weaker than the one
+available.
+
+Two incidental facts from the same run. The job took 4m31s against 7m22s
+warm, which is the wrong way round and is the `rust-cache` restore-key
+hitting differently, not the weights — worth not reading as a speedup from a
+cold fetch. And both cache entries now exist, 74 MiB each, the old key on
+`main` and the new one on `refs/pull/45/merge`, so the first run on `main`
+after this merges pays the two seconds once more.
+
+### 56.6 Not settled
+
+* **`manpage-rag/omitted_other_sections` has no assertion behind it.** The
+  other five keys have between 2 and 5 in `server.rs`; this one has none —
+  `server.rs:2115` covers the response *field* of that name, not the `_meta`
+  key. Pre-existing, found while counting what the rename touched, and left
+  out of the rename so the diff stays mechanical. It is the one key a future
+  substitution could drop with a green suite, which is the argument for
+  fixing it rather than noting it.
+* **A client configured against `man-mcp-server` breaks.** The binary,
+  `serverInfo.name` and the release asset names all move. Nothing in the repo
+  can fix a config outside it; the README install section is where this has
+  to be said, and that is the next commit.
+* **The script is one-shot, and found that out the hard way.** Run twice it
+  rewrites the prose that quotes the old names on purpose — it ate four
+  sentences of §56.2 and §56.3 and one of this list, turning "a blanket
+  `man-rag` → `manpage-rag`" into a rule mapping a string to itself. It now
+  skips its own source, but the general case is not fixable by a skip list: a
+  substitution tool cannot tell a name from a name being discussed. It is
+  documented as run-once-on-an-unrenamed-checkout and that is the whole
+  guarantee.
+* **A 741-substitution rename across 56 files adds no test, and that is
+  correct rather than a gap.** The existing suite *is* the test for a rename:
+  if a name moved on one side only, `cargo test --workspace --all-targets`
+  and the two weights-gated suites fail to compile, which is why §53's job
+  matters more here than anywhere else. But it means the only evidence this
+  change is sound is that nothing broke — and "nothing broke" was equally
+  true of the pass that left three `MAN_RAG_` sentences wrong. The compiler
+  covered the code, nothing covered the document, and a green suite says
+  nothing about either. §56.3's finding is the env-var instance; the limit is
+  the whole rename's.
+* **Two verification greps in this section's own work were silently wrong,
+  and the second is worse than a zero.** `git grep -E` is POSIX ERE: neither
+  `\b` nor `\s` is in it. `'\bMAN_RAG_'` matched nothing and made an env-var
+  check vacuous. `'^\s*#\[test\]'` is the instructive one, because `\s`
+  degrades to a literal `s`, `*` makes that optional, and the pattern
+  silently becomes **anchored at column 0** — it finds every unindented test
+  attribute and no indented one. Measured at `3ec7a45`:
+
+  | pattern | matches |
+  | --- | --- |
+  | `^\s*#\[(tokio::)?test\]` | 157 |
+  | `^s*#\[(tokio::)?test\]` (literal `s`) | 157 |
+  | `^#\[(tokio::)?test\]` (column 0 only) | 157 |
+  | `^\s+#\[(tokio::)?test\]` | 0 |
+  | `^[[:space:]]+#\[(tokio::)?test\]` (indented) | 188 |
+  | `^[[:space:]]*#\[(tokio::)?test\]` | **345** |
+
+  157 + 188 = 345, and 345 is also what `cargo test --workspace
+  --all-targets` reports passing, so the last row has an independent control
+  and the others do not.
+
+  What makes this dangerous is not the quantifier but the *scope*. The same
+  `\s*` command returned 0 against `crates/manpage-embed/src`, where every
+  test sits inside a `mod tests` and nothing is at column 0, and 157 against
+  the repository, where 157 unindented attributes exist. One command, one
+  quantifier, loud in one subtree and quiet in another: the zero got noticed
+  because a zero is implausible, and 157 — 46% of the truth — would have
+  been published. A plausible wrong number is the failure mode; an
+  implausible one is a lucky escape.
+
+  Three engines, same four characters: `git grep -E` gives 157, `git grep -P`
+  gives 345, and this machine's `grep` gives 345 because it is a `ugrep`
+  wrapper that implements `\s`. Nothing in the command says which engine it
+  reaches, so every `\s` count taken through a shell pipeline today was right
+  by luck rather than by method. The rule that survives is therefore not
+  about zeros: **a counting pattern that has not been run against a
+  known-positive input has not been tested, whatever number it returned.**
+  Use POSIX classes in `git grep`, and check the count against something that
+  knows the answer — a diff adding exactly two tests, or a suite total.
+* **One figure was attributed to the wrong cause, which is §20's failure
+  exactly.** A run here showed `manpage-embed`'s lib at 24 and this branch
+  reported it as one more than before §55. §55 adds no test and neither does
+  the rename; the lib went 21 → 24 at #40 and has been 24 at every commit
+  since. The count was right and the attribution was invented, caught by the
+  session that had measured the diffs rather than a run. The habit it argues
+  for is naming which crate's lib and which commit a comparison is against,
+  because "lib" has meant four different crates in one afternoon.
+* **The section number was taken on a guess, and the guess held.** 53, 54 and
+  55 were claimed within one hour by three branches. This is 56 because 55
+  was pushed on a branch that had not merged; it has since merged as §55 and
+  this section needed no renumbering, the first pair today that cost neither
+  side a renumber. That is not the check working — §51.7's is still
+  unwritten, and this is the seventh instance. It is the number having been
+  agreed between two sessions before either branch pushed, which is what the
+  unwritten check would automate. The cost of a late collision is in §55.6;
+  the cost of an early one is zero, which is the better argument for building
+  the thing than any of the six renumbers.

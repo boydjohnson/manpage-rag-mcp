@@ -10,7 +10,7 @@ repository = "https://github.com/boydjohnson/manpage-rag-mcp"
 rust-version = "1.95"
 
 [workspace.dependencies]
-man-parser = { path = "crates/man-parser" }
+manpage-parser = { path = "crates/manpage-parser" }
 
 anyhow = "1"
 thiserror = "2"
