@@ -14031,10 +14031,12 @@ text is the thing that travels.
   did.** Reported by the session that owns #41 and verified here rather
   than taken on its word: #41 squashed at 18:47:03 against the head GitHub
   had recorded, `868ef5e`, while the branch ref was already at `becb734`.
-  `git merge-base --is-ancestor becb734 origin/main` answers no, and the
-  twelve lines that commit added to §53.5 are absent from `main` — `grep
-  -c 47686527334` over main's `DESIGN.md` is 0. No warning, no conflict,
-  green checks. #44 exists to re-land them.
+  `git merge-base --is-ancestor becb734 origin/main` still answers no, and
+  at `a4dea4e` the twelve lines that commit added to §53.5 were absent from
+  `main` — `grep -c 47686527334` over main's `DESIGN.md` was 0. No warning,
+  no conflict, green checks. #44 re-landed the text five minutes later as
+  `e3aeb40`, so the lines are on `main` now while the commit that first
+  wrote them is still not an ancestor of anything.
 
   This is not §44.7's defect and does not share its fix. It is a stale
   read of a remote's state, the same shape as the section-number check and
