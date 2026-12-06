@@ -2041,20 +2041,215 @@ async fn a_section_budget_reaches_the_lists_beside_the_bodies() -> anyhow::Resul
     Ok(())
 }
 
+/// The same `max_chars` bounds the same page through both doors.
+///
+/// §30.5 gave the lists a budget and put it in `get_man_section`. §38.3
+/// measured the other door onto the same text: `man://1/zshall?max_chars=200`
+/// returned 9,881 characters of which 34 were body — 0.34%, which is §26.4's
+/// own figure for the defect §30.5 was fixing. `?max_chars=50` and
+/// `?max_chars=999999` returned byte-identical text, because the only thing
+/// the budget reached was a body that was already small.
+///
+/// So this asserts the property rather than either door's number: one page,
+/// one budget, two doors, comparable sizes. §38.16 names it as one of two
+/// tests that would have caught two of that section's three
+/// one-of-two-things findings, and it is the whole of the first.
+#[tokio::test]
+async fn one_budget_bounds_a_page_through_both_doors() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    std::fs::write(served.root.join("man1/sprawl.1"), many_headings_page())?;
+    let root = served.root.to_string_lossy().into_owned();
+    served
+        .ok("reindex_man_pages", json!({ "paths": [root] }))
+        .await?;
+
+    // The budget has to bite on the lists for this to be measuring anything,
+    // which the sprawl fixture's 43 headings and 41 cross references ensure
+    // at 200 characters.
+    let tool = served
+        .ok(
+            "get_man_section",
+            json!({ "name": "sprawl", "max_chars": 200 }),
+        )
+        .await?;
+    assert_eq!(tool["truncated"], json!(true), "{tool}");
+
+    let (small, _, meta) = served.read_parts("man://1/sprawl?max_chars=200").await?;
+    let (large, _, _) = served.read_parts("man://1/sprawl?max_chars=40000").await?;
+
+    // The two doors need not agree character for character — one is JSON and
+    // one is markdown with URIs in it — but a read that spends a 200-character
+    // budget cannot come back the same size as one that spends 40,000.
+    assert!(
+        small.chars().count() * 2 < large.chars().count(),
+        "a 200-character read ({} chars) is not meaningfully smaller than a \
+         40,000-character one ({} chars): the budget reaches one of them",
+        small.chars().count(),
+        large.chars().count()
+    );
+
+    // And it says so, in the place §24.3 put for saying so.
+    assert_eq!(meta["man-rag/truncated"], json!(true), "{meta}");
+    assert!(
+        meta["man-rag/omitted_headings"].as_u64().unwrap_or(0) > 0,
+        "the read dropped headings and counted none: {meta}"
+    );
+    assert!(
+        meta["man-rag/omitted_see_also"].as_u64().unwrap_or(0) > 0,
+        "the read dropped cross references and counted none: {meta}"
+    );
+    assert_eq!(meta["man-rag/max_chars"], json!(200), "{meta}");
+
+    // The tool door and the resource door drop the same entries, because
+    // they spend one budget through one function in one order. This is the
+    // assertion that fails if either grows its own copy.
+    let kept = small.matches("- `man://1/sprawl/").count();
+    let listed = tool["available_headings"]
+        .as_array()
+        .map(Vec::len)
+        .unwrap_or_default();
+    assert_eq!(
+        kept, listed,
+        "the two doors kept different numbers of headings for one budget: \
+         {kept} in the read, {listed} in the tool"
+    );
+
+    // At the ceiling neither door claims a cut.
+    let (_, _, whole) = served.read_parts("man://1/sprawl?max_chars=40000").await?;
+    assert_eq!(whole["man-rag/truncated"], json!(false), "{whole}");
+    assert_eq!(whole["man-rag/omitted_headings"], json!(0), "{whole}");
+    assert_eq!(whole["man-rag/omitted_see_also"], json!(0), "{whole}");
+    Ok(())
+}
+
+/// Every `man://` URI in a published description is one this index can read.
+///
+/// §38.12: the heading template's worked example was
+/// `man://8/mount/EXIT_STATUS`, copied into DESIGN §7 as well, and on macOS
+/// `mount(8)` documents its exit status inside `DESCRIPTION` — so the one
+/// example a caller has to go on answered `-32002`. An example in a
+/// published description is a claim about this index, and nothing checked it.
+///
+/// The limit is worth stating: this runs against the fixture, so it can only
+/// hold examples whose page the fixture has. The percent-escaping example is
+/// a real `3pm` page and is skipped here by that rule rather than by name,
+/// and `assert!(checked >= 2)` keeps the skip from swallowing the test.
+#[tokio::test]
+async fn published_examples_are_readable() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let templates = served.client.list_resource_templates(None).await?;
+
+    let mut checked = 0;
+    for template in &templates.resource_templates {
+        let description = template.description.clone().unwrap_or_default();
+        for word in description.split_whitespace() {
+            let candidate = word.trim_matches(|c: char| "`.,;:()".contains(c));
+            if !candidate.starts_with("man://") || candidate.contains('{') {
+                continue;
+            }
+            // Does this index hold the page at all? Two segments after the
+            // scheme name it; a fixture that lacks the page is not evidence
+            // about the example.
+            let segments: Vec<&str> = candidate
+                .trim_start_matches("man://")
+                .splitn(3, '/')
+                .collect();
+            let page = format!("man://{}/{}", segments[0], segments[1]);
+            if served.read(&page).await.is_err() {
+                continue;
+            }
+            checked += 1;
+            assert!(
+                served.read(candidate).await.is_ok(),
+                "the published example {candidate} is not readable from this index, \
+                 which is what a caller following it would discover"
+            );
+        }
+    }
+    assert!(
+        checked >= 2,
+        "only {checked} published example URIs were checked; the templates carry \
+         a page and a heading example this fixture holds"
+    );
+    Ok(())
+}
+
+/// Every clamped parameter publishes its range, found by enumeration.
+///
+/// This test used to name three pairs — `get_man_section.max_chars`,
+/// `lookup_flag.max_chars` and `search_man.limit` — which were the three
+/// §26.5 had just fixed. §37 then added `reindex_man_pages.reports` with
+/// `{"minimum": 0}` and no maximum against a real range of 1..=1,000, and
+/// nothing failed, because the list was hand-written and nobody extended it.
+/// §38.4 found it by reading `tools/list` and §26.14 had already named the
+/// mechanism: "the defects cluster where the tests are, inversely". A test
+/// that enumerates the three parameters it was written for cannot see the
+/// fourth.
+///
+/// So the loop is over the schema now rather than over a literal. The
+/// property is the one a validating client depends on: an integer parameter
+/// this server clamps must say so in the machine-readable part, because a
+/// caller that reads only the prose is the caller §26.5 was about. The named
+/// expectations stay underneath, so the numbers are still pinned and a
+/// changed ceiling still fails here.
 #[tokio::test]
 async fn the_published_schema_states_the_range_a_bound_is_clamped_to() -> anyhow::Result<()> {
     let served = Served::new().await?;
     let tools = served.client.list_all_tools().await?;
 
-    // §26.5: these were `{"minimum": 0}` with no maximum while the real
-    // ranges were 200..=40,000 and 1..=20. The numbers were in the prose
-    // descriptions and absent from the machine-readable part, so a client
-    // that validated against the schema sent legal values the server
-    // rewrote without saying so.
+    let integral = |declared: &Value| {
+        let kind = declared.get("type");
+        let names = match kind {
+            Some(Value::String(one)) => vec![one.clone()],
+            Some(Value::Array(many)) => many
+                .iter()
+                .filter_map(|name| name.as_str().map(str::to_string))
+                .collect(),
+            _ => Vec::new(),
+        };
+        names.iter().any(|name| name == "integer")
+    };
+
+    let mut checked = 0;
+    for tool in &tools {
+        let Some(properties) = tool.input_schema.get("properties") else {
+            continue;
+        };
+        let Some(properties) = properties.as_object() else {
+            continue;
+        };
+        for (argument, declared) in properties {
+            if !integral(declared) {
+                continue;
+            }
+            checked += 1;
+            assert!(
+                declared.get("minimum").and_then(Value::as_f64).is_some(),
+                "{}.{argument} is an integer this server clamps and publishes no floor: {declared}",
+                tool.name
+            );
+            assert!(
+                declared.get("maximum").and_then(Value::as_f64).is_some(),
+                "{}.{argument} is an integer this server clamps and publishes no ceiling: \
+                 {declared}",
+                tool.name
+            );
+        }
+    }
+    // A loop that found nothing would pass, which is the failure this test
+    // is replacing.
+    assert!(
+        checked >= 4,
+        "only {checked} integer parameters were examined; the surface has four"
+    );
+
+    // The numbers themselves, still named, so a ceiling that moves fails
+    // here and not only in a caller.
     for (tool, argument, minimum, maximum) in [
         ("get_man_section", "max_chars", 200.0, 40_000.0),
         ("lookup_flag", "max_chars", 200.0, 40_000.0),
         ("search_man", "limit", 1.0, 20.0),
+        ("reindex_man_pages", "reports", 1.0, 1_000.0),
     ] {
         let found = tools
             .iter()
@@ -2068,12 +2263,12 @@ async fn the_published_schema_states_the_range_a_bound_is_clamped_to() -> anyhow
         assert_eq!(
             declared.get("minimum").and_then(Value::as_f64),
             Some(minimum),
-            "{tool}.{argument} declares no floor: {declared}"
+            "{tool}.{argument} declares the wrong floor: {declared}"
         );
         assert_eq!(
             declared.get("maximum").and_then(Value::as_f64),
             Some(maximum),
-            "{tool}.{argument} declares no ceiling: {declared}"
+            "{tool}.{argument} declares the wrong ceiling: {declared}"
         );
     }
     Ok(())
