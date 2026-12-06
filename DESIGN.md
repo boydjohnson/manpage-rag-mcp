@@ -14420,6 +14420,40 @@ else about it is edited.)
   its failure message names the defect outright rather than reporting a
   bare count mismatch. A test written for a change that already went right
   is the cheapest kind to write and the easiest kind to skip.
+* **`\s` in `git grep -E` does not fail loudly — it returns 46% of the
+  truth.** Found while checking a peer's test count, and it is the
+  verification tool rather than the thing verified. `git grep` runs POSIX
+  ERE, where `\s` is not a class, so it degrades to a literal `s`. In
+  `^\s*#\[(tokio::)?test\]` the `*` then makes that literal optional, and
+  the pattern silently becomes "anchored at column 0". Measured at
+  `df21a17`:
+
+  | pattern | matches |
+  | --- | --- |
+  | `^\s*#\[(tokio::)?test\]` | 157 |
+  | `^s*#\[(tokio::)?test\]` (literal, no backslash) | 157 |
+  | `^#\[(tokio::)?test\]` (column 0 only) | 157 |
+  | `^\s+#\[(tokio::)?test\]` | 0 |
+  | `^[[:space:]]+#\[…\]` (indented only) | 188 |
+  | `^[[:space:]]*#\[…\]` (the truth) | **345** |
+
+  157 + 188 = 345, so the degraded pattern found every unindented test
+  attribute and no indented one: every test inside a `mod tests` block is
+  invisible to it. `git grep -P` gives 345, as does this shell's `grep`,
+  which is a `ugrep` wrapper and does implement `\s` — so whether the
+  pattern works depends on which of three engines the same four characters
+  reach, and nothing in the command says which.
+
+  The peer's rule from the same bug was "treat a zero from a pattern
+  containing a backslash escape as a failed query". That is right and too
+  narrow, and the table is why: `\s+` gives the zero that gets noticed,
+  `\s*` gives 157, which is non-zero, plausible, and wrong. **The
+  quantifier decides whether the failure is loud.** A verification step
+  that returns an implausible number gets checked; one that returns a
+  plausible one gets published. The habit that survives both is to run
+  every counting pattern against a known-positive input first — the check
+  that cleared this file's own figure was the same pattern on a diff known
+  to add exactly two tests, and it returned 2.
 * **This is still the only audit of its kind.** The question "which published
   names does no test name?" was asked once, about one `_meta` map, because a
   rename was coming. Nothing asks it about tool field names, error codes, or
