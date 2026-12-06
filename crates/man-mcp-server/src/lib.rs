@@ -49,10 +49,21 @@ pub(crate) fn thousands(n: usize) -> String {
     out
 }
 
+/// The tools that write, withheld by [`ManServer::read_only`].
+///
+/// Named here rather than at the call site so that the listing, the
+/// instructions and the test that checks both read one list.
+pub const MUTATING_TOOLS: [&str; 3] = [
+    "register_environment",
+    "forget_environment",
+    "reindex_man_pages",
+];
+
 #[derive(Clone)]
 pub struct ManServer {
     index: Index,
     tool_router: ToolRouter<Self>,
+    read_only: bool,
 }
 
 impl ManServer {
@@ -60,6 +71,28 @@ impl ManServer {
         Self {
             index,
             tool_router: Self::tool_router(),
+            read_only: false,
+        }
+    }
+
+    /// A server that publishes only the tools that read.
+    ///
+    /// [`MUTATING_TOOLS`] are removed from the router outright rather than
+    /// disabled in it. `rmcp` offers both: `disable_route` keeps the route in
+    /// the map, hidden from `list_all` and refused by `call`, while
+    /// `remove_route` takes it out. Removal is the honest one, because a
+    /// caller that names a withheld tool is then told there is no such tool,
+    /// which is true of this server, rather than being accepted by a router
+    /// that refuses it afterwards.
+    pub fn read_only(index: Index) -> Self {
+        let mut tool_router = Self::tool_router();
+        for name in MUTATING_TOOLS {
+            tool_router.remove_route(name);
+        }
+        Self {
+            index,
+            tool_router,
+            read_only: true,
         }
     }
 
@@ -90,7 +123,7 @@ impl ServerHandler for ManServer {
             // this is the protocol-correct copy and not the useful one.
             concat!(env!("CARGO_PKG_VERSION"), "+", env!("MAN_RAG_BUILD")),
         ))
-        .with_instructions(instructions())
+        .with_instructions(instructions(self.read_only))
     }
 
     async fn list_resources(
@@ -268,22 +301,33 @@ impl ManServer {
 /// section budget's and belong to [`tools::SECTION_CHARS_MIN`] and its two
 /// neighbours. It was a `const &str` with those numbers typed into the
 /// prose until §40.6 counted how many places were saying them.
-fn instructions() -> String {
+///
+/// `read_only` chooses between three pairs of paragraphs rather than
+/// trimming one text, because a paragraph that names a withheld tool is
+/// worse than no paragraph: the caller tries anyway. §46.3 is why each pair
+/// is a pair and not a condition inside one sentence.
+fn instructions(read_only: bool) -> String {
     let floor = thousands(tools::SECTION_CHARS_MIN);
     let ceiling = thousands(tools::SECTION_CHARS_MAX);
     let default = thousands(tools::SECTION_CHARS_DEFAULT);
+    let cold = if read_only {
+        COLD_INDEX_READ_ONLY
+    } else {
+        COLD_INDEX
+    };
+    let environments = if read_only {
+        ENVIRONMENTS_READ_ONLY
+    } else {
+        ENVIRONMENTS
+    };
+    let mutating = if read_only { "" } else { MUTATING_TAIL };
     format!(
         "\
 These tools answer questions from the manual pages installed on this \
 machine, not from memory. Prefer them over recalling flags: the pages here \
 are the versions actually installed, which is the point.
 
-If nothing has been indexed yet, every tool here says so the same way: the \
-call comes back as a failed tool call whose text asks you to run \
-`reindex_man_pages`, which with no arguments walks this host's own manual \
-path and takes a few minutes. It is not an argument error and there is \
-nothing to fix in your call. `man://index/stats` answers on such a server \
-and says `pages: 0`; this has to happen once per machine.
+{cold}
 
 Start with `search_man` when you do not know which page answers the \
 question, then `get_man_section` for the heading it points at. When you know \
@@ -313,27 +357,14 @@ rather than taking a missing `_meta` for a complete section. Use the URI \
 when the exact section is what you want, and the tool when you want \
 several headings in one call.
 
-The five tools that answer from a manual — `search_man`, \
-`get_man_section`, `lookup_flag`, `get_see_also` and `reindex_man_pages` — \
-each take an optional `environment`. Omitted, it means this host's own \
-manual, which is almost always what you want. The three that are *about* \
-the environments do not take one: `list_environments` takes no arguments at \
-all and returns every manual, `register_environment` takes `name` and \
-`roots`, `forget_environment` takes `name`. `list_environments` shows the \
-others: each toolchain on the PATH has its own, and a manual tree copied \
-from another machine can be registered as one, so `node(1)` from a \
-container is never confused with `node(1)` here.
+{environments}
 
 Responses are bounded and say when a bound bit: `truncated`, \
 `omitted_chars`, `omitted_matches`, `omitted_headings`, `omitted_see_also` \
 and `may_have_more` mean there is more to ask for, not that something went \
 wrong. `get_man_section` and `lookup_flag` take `max_chars` and echo the \
 value they applied, so a clamp is visible in the response rather than only \
-by diffing two; `reindex_man_pages` takes `reports` and echoes it the same \
-way. A reindex is three phases costing very different amounts — parsing \
-pages, embedding passages, building the vector index — so each of its \
-progress notifications names the phase it belongs to and counts in that \
-phase's own unit, and `reports` is per phase.
+by diffing two.
 
 An empty answer usually says whether your filter or your words were the \
 reason. A `sections` or `section` value naming a section no page here is in \
@@ -369,6 +400,76 @@ measurably weaker against a `lexical` server, so record it with `build` for \
 the same reason: results from the two are not comparable. \
 `man://index/stats` carries the same two fields from the same derivation, \
 and adds `retrieval: \"none\"` for an index with nothing in it, which is \
-the one state a search cannot report because it fails first."
+the one state a search cannot report because it fails first.{mutating}"
     )
 }
+
+/// What a cold index tells a caller, which depends on whether this server
+/// can do anything about it.
+///
+/// §42.3 made every tool fail the same way on an empty index, with text
+/// asking for a reindex. A server that withholds [`MUTATING_TOOLS`] cannot
+/// offer that, and a caller told to call a tool it cannot see tries anyway.
+const COLD_INDEX: &str = "\
+If nothing has been indexed yet, every tool here says so the same way: the \
+call comes back as a failed tool call whose text asks you to run \
+`reindex_man_pages`, which with no arguments walks this host's own manual \
+path and takes a few minutes. It is not an argument error and there is \
+nothing to fix in your call. `man://index/stats` answers on such a server \
+and says `pages: 0`; this has to happen once per machine.";
+
+/// [`COLD_INDEX`] for a server that withholds [`MUTATING_TOOLS`].
+const COLD_INDEX_READ_ONLY: &str = "\
+If nothing has been indexed yet, every tool here says so the same way: the \
+call comes back as a failed tool call saying the index is empty. It is not \
+an argument error and there is nothing to fix in your call, and nothing you \
+can call here will fix it either — this server is read-only and the tool \
+that builds the index is not published. Say so and stop rather than \
+retrying. `man://index/stats` answers on such a server and says `pages: 0`.";
+
+/// Which tools take an `environment`, named rather than quantified over.
+///
+/// §38.13 found "Every tool takes an optional `environment`" false and §39.5
+/// replaced it with the five that do and the three that do not. A server
+/// that withholds [`MUTATING_TOOLS`] publishes five tools, four of which
+/// take one, so the true sentence is a different sentence — not the same
+/// sentence with three names a caller cannot use.
+const ENVIRONMENTS: &str = "\
+The five tools that answer from a manual — `search_man`, \
+`get_man_section`, `lookup_flag`, `get_see_also` and `reindex_man_pages` — \
+each take an optional `environment`. Omitted, it means this host's own \
+manual, which is almost always what you want. The three that are *about* \
+the environments do not take one: `list_environments` takes no arguments at \
+all and returns every manual, `register_environment` takes `name` and \
+`roots`, `forget_environment` takes `name`. `list_environments` shows the \
+others: each toolchain on the PATH has its own, and a manual tree copied \
+from another machine can be registered as one, so `node(1)` from a \
+container is never confused with `node(1)` here.";
+
+/// [`ENVIRONMENTS`] for a server that withholds [`MUTATING_TOOLS`].
+const ENVIRONMENTS_READ_ONLY: &str = "\
+The four tools that answer from a manual — `search_man`, \
+`get_man_section`, `lookup_flag` and `get_see_also` — each take an optional \
+`environment`. Omitted, it means this host's own manual, which is almost \
+always what you want. `list_environments` takes no arguments at all and \
+returns every manual, and it is how you find the others: each toolchain on \
+the PATH has its own, and a manual tree copied from another machine can be \
+one of them, so `node(1)` from a container is never confused with `node(1)` \
+here.";
+
+/// The paragraph that goes with [`MUTATING_TOOLS`], appended when they are
+/// published.
+///
+/// Kept apart rather than written as a condition inside the bounded-response
+/// paragraph, where the `reports` clause used to live: a read-only server
+/// should not spend its initialize response describing three tools that are
+/// not in its listing.
+const MUTATING_TAIL: &str = "\
+\n\n\
+`reindex_man_pages` rebuilds the index and takes `reports`, which it echoes \
+the way `get_man_section` echoes `max_chars`. A reindex is three phases \
+costing very different amounts — parsing pages, embedding passages, \
+building the vector index — so each of its progress notifications names the \
+phase it belongs to and counts in that phase's own unit, and `reports` is \
+per phase. `register_environment` and `forget_environment` add and drop \
+manual trees. None of the three is needed to ask a question.";

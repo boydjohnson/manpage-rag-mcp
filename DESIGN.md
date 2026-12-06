@@ -11399,6 +11399,11 @@ cross-reference takes when it is written from inside the file it cites.
 
 ### 45.3 The measurement
 
+**§46.5 could not reproduce two rows of the table below.** The two schema
+rows are identical when `1b09586` is probed again; the `tools/list` frame
+and the description counts are not. The figures stand as what was measured
+here and are not a baseline anything later subtracts from.
+
 Host `lebesgue`, Apple M1 Pro, macOS 27.2.1, `arm64`, debug profile, probed
 off a built binary over stdio against an empty index directory — `initialize`,
 `notifications/initialized`, `tools/list`, `resources/templates/list`.
@@ -11513,3 +11518,251 @@ a new doc comment is payload.
   open, found both times by reading a rebase conflict. A check of
   `origin/main`'s highest `## N` costs two lines and would have found it
   before any of the three were written.
+
+## 46. A published tool is paid for by every session that connects, and three of the eight are not needed to ask a question
+
+The caller this server was built for asks what a flag does. Three of its
+eight tools register a manual tree, forget one, and rebuild the index; an
+agent answering a question calls none of them and pays for all three in its
+context window on every connect, because `tools/list` and the `initialize`
+instructions arrive before it has asked anything. `--read-only` withholds
+those three. On this host the two frames together fall from 33,351
+characters to 26,782.
+
+The part worth reading is §46.3, where the second surface — the prose in
+`initialize`, not the schema — is the one that broke twice, and §46.6, where
+the other half of this branch turns out to have been done better by someone
+else and is measured rather than described.
+
+### 46.1 What was driven
+
+Host `lebesgue`, Apple M1 Pro, macOS 27.2.1, `arm64`, debug profile, probed
+off a built binary over stdio against an empty index directory —
+`initialize`, `notifications/initialized`, `tools/list` — which is §45.3's
+probe with a second run that passes `--read-only`.
+
+The branch's figures come from `514ca607c919` — `search_man.build`, no
+`-dirty`, tracking `HEAD`. The commit that carries this section is not that
+one and cannot be: it differs from `514ca60` only in `DESIGN.md` — this
+paragraph, and the two rows of §46.5 that the clean stamp changed. An
+earlier run against an uncommitted tree read `7e899d3ecb88-dirty`; CLAUDE.md's
+rule about the suffix is why it does not appear below.
+
+That is not pedantry, because the stamp is part of `serverInfo.version` and
+so part of what the `initialize` result weighs. All three columns in §46.5
+carry a clean twelve-character id, which is the only reason that row is
+comparable: the `-dirty` run read six characters longer for a reason no
+caller would care about. §46.7 has the general version of this.
+
+Both of §25.9's configurations, `cfg(have_onnx_model)` set and unset, the
+second by moving the two model symlinks aside for the run and putting them
+back. Every figure in §46.5 is **identical** in the two, to the byte, in
+both modes, which is the expected answer and worth one line rather than a
+table: the router and the instructions are built the same way with or
+without an encoder. The `server.rs` suite is 48 tests in each, 47 of them
+`7e899d3`'s; `cargo clippy --workspace --all-targets -- -D warnings` is
+clean in both and `cargo fmt --all --check` is silent.
+
+### 46.2 Removed from the router, not disabled in it
+
+`rmcp`'s `ToolRouter` offers both. `disable_route` keeps the route in the
+map, hidden from `list_all` and refused by `call`; `remove_route` takes it
+out. Both pass the test in §46.3, which names each withheld tool and
+asserts an error, so the test is not the reason to prefer one. The reason is
+what the caller is told: after removal a caller that names
+`reindex_man_pages` hears that there is no such tool, which is true of this
+server, instead of being accepted by a router that refuses it afterwards.
+A refusal invites a retry; "no such tool" does not.
+
+The three names live in one `pub const MUTATING_TOOLS` rather than at the
+call site, because the constructor, the instructions and the test all have
+to agree about which three they are, and §41's lesson was that three places
+holding the same fact is how they come to disagree.
+
+### 46.3 The instructions are the second surface, and they are the one that broke twice
+
+The schema is not the only thing a server sends before being asked
+anything. `initialize` carries 5,859 characters of prose describing the
+tools, and three of its paragraphs were about the three that write. A
+server that withholds a tool and then tells the caller to run it has not
+made the surface smaller; it has made it lying.
+
+None of the three could be fixed by deleting a sentence:
+
+* §42.3 made every tool fail the same way on a cold index, with text asking
+  for a `reindex_man_pages`. A read-only server has to say something else
+  entirely — that the index is empty, that nothing it publishes will fix
+  it, and to stop rather than retry — so the paragraph is a different
+  paragraph, not a shorter one.
+* §39.5 replaced "Every tool takes an optional `environment`", which §38.13
+  had found false, with the five tools that take one and the three that do
+  not. Withhold the three and the count is four, and the sentence about the
+  three that are *about* the environments collapses to a sentence about
+  `list_environments` alone.
+* The `reports` clause sat beside `max_chars` in the bounded-response
+  paragraph. `max_chars` belongs to tools that are still published and
+  `reports` does not, so that one is a split rather than a swap — §46.4.
+
+So `instructions()` takes a `bool` and chooses between pairs, and this is
+the assertion that matters: the read-only instructions name none of
+`MUTATING_TOOLS`, and the default instructions name all three. It has
+caught a regression twice, on rebases onto #24 and onto #28. Both times a
+section landing on main had added a paragraph that mentions a tool that
+writes — §39.5's eight-tool sentence, then §42.3's cold-index paragraph —
+and both times the paragraph was correct for the server it was written for.
+No reviewer reading either diff would have seen it: it is a new paragraph in
+a string constant, and the mode it breaks is not in the diff.
+
+### 46.4 What the default server pays, and why it pays anything
+
+181 characters, and nothing else: `instructions` goes 5,859 → 6,040 and the
+schema is byte-identical. The whole of that is the `reports` clause leaving
+the bounded-response paragraph for one of its own, which then had room to
+say what `register_environment` and `forget_environment` are for and that
+none of the three is needed to ask a question.
+
+That paragraph could have been written as a clause inside the existing one,
+saving the 181 characters in the default mode and costing a conditional
+inside a sentence. It was not, because a paragraph can be appended or not
+and a clause has to be rewritten, and §46.3's two regressions were both
+somebody editing prose that was right in one mode. A whole paragraph is the
+unit the test can check.
+
+### 46.5 The measurement
+
+Baseline `092117a`, this branch's parent, which carries §40 and §45. The
+probe was run against `7e899d3`: #33 is the only commit between them and it
+changes one line of `DESIGN.md`, so the frames are the same bytes and both
+build ids are twelve characters long.
+
+| | base `7e899d3` | branch, default | branch, `--read-only` |
+| --- | --- | --- | --- |
+| tools published | 8 | 8 | **5** |
+| `tools/list` frame | 27,244 | 27,244 | **21,148** |
+| `inputSchema`, compact | 6,325 | 6,325 | **3,801** |
+| `outputSchema`, compact | 18,071 | 18,071 | **15,433** |
+| all `description`s | 16,390 | 16,390 | **12,835** |
+| strings carrying one | 81 | 81 | **63** |
+| `initialize` instructions | 5,859 | 6,040 | **5,391** |
+| `initialize` result | 6,107 | 6,290 | **5,634** |
+| both frames | 33,351 | 33,534 | **26,782** |
+
+The three withheld tools cost 6,093 characters of the default listing —
+`reindex_man_pages` 3,489, `register_environment` 1,342,
+`forget_environment` 1,262 — and the frame falls by 6,096, the extra three
+being the commas that held them. The 18 `description` strings that leave are
+theirs and only theirs, which is the §45.3 check run the other way round:
+there the count had to stay the same because a split is not a deletion, and
+here it has to fall by exactly the three tools' own eighteen because a
+withholding is not a trim.
+
+**§45.3's figures are not used as a baseline here, and do not reproduce.**
+Driven against `1b09586`, the commit that table calls its base, with the
+probe it describes: `inputSchema` is 8,028 and `outputSchema` 20,084, both
+identical to that table, while the `tools/list` frame reads 30,615 against
+its 30,319 and the descriptions 19,714 across 79 strings against its 17,399
+across 71. The two rows that are straight serialisations of the schema agree
+to the byte; the two that a hand-written walker counts do not. Which walker
+is right is not settled, and until it is, the only sound way to use any of
+these numbers is the way §46.6 does — one probe, one run, every column of a
+comparison taken from the same instrument.
+
+### 46.6 The half of this branch that was dropped, and what it cost to find out
+
+This branch carried a second change through four rebases: the split §38.16
+called undesigned, publishing a field's first paragraph and demoting the
+rationale below it to a `//` comment. #27 answered the same complaint,
+landed first as `7e899d3`, and answered it better. Both changes have the
+same parent, `1270204`, so one probe settles it:
+
+| | base `1270204` | §45, as merged | this branch's dropped half |
+| --- | --- | --- | --- |
+| commit | `1270204` | `7e899d3` | `92c9960` |
+| `tools/list` frame | 32,658 | 27,244 | **22,320** |
+| all `description`s | 21,513 | 16,390 | **11,693** |
+| strings carrying one | 81 | 81 | **81** |
+
+Both kept every described string, so by §45.3's own check both were splits
+and not deletions. The difference is the 4,697 characters this branch cut
+and §45 did not, and reading them is what settled it:
+`sections_not_in_index`'s three causes — which §38.11 names as text that has
+to stay — `chunk_uri`'s note that the pages it points at are reachable
+through the tools, `truncated`'s pointer to the `omitted_*` fields,
+`headings_not_found`'s distinction from `truncated`, `score`'s "use the
+order", and the `environment` fields' "echoed rather than resolved". That is
+operational guidance, not provenance. A caller acts on all of it, which is
+the test §38.11 proposed and this branch's version of the split failed.
+
+The branch was reset to `7e899d3` and the old tip kept as the tag
+`superseded-trim-tool-surface`, so the third column above stays checkable.
+
+What it cost was four rebases, one published subtraction that compared two
+different populations — §38.11's count of citing *paragraphs* against this
+branch's count of whole *descriptions* that cite, subtracted from each
+other as though they were the same thing — and a
+section that had claimed §39, §42, §43, §44 and §45 in turn. Nothing in this
+project tells an open branch that someone else is fixing the same numbered
+finding, and §38.16 is a numbered, public complaint that two changes
+answered independently. §45.5 already asks for a check of `origin/main`'s
+highest `## N`; the cheaper and more useful check is of which `§` a landed
+section says it answers.
+
+### 46.7 Not settled
+
+* **The caller cannot ask for the flag, and cannot tell it was used.** It is
+  a command-line flag, so whoever writes the MCP client config decides, and
+  an agent that discovers mid-session that it needs to register an
+  environment can only see that there is no tool for it. Nothing in the
+  instructions says a fuller server exists, because a sentence saying so
+  would be false on a server that was never meant to have one. Whether the
+  read-only instructions should name the flag — so a caller can tell its
+  operator what to change — is a question about who reads them, and §30.9's
+  complaint applies: the one caller this project has measured was not asked.
+* **The 19.7% is arithmetic on characters, not a measured saving.**
+  33,351 → 26,782 is two JSON frames, and characters are not tokens. No
+  agent was run with and without the flag to see whether it answers the same
+  questions more cheaply, or at all — §38.11 priced the schema in characters
+  too, and the whole chain of sections since has never closed that gap.
+* **One list, and nothing makes a new tool join it.** `MUTATING_TOOLS` is
+  three strings. A ninth tool that writes would be published by a read-only
+  server unless its author adds it, and the only thing that would stop them
+  is §46.3's assertion that the listings are exactly eight and exactly five,
+  which fails on *any* new tool and tells the author nothing about which way
+  to decide. A marker on the tool attribute itself — the router has one for
+  `#[tool]` already — would put the fact where the tool is defined, and that
+  was not attempted.
+* **It is not a security boundary and the name invites reading it as one.**
+  `Index::open` is the same call in both modes and opens the sqlite file for
+  writing either way, so `--read-only` is a statement about what this server
+  *publishes*, not about what the process can do to the index. §38.1 had to
+  clone the live index with `cp -Rc` for exactly that reason, and this flag
+  does not help with it. A server that also opened the index read-only would
+  be a different and more useful thing, and would have to answer what
+  `man://index/stats` does when the file cannot be opened at all.
+* **Resources have no mode.** `man://index/stats` and the chunk URIs stay
+  published, which is right — both read — but `list_resources` and
+  `read_resource` do not consult `read_only` at all, so the flag's promise is
+  carried entirely by the tool router. There are no writing resources today;
+  there is also nothing that would notice one.
+* **Three paragraphs are now written twice.** `COLD_INDEX` and
+  `COLD_INDEX_READ_ONLY` say related things in different words, and
+  `ENVIRONMENTS` and `ENVIRONMENTS_READ_ONLY` describe the same four tools
+  with one sentence's difference. Nothing checks that an edit to one reaches
+  the other; §46.3's test only checks which *names* appear. This is §40's
+  duplication objection in prose rather than in numbers, and §45.5 raised
+  the identical one about provenance living in two places. The honest reading
+  is that the project keeps choosing duplication over derivation for text and
+  derivation over duplication for numbers, and has not said why.
+* **A build stamp cannot name the commit that records it.** §20's rule is
+  that a number nobody can attribute is worthless, and §43.1 attributes by
+  stamp. But writing the stamp into `DESIGN.md` changes the tree and so
+  changes the stamp, so the best any section can do is name the commit it
+  measured and say how the recording commit differs — which is what §46.1
+  does and §43.1 does not. Whether that is worth a convention
+  (measure, commit, amend the stamp, accept that the stamped commit is the
+  parent) or worth dropping the stamp for a content hash of the schema
+  itself is unanswered. A hash of the two frames would be attributable and
+  would not move when prose moves.
+* **The figures are one run each,** on a debug binary, and the schema is not
+  a wall clock: the derive produces it deterministically, the two
+  configurations agree to the byte, and §46.1's probe reproduces them.
