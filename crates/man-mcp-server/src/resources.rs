@@ -71,6 +71,21 @@ const PAGE_MIME: &str = "text/markdown";
 const META_MAX_CHARS: &str = "man-rag/max_chars";
 const META_TRUNCATED: &str = "man-rag/truncated";
 const META_OMITTED: &str = "man-rag/omitted_chars";
+/// The three list counts, added with §38.3's fix.
+///
+/// `man-rag/truncated` changed meaning when they arrived, in exactly the way
+/// `SectionOut::truncated` did at §30.5: it used to mean a cut body and now
+/// means this response stops short of the page, body or list. That is the
+/// change worth stating, because §24.3 put this key here so a program could
+/// branch on truncation instead of reading a parenthesis, and until §38.3 it
+/// branched on the wrong thing — `truncated: false, omitted_chars: 0` beside
+/// a 9,881-character read of which 34 characters were body.
+///
+/// `man-rag/omitted_chars` keeps its meaning: characters of *body*. The lists
+/// are counted in entries because that is what a caller asks for again.
+const META_OMITTED_HEADINGS: &str = "man-rag/omitted_headings";
+const META_OMITTED_OTHER_SECTIONS: &str = "man-rag/omitted_other_sections";
+const META_OMITTED_SEE_ALSO: &str = "man-rag/omitted_see_also";
 
 /// The resources that exist without a page being named.
 pub fn fixed_list() -> ListResourcesResult {
@@ -93,16 +108,27 @@ pub fn templates() -> ListResourceTemplatesResult {
     let page = ResourceTemplate::new("man://{section}/{name}", "manual page")
         .with_description(
             "A page's summary and the headings it has, e.g. man://1/tar. \
-             Takes ?max_chars=N for the body budget.",
+             Takes ?max_chars=N, which bounds the body and, separately, the \
+             heading and cross-reference lists beside it; 8,000 by default, \
+             clamped to 200..=40,000.",
         )
         .with_mime_type(PAGE_MIME);
+    // The first example was `man://8/mount/EXIT_STATUS` until §38.12 read it:
+    // macOS's `mount(8)` documents its exit status inside `DESCRIPTION`, so
+    // the URI answered `-32002` and a caller following the one worked example
+    // got a not-found on its first read. It had been copied into DESIGN §7 as
+    // well. `tar(1)` carries a real `EXIT STATUS`, here and in the test
+    // fixture, which is what `published_examples_are_readable` now holds it
+    // to — an example in a published description is a claim about this index
+    // and should be checked like one.
     let heading = ResourceTemplate::new("man://{section}/{name}/{heading}", "page section")
         .with_description(
-            "One section of one page, e.g. man://8/mount/EXIT_STATUS. A space \
+            "One section of one page, e.g. man://1/tar/EXIT_STATUS. A space \
              in a heading becomes an underscore; a literal underscore, \
              percent or question mark is percent-escaped, so `EXPORT_OK` is \
-             man://3pm/NetAddr::IP::Lite/EXPORT%5FOK. Takes ?max_chars=N for \
-             the body budget.",
+             man://3pm/NetAddr::IP::Lite/EXPORT%5FOK. Takes ?max_chars=N \
+             for the body budget; 8,000 by default, clamped to \
+             200..=40,000.",
         )
         .with_mime_type(PAGE_MIME);
     ListResourceTemplatesResult::with_all_items(vec![page, heading])
@@ -170,13 +196,22 @@ pub async fn read(index: &Index, uri: &str) -> Result<ReadResourceResponse, Erro
         return Err(no_such_section(uri, &page));
     }
 
+    // The lists get the second budget `get_man_section` gives them, through
+    // the same function, in the same order (§38.3). Only on the page path:
+    // a heading read renders no lists, so there is no list budget to spend
+    // and nothing to report omitted.
+    let mut page = page;
+    let omitted = match &heading {
+        Some(_) => crate::tools::ListsOmitted::default(),
+        None => crate::tools::fit_lists(&mut page, max_chars),
+    };
     let text = match &heading {
         Some(_) => render_sections(&page),
-        None => render_page(&page),
+        None => render_page(&page, omitted),
     };
     let contents = ResourceContents::text(text, uri)
         .with_mime_type(PAGE_MIME)
-        .with_meta(budget_meta(&page, max_chars));
+        .with_meta(budget_meta(&page, max_chars, omitted));
     Ok(ReadResourceResult::new(vec![contents]).into())
 }
 
@@ -218,22 +253,39 @@ fn bad_query(uri: &str, offender: &str) -> ErrorData {
     )
 }
 
-fn budget_meta(page: &SectionResponse, max_chars: usize) -> MetaObject {
+fn budget_meta(
+    page: &SectionResponse,
+    max_chars: usize,
+    omitted_lists: crate::tools::ListsOmitted,
+) -> MetaObject {
     let omitted: usize = page
         .sections
         .iter()
         .map(|section| section.omitted_chars)
         .sum();
-    // Per section and not page-wide: `SectionResponse` carries no
-    // truncation flag of its own, because the budget is spent on bodies
-    // and a body is what gets cut.
-    let truncated = page.sections.iter().any(|section| section.truncated);
+    let bodies_cut = page.sections.iter().any(|section| section.truncated);
     let mut meta = MetaObject::new();
     meta.0
         .insert(META_MAX_CHARS.to_string(), (max_chars as u64).into());
-    meta.0.insert(META_TRUNCATED.to_string(), truncated.into());
+    // Body or list, the same meaning `SectionOut::truncated` carries.
+    meta.0.insert(
+        META_TRUNCATED.to_string(),
+        (bodies_cut || omitted_lists.any()).into(),
+    );
     meta.0
         .insert(META_OMITTED.to_string(), (omitted as u64).into());
+    meta.0.insert(
+        META_OMITTED_HEADINGS.to_string(),
+        (omitted_lists.available_headings as u64).into(),
+    );
+    meta.0.insert(
+        META_OMITTED_OTHER_SECTIONS.to_string(),
+        (omitted_lists.other_sections as u64).into(),
+    );
+    meta.0.insert(
+        META_OMITTED_SEE_ALSO.to_string(),
+        (omitted_lists.see_also as u64).into(),
+    );
     meta
 }
 
@@ -324,7 +376,11 @@ fn no_such_section(uri: &str, page: &SectionResponse) -> ErrorData {
 }
 
 /// A page without a heading: what it is, and what you could ask for next.
-fn render_page(page: &SectionResponse) -> String {
+///
+/// Each list says when the budget cut it, in the place the reader finds out
+/// — which is §18.5's argument for the prose note, kept beside §38.3's
+/// machine-readable `_meta` keys rather than replaced by them.
+fn render_page(page: &SectionResponse, omitted: crate::tools::ListsOmitted) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     let _ = writeln!(out, "# {}({})", page.page_name, page.section);
@@ -346,6 +402,14 @@ fn render_page(page: &SectionResponse) -> String {
                 man_parser::uri::encode_heading(heading)
             );
         }
+        if omitted.available_headings > 0 {
+            let _ = writeln!(
+                out,
+                "\n*({} more headings omitted: ask again with a larger \
+                 ?max_chars=N)*",
+                omitted.available_headings
+            );
+        }
     }
     if !page.other_sections.is_empty() {
         let _ = writeln!(out, "\n## Also in\n");
@@ -356,6 +420,9 @@ fn render_page(page: &SectionResponse) -> String {
                 section,
                 man_parser::uri::encode_name(&page.page_name)
             );
+        }
+        if omitted.other_sections > 0 {
+            let _ = writeln!(out, "\n*({} more omitted)*", omitted.other_sections);
         }
     }
     if !page.see_also.is_empty() {
@@ -381,6 +448,31 @@ fn render_page(page: &SectionResponse) -> String {
                 reference.target_name, reference.target_section
             );
         }
+        if omitted.see_also > 0 {
+            let _ = writeln!(
+                out,
+                "\n*({} more omitted: `get_see_also` returns them all)*",
+                omitted.see_also
+            );
+        }
+    }
+    // A list the budget emptied entirely prints no heading at all, so say so
+    // once rather than leaving a caller to infer absence from silence —
+    // which is the mistake §26.4 and §38.3 are both about.
+    if page.see_also.is_empty() && omitted.see_also > 0 {
+        let _ = writeln!(
+            out,
+            "\n*({} cross references omitted: `get_see_also` returns them \
+             all)*",
+            omitted.see_also
+        );
+    }
+    if page.available_headings.is_empty() && omitted.available_headings > 0 {
+        let _ = writeln!(
+            out,
+            "\n*({} headings omitted: ask again with a larger ?max_chars=N)*",
+            omitted.available_headings
+        );
     }
     out
 }

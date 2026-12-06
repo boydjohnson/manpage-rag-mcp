@@ -261,19 +261,27 @@ Reading it as a resource returns that exact section, and the URI is worth \
 keeping in your notes because it stays valid. A URI names no environment, \
 so a search confined to one gets no URI at all rather than one that would \
 read this host's page instead; reach those pages through the tools, which \
-take the name. A read is bounded the way `get_man_section` is — 8,000 \
-characters of body by default — and takes the same budget as a URI \
-parameter: `man://1/tar/OPTIONS?max_chars=20000`, clamped to 200..=40,000. \
-A read that was cut short says so in its `_meta`, as `man-rag/truncated` \
-and `man-rag/omitted_chars`, rather than only in the prose it appends. Use \
-the URI when the exact section is what you want, and the tool when you want \
-several headings in one call.
+take the name. A read is bounded the way `get_man_section` is, in both \
+halves: 8,000 characters of body by default, and a second budget of the \
+same size over the heading and cross-reference lists beside it. The budget \
+is a URI parameter — `man://1/tar/OPTIONS?max_chars=20000`, clamped to \
+200..=40,000. A read that was cut short says so in its `_meta`: \
+`man-rag/truncated` for either half, `man-rag/omitted_chars` for the body, \
+and `man-rag/omitted_headings`, `man-rag/omitted_other_sections` and \
+`man-rag/omitted_see_also` for the lists — not only in the prose it \
+appends. Use the URI when the exact section is what you want, and the tool \
+when you want several headings in one call.
 
-Every tool takes an optional `environment`. Omitted, it means this host's \
-own manual, which is almost always what you want. `list_environments` shows \
-the others: each toolchain on the PATH has its own, and a manual tree copied \
-from another machine can be registered as one, so `node(1)` from a container \
-is never confused with `node(1)` here.
+The five tools that answer from a manual — `search_man`, \
+`get_man_section`, `lookup_flag`, `get_see_also` and `reindex_man_pages` — \
+each take an optional `environment`. Omitted, it means this host's own \
+manual, which is almost always what you want. The three that are *about* \
+the environments do not take one: `list_environments` takes no arguments at \
+all and returns every manual, `register_environment` takes `name` and \
+`roots`, `forget_environment` takes `name`. `list_environments` shows the \
+others: each toolchain on the PATH has its own, and a manual tree copied \
+from another machine can be registered as one, so `node(1)` from a \
+container is never confused with `node(1)` here.
 
 Responses are bounded and say when a bound bit: `truncated`, \
 `omitted_chars`, `omitted_matches`, `omitted_headings`, `omitted_see_also` \
@@ -286,13 +294,21 @@ pages, embedding passages, building the vector index — so each of its \
 progress notifications names the phase it belongs to and counts in that \
 phase's own unit, and `reports` is per phase.
 
-An empty answer says whether your filter or your words were the reason. A \
-`sections` or `section` value naming a section no page here is in comes \
-back in `sections_not_in_index`, and a `headings` value the page does not \
-have comes back in `headings_not_found` — so an empty hit list or \
+An empty answer usually says whether your filter or your words were the \
+reason. A `sections` or `section` value naming a section no page here is in \
+comes back in `sections_not_in_index`, and a `headings` value the page does \
+not have comes back in `headings_not_found` — so an empty hit list or \
 `page_found: false` with both of those empty means the query is the thing \
-to change, not the filter. Heading matching is tolerant of spelling, so \
-`exit codes` finds `EXIT STATUS` and is not reported as missing.
+to change, not the filter. Two cases this does not cover, so do not read \
+them as a bad query: a `sections` list where one value matches and another \
+matches nothing is narrowed silently, and a `headings` value on \
+`search_man` that occurs nowhere in the index is not reported at all. \
+`get_man_section` does report an unmatched heading. Heading matching folds \
+the common synonyms rather than tolerating misspellings: `exit codes` finds \
+`EXIT STATUS` and `command line options` finds `OPTIONS`, but `flags` and \
+`OPTIONSS` find nothing and come back in `headings_not_found`. When a \
+heading matters, take its spelling from `available_headings` or from a \
+search hit's `heading`, both of which are exact.
 
 `search_man`, `get_man_section`, `lookup_flag` and `get_see_also` each \
 carry `build`, the commit this server was built from, and `environment`, \
