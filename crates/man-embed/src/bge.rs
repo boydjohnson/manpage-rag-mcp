@@ -33,15 +33,34 @@ pub struct BgeSmall {
 impl BgeSmall {
     /// Load the encoder, reading the tokenizer from `tokenizer.json` beside
     /// the ONNX file the build generated from.
+    ///
+    /// For a caller that has the file at hand when it runs: a test, an
+    /// example, or a sweep pointed at a checkout. An installed binary has no
+    /// checkout to point at, and wants [`Self::from_bytes`].
     pub fn new(tokenizer_json: &std::path::Path) -> Result<Self> {
         let tokenizer = Tokenizer::from_file(tokenizer_json)
             .map_err(|error| Error::Tokenize(error.to_string()))?;
-        let device = Device::default();
-        Ok(Self {
+        Ok(Self::with_tokenizer(tokenizer))
+    }
+
+    /// Load the encoder from a `tokenizer.json` already in memory.
+    ///
+    /// For the same file compiled in with `include_bytes!`, which is how
+    /// [`crate::open_semantic`] loads it: the weights are already in the
+    /// binary, and a tokenizer read from a build-time path at startup is the
+    /// one piece that could go missing after the build.
+    pub fn from_bytes(tokenizer_json: &[u8]) -> Result<Self> {
+        let tokenizer = Tokenizer::from_bytes(tokenizer_json)
+            .map_err(|error| Error::Tokenize(error.to_string()))?;
+        Ok(Self::with_tokenizer(tokenizer))
+    }
+
+    fn with_tokenizer(tokenizer: Tokenizer) -> Self {
+        Self {
             model: Model::default(),
             tokenizer,
-            device,
-        })
+            device: Device::default(),
+        }
     }
 
     /// Encode a buffer, returning one unit-length vector per input, in the

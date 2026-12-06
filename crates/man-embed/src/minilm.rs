@@ -50,9 +50,24 @@ pub struct MiniLmCrossEncoder {
 impl MiniLmCrossEncoder {
     /// Load the reranker, reading the tokenizer from `tokenizer.json` beside
     /// the ONNX file the build generated from.
+    ///
+    /// For a caller that has the file at hand when it runs; an installed
+    /// binary wants [`Self::from_bytes`], as [`crate::BgeSmall::new`] says.
     pub fn new(tokenizer_json: &std::path::Path) -> Result<Self> {
-        let mut tokenizer = Tokenizer::from_file(tokenizer_json)
+        let tokenizer = Tokenizer::from_file(tokenizer_json)
             .map_err(|error| Error::Tokenize(error.to_string()))?;
+        Self::with_tokenizer(tokenizer)
+    }
+
+    /// Load the reranker from a `tokenizer.json` already in memory, as
+    /// [`crate::open_reranker`] does with `include_bytes!`.
+    pub fn from_bytes(tokenizer_json: &[u8]) -> Result<Self> {
+        let tokenizer = Tokenizer::from_bytes(tokenizer_json)
+            .map_err(|error| Error::Tokenize(error.to_string()))?;
+        Self::with_tokenizer(tokenizer)
+    }
+
+    fn with_tokenizer(mut tokenizer: Tokenizer) -> Result<Self> {
         // `LongestFirst` truncates whichever of the two is longer, which on
         // this corpus is always the passage. Truncating the query instead
         // would change the question being asked, and a reranker that
