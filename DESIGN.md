@@ -15031,16 +15031,47 @@ workspace. The quiet one: `crates/manpage-embed/models/` has no weights,
 `have_onnx_model` and `have_rerank_model` go unset, and seventeen tests stop
 existing while the suite stays green.
 
-That is §56.6's ladder — 345 with weights, 328 without — happening on a
-developer machine, reported as success. It was caught only because the glob
-failed first. With an explicit member list there would have been no loud
-failure at all.
+That is §56.6's ladder — 345 with weights, 328 without on the tree where
+those were counted — happening on a developer machine, reported as success.
+It was caught only because the glob failed first. With an explicit member
+list there would have been no loud failure at all.
+
+Both rungs have since been measured rather than derived. #46's no-weights job
+reported 660, two halves of 330, decomposing as 23 + 6 + 9 + 2 + 100 + 60 + 2
++ 49 + 64 + 15 — the new 2 being `manpage-mcp-server`'s lib — which confirms
+the 328 arithmetic on the tree it was taken from. The same job settles the
+suite-count question too: it runs both invocations for an identical total, so
+`--all-targets`'s 27 targets and plain `cargo test`'s 17 differ by fourteen
+example targets reporting nothing against four doc-test targets, and not by
+anything that runs. One caution if this ladder is cited again: cite the rungs,
+not the jobs. The `with-weights` job runs `cargo test -p manpage-embed
+--tests` and not the workspace, so no job produces a with-weights workspace
+total at all.
 
 The script cannot help with this: the symlinks are gitignored, so they are
 invisible to a pass over tracked files, and their targets are correct. The
-only defence is the count. §53's job checks it in CI; `cargo test -p
-manpage-embed --test embed -- --list` is the same check by hand, and 7 and 9
-are the numbers that mean the weights are where `build.rs` looks.
+only defence is the count. `cargo test -p manpage-embed --test embed --
+--list` is that check by hand, and 7 and 9 are the numbers that mean the
+weights are where `build.rs` looks.
+
+**This cannot reach `main`, and the first draft of this subsection implied it
+could.** §53's two guard steps assert the invariant in both directions off
+one command: the no-weights job fails if either suite reports a test, the
+`with-weights` job fails if either reports none. A pushed branch whose
+weights are at the pre-rename path fails the second one. So the defect is a
+developer-machine defect and that is the whole of it — a smaller claim than
+"silent test loss" and the true one.
+
+The correction is worth more than the finding. The guard's own comment gives
+the reason in nearly the words two sessions reached independently — an empty
+suite and a passing suite are indistinguishable in a green check — and it
+declines the tempting fix, using `-eq 0` rather than `-ne 7` and `-ne 9`,
+citing §49.9.4 on pinned counts failing on growth instead of on a mistake. It
+also explains why the local command cannot be made equivalent: what needs
+asserting is that a suite the `cfg` deleted was *meant* to be there, and the
+surviving code cannot know that. CI knows because the weights arrive by
+script and their absence is therefore a fact about the job, not about the
+checkout.
 
 The same branch then produced a third instance with nothing to do with the
 rename, which is what makes the shape worth naming. Its merge was committed
