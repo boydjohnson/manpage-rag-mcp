@@ -29,10 +29,26 @@ pub use index::Index;
 /// exhaustive — see [`ManServer::complete`].
 const COMPLETION_LIMIT: usize = 50;
 
+/// The three tools that can change the index, and so the three a read-only
+/// server withholds.
+///
+/// Every tool is published to every client, and a published tool is paid
+/// for in the context window of every session that connects whether or not
+/// it is ever called. DESIGN.md §38 priced these three at 5,138 characters
+/// of `tools/list`, about a quarter of what is left once the schemas are
+/// trimmed of their rationale, and
+/// an agent answering questions about flags calls none of them.
+pub const MUTATING_TOOLS: [&str; 3] = [
+    "register_environment",
+    "forget_environment",
+    "reindex_man_pages",
+];
+
 #[derive(Clone)]
 pub struct ManServer {
     index: Index,
     tool_router: ToolRouter<Self>,
+    read_only: bool,
 }
 
 impl ManServer {
@@ -40,11 +56,47 @@ impl ManServer {
         Self {
             index,
             tool_router: Self::tool_router(),
+            read_only: false,
+        }
+    }
+
+    /// A server that publishes only the tools that read.
+    ///
+    /// [`MUTATING_TOOLS`] are removed from the router outright rather than
+    /// hidden, so a caller that asks for one by name is told there is no
+    /// such tool instead of being refused by it. The mode is fixed when the
+    /// process starts: a server cannot gain the tools back, and a client
+    /// that listed once does not have to list again.
+    pub fn read_only(index: Index) -> Self {
+        let mut tool_router = Self::tool_router();
+        for name in MUTATING_TOOLS {
+            tool_router.remove_route(name);
+        }
+        Self {
+            index,
+            tool_router,
+            read_only: true,
         }
     }
 
     pub fn index(&self) -> &Index {
         &self.index
+    }
+
+    /// Whether this server withholds [`MUTATING_TOOLS`].
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// What `initialize` says about this server, which depends on what it
+    /// publishes: instructions that name a tool the caller cannot see are
+    /// worse than no instructions, because the caller tries anyway.
+    fn instructions(&self) -> String {
+        if self.read_only {
+            INSTRUCTIONS.to_string()
+        } else {
+            format!("{INSTRUCTIONS}\n\n{MUTATING_INSTRUCTIONS}")
+        }
     }
 }
 
@@ -70,7 +122,7 @@ impl ServerHandler for ManServer {
             // this is the protocol-correct copy and not the useful one.
             concat!(env!("CARGO_PKG_VERSION"), "+", env!("MAN_RAG_BUILD")),
         ))
-        .with_instructions(INSTRUCTIONS.to_string())
+        .with_instructions(self.instructions())
     }
 
     async fn list_resources(
@@ -295,11 +347,7 @@ Responses are bounded and say when a bound bit: `truncated`, \
 and `may_have_more` mean there is more to ask for, not that something went \
 wrong. `get_man_section` and `lookup_flag` take `max_chars` and echo the \
 value they applied, so a clamp is visible in the response rather than only \
-by diffing two; `reindex_man_pages` takes `reports` and echoes it the same \
-way. A reindex is three phases costing very different amounts — parsing \
-pages, embedding passages, building the vector index — so each of its \
-progress notifications names the phase it belongs to and counts in that \
-phase's own unit, and `reports` is per phase.
+by diffing two.
 
 An empty answer usually says whether your filter or your words were the \
 reason. A `sections` or `section` value naming a section no page here is in \
@@ -336,3 +384,18 @@ the same reason: results from the two are not comparable. \
 `man://index/stats` carries the same two fields from the same derivation, \
 and adds `retrieval: \"none\"` for an index with nothing in it, which is \
 the one state a search cannot report because it fails first.";
+
+/// The paragraph that goes with [`MUTATING_TOOLS`], appended when they are
+/// published.
+///
+/// Kept apart from [`INSTRUCTIONS`] rather than written as a condition
+/// inside it: a read-only server should not spend its initialize response
+/// describing three tools that are not in its listing.
+const MUTATING_INSTRUCTIONS: &str = "\
+`reindex_man_pages` rebuilds the index and takes `reports`, which it echoes \
+the way `get_man_section` echoes `max_chars`. A reindex is three phases \
+costing very different amounts — parsing pages, embedding passages, \
+building the vector index — so each of its progress notifications names the \
+phase it belongs to and counts in that phase's own unit, and `reports` is \
+per phase. `register_environment` and `forget_environment` add and drop \
+manual trees. None of the three is needed to ask a question.";

@@ -98,6 +98,15 @@ struct Served {
 
 impl Served {
     async fn new() -> anyhow::Result<Self> {
+        Self::serving(false).await
+    }
+
+    /// The same index, served by a `--read-only` server.
+    async fn read_only() -> anyhow::Result<Self> {
+        Self::serving(true).await
+    }
+
+    async fn serving(read_only: bool) -> anyhow::Result<Self> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().join("man");
         std::fs::create_dir_all(root.join("man1"))?;
@@ -120,7 +129,12 @@ impl Served {
         // exists waits for a request that nothing will ever send — the two
         // halves have to be in flight at once.
         tokio::spawn(async move {
-            match ManServer::new(index).serve(server_io).await {
+            let server = if read_only {
+                ManServer::read_only(index)
+            } else {
+                ManServer::new(index)
+            };
+            match server.serve(server_io).await {
                 Ok(server) => {
                     let _ = server.waiting().await;
                 }
@@ -3239,5 +3253,73 @@ async fn the_published_schemas_do_not_carry_the_design_record() -> anyhow::Resul
         "tools/list is {on_the_wire} characters, over the {SCHEMA_BUDGET} budget"
     );
 
+    Ok(())
+}
+
+/// `--read-only` withholds the three tools that can change the index.
+///
+/// The surface is not free: every published tool is paid for in the context
+/// window of every session that connects, called or not. An agent asking
+/// what a flag does calls none of these three, and DESIGN §38 priced them
+/// at a quarter of what `tools/list` costs once the schemas are trimmed
+/// of their rationale.
+///
+/// Removed from the router rather than hidden, so the three are not merely
+/// unlisted — a caller that names one is told there is no such tool, which
+/// is true of this server, instead of being accepted and refused.
+#[tokio::test]
+async fn a_read_only_server_withholds_the_tools_that_write() -> anyhow::Result<()> {
+    let served = Served::read_only().await?;
+    let tools = served.client.list_all_tools().await?;
+
+    let mut names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "get_man_section",
+            "get_see_also",
+            "list_environments",
+            "lookup_flag",
+            "search_man",
+        ],
+        "the read-only listing is not the five tools that read"
+    );
+
+    // `list_environments` stays. The flag's promise is that nothing is
+    // written, and listing the environments writes nothing — withholding a
+    // read would make the name a lie, and the instructions point at it.
+    assert!(
+        names.contains(&"list_environments"),
+        "a read was withheld by a flag that only promises not to write"
+    );
+
+    // Named, not merely absent from the listing. No arguments that would
+    // start work are sent: the point is that the route is gone before any
+    // of this tool's own code runs.
+    for withheld in man_mcp_server::MUTATING_TOOLS {
+        let refused = served
+            .client
+            .call_tool(CallToolRequestParams::new(withheld))
+            .await;
+        assert!(
+            refused.is_err(),
+            "{withheld} answered a read-only server: {refused:?}"
+        );
+    }
+
+    // And the instructions do not describe what the caller cannot reach.
+    let info = served.client.peer_info().expect("the server sent its info");
+    let instructions = info.instructions.as_deref().unwrap_or_default();
+    for withheld in man_mcp_server::MUTATING_TOOLS {
+        assert!(
+            !instructions.contains(withheld),
+            "the read-only instructions still name {withheld}: {instructions:?}"
+        );
+    }
+    assert!(
+        instructions.contains("search_man"),
+        "the read-only instructions lost the tool to start with: {instructions:?}"
+    );
     Ok(())
 }
