@@ -136,7 +136,7 @@ pub fn open_reranker() -> Result<Option<Box<dyn man_index::rerank::Reranker>>> {
 /// `Ok(None)` is not a failure: a build made without the ONNX export has no
 /// model compiled in (see `models/README.md`), and an index served by its
 /// lexical half alone still answers — worse, measurably so, but it answers,
-/// and the alternative is a server that refuses to start. §10.5's numbers
+/// and the alternative is a server that refuses to start. §10.1's numbers
 /// are the lexical column of the labelled set.
 ///
 /// The tokenizer is compiled in, beside the weights, so the binary carries
