@@ -14502,18 +14502,50 @@ else about it is edited.)
   this bullet did.
 
   **The refinement that does survive is about the environment, not the
-  doc-test.** `345 attributes = 345 passing` holds only on a checkout with
-  the weights present. `crates/man-embed/tests/embed.rs` and
-  `crates/man-embed/tests/store.rs` open with `#![cfg(have_onnx_model)]`
-  and carry 7 and 9 test attributes, so on the no-weights checkout `ci.yml`
-  describes, 16 of the 345 do not compile and the equality breaks by 16 —
-  arithmetic from the attribute counts, not a run, since this machine has
-  the weights. That is the same shape as the scope table above: a control
-  whose validity depends on a property of the environment it runs in, with
-  nothing in the command to say which environment that was. §53's job
-  exists because that property is invisible from the command line, and it
-  is why the two figures a reader should compare are always a count and the
-  tree it was counted on.
+  doc-test.** `345 attributes = 345 passing` holds only where *both* sets
+  of weights are present, and there are three states rather than two. This
+  bullet first said the no-weights figure was 329, subtracting the 16
+  attributes in `tests/embed.rs` and `tests/store.rs`, which open with
+  `#![cfg(have_onnx_model)]`. The peer found a seventeenth: `src/minilm.rs`
+  carries one test attribute and `mod minilm` sits behind
+  `#[cfg(have_rerank_model)]` at `src/lib.rs:90`, so the whole module and
+  its test vanish with the reranker. Verified here — `minilm.rs` 1,
+  `passage.rs` 15, `pool.rs` 4, `store.rs` 4, which is the 24 this machine
+  reports for that lib.
+
+  | checkout | gates set | attributes that compile |
+  | --- | --- | --- |
+  | `ci.yml`'s `test` job | neither | **328** |
+  | `ci.yml`'s `with-weights` job | `have_onnx_model` only | **344** |
+  | a developer machine | both | **345** |
+
+  328 + 16 = 344, + 1 = 345. The middle row is not an invention: the job
+  runs `./scripts/fetch-models.sh encoder` and deliberately does not fetch
+  the 86 MiB reranker, which `ci.yml` records as §53.6's doing. So even the
+  job whose name says it has the weights is one test short of this file's
+  345, and nothing in `cargo test --workspace --all-targets` says which of
+  the three rows it is standing in.
+
+  The 328 is now measured rather than derived, which the rule above asked
+  for and this bullet could not supply: the peer read it off a green CI run
+  whose no-weights job reports 656, the suite run twice — `--lib --bins
+  --tests` and then `--all-targets` — each half summing to 328 as
+  23 + 6 + 9 + 2 + 100 + 60 + 49 + 64 + 15. Recording it as arithmetic was
+  the honest call at the time; the run existed and neither of us had read it.
+
+  And the seventeenth attribute is not an arbitrary off-by-one. It is
+  §53.6's finding — the `have_rerank_model` gate being coarser than the
+  test it guards — reappearing as a discrepancy in someone else's
+  arithmetic four sections later. The gate too coarse to describe is the
+  one too easy to forget when counting.
+
+  Which gives the three instances one shape. **Scope** decides (the
+  directory), **environment** decides (which of 254 MiB of weights are on
+  disk), and **invocation** decides (`--all-targets` versus plain
+  `cargo test`). Three properties that change the answer, none of which
+  appears in the command that produced it. That is one finding with three
+  instances, not three findings, and it is why the pair a reader should be
+  given is always a count *and* the tree it was counted on.
 
 * **This is still the only audit of its kind.** The question "which published
   names does no test name?" was asked once, about one `_meta` map, because a
