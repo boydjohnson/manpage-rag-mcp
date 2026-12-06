@@ -11964,3 +11964,168 @@ half-written — is not obviously better than one that cannot happen.
   it there. On this host the 190-byte pooling config is beside the weights as
   `pooling_config.json` instead, so the content is kept and the path both
   documents name does not exist.
+
+## 48. The weights were the one input with no provenance, and a release is the first thing that makes that matter
+
+### 48.1 What was driven
+
+§47 decided that the weights are compiled in and the binary is what ships,
+and §47.8 listed five things that decision needed and did not have. This
+section closes four of them and measures the fifth.
+
+The starting point was a question with an obvious answer that turned out to
+be wrong twice over: what revision are the weights we have? `models/README.md`
+fetched them from `resolve/main`, so the honest answer was "whatever Hugging
+Face served on the morning somebody ran that loop", and nothing anywhere
+recorded which morning that was. Every number in this file — §9.4's 3.3e-07
+agreement across backends, §10's recall@6 and MRR@6, §31.3's padding ratio —
+was measured against bytes with no identity.
+
+### 48.2 The pins, and what they are pinned to
+
+| | encoder | reranker |
+| --- | --- | --- |
+| repository | `BAAI/bge-small-en-v1.5` | `cross-encoder/ms-marco-MiniLM-L6-v2` |
+| revision | `5c38ec7c405ec4b44b94cc5a9bb96e735b38267a` | `233902d25c440f23af6f7d6e94d2946bac0bee0a` |
+| licence | MIT | Apache-2.0 |
+| last modified upstream | 2024-02-22 | 2026-08-09 |
+
+Two things fell out of resolving those.
+
+**The reranker's repository has been renamed.** It is
+`cross-encoder/ms-marco-MiniLM-L6-v2` now — no hyphen before the 6 — and the
+name in `models/README.md` has been redirecting rather than resolving. The
+API returns `307` for the old one, `curl -fL` follows it, and so nobody saw
+it. `build.rs` still names the local directory with the hyphen, so the two
+spellings now differ deliberately and the script says so.
+
+**Neither repository ships a LICENSE file.** Both declare a licence in the
+model card's metadata and nowhere else, so the attribution a release carries
+has to quote the declaration rather than include a file. `scripts/release-notice.txt` does
+that, names the revision, and gives the digest of the weights actually
+embedded.
+
+### 48.3 Every byte checked against the bytes the measurements used
+
+The pin is worth nothing if it does not name what is already on disk. For the
+four files Hugging Face stores in git, the API's `oid` is the git blob id and
+`git hash-object` computes the same thing locally; for the two LFS files it is
+`lfs.oid`, a sha256, which `shasum` matches. All seven agreed:
+
+| file | | |
+| --- | --- | --- |
+| bge `model.onnx` | 133,093,490 | sha256 `828e1496…cf35` |
+| bge `tokenizer.json` | 711,396 | sha256 `d241a60d…5c66` |
+| bge `config.json` | 743 | blob `3992bf89…` |
+| bge `1_Pooling/config.json` | 190 | blob `1da070f0…` |
+| reranker `model.onnx` | 91,011,230 | sha256 `5d3e70fd…4d4a` |
+| reranker `tokenizer.json` | 711,396 | sha256 `d241a60d…5c66` |
+| reranker `config.json` | 794 | blob `88bc4f74…` |
+
+So the weights on this host are the pinned weights, and every measurement in
+this file retroactively acquires a revision it was made against. That was the
+cheap outcome and the one worth having.
+
+It also corroborates §44.6 from upstream rather than from a local copy: the
+two `tokenizer.json` files have the same sha256, `d241a60d…5c66`. §44.6
+inferred they were identical from an md5 of two files on one machine and
+reasoned that both models are BERT WordPiece over the same vocabulary. They
+are identical in the repositories they come from.
+
+### 48.4 The script is the single copy
+
+`scripts/fetch-models.sh` holds the revisions and the digests, verifies what
+it downloads, re-downloads nothing already correct, and takes `--check` to
+verify without fetching. `models/README.md` now invokes it instead of
+carrying its own `curl` loop, and `release.yml` invokes the same script.
+
+That is deliberate against §46.7's complaint that this project "keeps
+choosing duplication over derivation for text and derivation over duplication
+for numbers, and has not said why". These *are* numbers — seven digests and
+two revisions — and a second copy of them in a README is a second copy that
+can go stale silently. The README used to be that copy, and it had two
+defects in it: the `basename` collision §47's predecessor documented, and the
+unpinned `resolve/main` nobody had noticed at all.
+
+The first `--check` run found a sixth defect, and it is the one this project
+had been told about twice. CLAUDE.md says to keep `1_Pooling/config.json`
+beside the model weights even though no code reads it, and `models/README.md`
+fetches it there and explains why it matters — it is the file that says this
+model pools on `[CLS]` and not on the token mean. On this host it was beside
+the weights as `pooling_config.json`: the content kept, the path both
+documents name absent. Two documents asserted it and nothing checked it;
+`--check` now does, and reported `MISSING` on its first run.
+
+### 48.5 What a release builds, and the backend question §47.8 left open
+
+Four targets, two of each kind, and the backend choice is settled by §9.4
+making it a question about speed rather than correctness — every backend
+agrees to within 3.3e-07:
+
+| target | runner | backend |
+| --- | --- | --- |
+| `aarch64-apple-darwin` | `macos-14` | `metal` |
+| `x86_64-apple-darwin` | `macos-13` | `metal` |
+| `x86_64-unknown-linux-gnu` | `ubuntu-24.04` | `flex` |
+| `aarch64-unknown-linux-gnu` | `ubuntu-24.04-arm` | `flex` |
+
+macOS gets `metal` because it is native and because every binary measured in
+this file used it. Linux gets `flex`, the portable CPU backend, and does not
+get a GPU one — not because CPU is better but because `man-embed/Cargo.toml`
+says of `wgpu` and `vulkan` that they "are not known to initialize on any
+device", and CI proves only that they compile and link there. Shipping a
+backend on that evidence would be shipping a server that might not start. A
+Linux GPU asset is waiting on a device, not on this file.
+
+The archive carries the binary, the model `config.json` and
+`1_Pooling/config.json`, `models/README.md`, and the `NOTICE`. The weights
+are inside the binary, so this archive is the only "beside the weights" a
+user ever sees, which is where CLAUDE.md's rule now lives for anyone who did
+not clone the repository.
+
+Measured on the `16422c3` binary: 199,099,520 bytes of binary become a
+97,155,214-byte `tar.gz` — 92.7 MiB, 48.8% of what it compresses, because
+f32 weights are high-entropy and gzip cannot do much with them.
+
+### 48.6 It fetches the model, and `ci.yml` says that is deliberately not done
+
+`ci.yml`'s header is explicit: "The measurements that need weights (DESIGN.md
+§9.x, §10.5) are a human's job on a machine that has them; a 127 MiB download
+per run would not make them any more trustworthy. There is deliberately no
+job that fetches the model."
+
+That stays true of CI and does not transfer, and the difference is what the
+download is for. CI's refusal is about measurement. A release is not a
+measurement: the weights are compiled into the artifact, so a release built
+without them is not a slower or less precise release — it is a different and
+worse program, the lexical-only half §10.1 measures. The choice is between
+this job and releases built by hand on one person's laptop, and §20 is the
+argument against the laptop. `release.yml`'s header says this where somebody
+changing it will read it, rather than leaving the two files looking like they
+disagree.
+
+### 48.7 Not settled
+
+* **Nothing has run.** No tag has been pushed, so every line of
+  `release.yml` is unexecuted. The parts checked locally are the script
+  (both modes, against real files), the archive assembly and digest (run
+  by hand on the `16422c3` binary, which is where §48.5's numbers come
+  from), and the YAML parsing. The matrix, the cache, the attestation and
+  the publish job have been read and not run.
+* **`ubuntu-24.04-arm` is an assumption.** It is the hosted arm64 Linux
+  runner label and this repository has never requested one.
+* **`--locked` is new here.** `Cargo.lock` is tracked, so release builds
+  now pin dependencies where no other job in this repository does. That is
+  right for an artifact and means a release can fail on a lock file CI was
+  happy with.
+* **The attestation is unverified.** `attest-build-provenance` is wired for
+  the archive, and nobody has checked that `gh attestation verify` accepts
+  what it produces.
+* **No install path is documented.** The decision was release assets, and
+  `cargo binstall` reads them, but neither the README nor this file tells
+  anybody how to install the server or what to put in an MCP client's
+  config.
+* **The pins will go stale and nothing says so.** A new upstream revision
+  is invisible here; the digests only prove that what was fetched is what
+  was pinned, never that the pin is current. Whether that wants a periodic
+  check or is simply the point of pinning is unanswered.
