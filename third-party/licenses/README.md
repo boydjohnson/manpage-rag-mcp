@@ -2,7 +2,7 @@
 
 `man-mcp-server` compiles model weights into its binary (DESIGN.md §47), so a
 release redistributes somebody else's work and has to carry the permission
-that makes that allowed. §53 is the check; these are the texts it found.
+that makes that allowed. §54 is the check; these are the texts it found.
 
 Neither upstream *model* repository on Hugging Face ships a licence file —
 both declare a licence in their card metadata only, which is why each text
@@ -26,4 +26,4 @@ This project's own licence is not here, because it is not third-party:
 `LICENSE-MIT` and `LICENSE-APACHE` are at the repository root. `LICENSE-MIT`
 is derived from `bge-small-en-v1.5.MIT.txt` in this directory with the
 copyright line replaced, so the two cannot drift apart in their permission
-wording; §53.5 is why, and a test asserts the one-line difference.
+wording; §54.5 is why, and a test asserts the one-line difference.

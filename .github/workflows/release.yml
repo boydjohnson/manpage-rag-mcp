@@ -152,13 +152,13 @@ jobs:
           # The permission that lets this archive exist. The encoder's weights
           # are compiled into the binary, so the archive redistributes
           # somebody else's work and MIT's condition is that the copyright and
-          # permission notices travel with it. DESIGN.md §53; the copy is
+          # permission notices travel with it. DESIGN.md §54; the copy is
           # asserted by `cargo test -p man-embed --test licences`, because a
           # release that drops it is not allowed to be distributed at all.
           mkdir -p "dist/$name/licenses"
           cp -R third-party/licenses/. "dist/$name/licenses/"
           # And this project's own, which Cargo.toml has declared since the
-          # first commit and the repository did not contain until §53.5.
+          # first commit and the repository did not contain until §54.5.
           cp LICENSE-MIT LICENSE-APACHE "dist/$name/"
           sed -e "s|@VERSION@|${GITHUB_REF_NAME:-dev}|" \
               -e "s|@COMMIT@|${GITHUB_SHA}|" \

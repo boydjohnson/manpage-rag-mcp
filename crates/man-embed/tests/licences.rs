@@ -3,7 +3,7 @@
 //! The encoder is compiled into the binary (DESIGN.md §47), so a release
 //! redistributes `BAAI/bge-small-en-v1.5`. MIT allows that and names a
 //! condition: the copyright notice and the permission notice travel with the
-//! copy. §53 is the check that found neither was travelling.
+//! copy. §54 is the check that found neither was travelling.
 //!
 //! Like `weights.rs`, this looks at the source rather than at a runtime,
 //! and for the same reason §47 gives: the interesting configuration is a
@@ -113,7 +113,7 @@ fn the_release_archive_packs_the_licences() {
     );
 }
 
-/// §53.5: `Cargo.toml` declared `MIT OR Apache-2.0` from the first commit and
+/// §54.5: `Cargo.toml` declared `MIT OR Apache-2.0` from the first commit and
 /// the repository held the text of neither for four days and 53 sections.
 ///
 /// The declaration and the files are two places saying one thing, and this is

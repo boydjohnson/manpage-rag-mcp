@@ -3,7 +3,7 @@ man-mcp-server @VERSION@, built from @COMMIT@.
 This binary has model weights compiled into it. They are not this project's
 work and they keep their own licences. The full texts are in licenses/ beside
 this file; what follows says which covers what, and why each text came from
-where it did. DESIGN.md §53 is the check behind it.
+where it did. DESIGN.md §54 is the check behind it.
 
 bge-small-en-v1.5 — the encoder, compiled into this binary
   BAAI/bge-small-en-v1.5
@@ -37,7 +37,7 @@ ms-marco-MiniLM-L6-v2 — the reranker, NOT in this binary
 man-mcp-server's own code is dual licensed, MIT OR Apache-2.0, at your
 option — LICENSE-MIT and LICENSE-APACHE beside this file, Copyright (c) 2026
 Boyd Johnson. Cargo.toml had declared that since the first commit and the
-repository carried the text of neither until DESIGN.md §53.5, which is the
+repository carried the text of neither until DESIGN.md §54.5, which is the
 same defect as the one above and was found by fixing it.
 
 The pinned revisions and digests are in scripts/fetch-models.sh, which

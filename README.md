@@ -168,7 +168,7 @@ the default so a checkout builds anywhere. See DESIGN.md §9.4.
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
 [MIT](LICENSE-MIT) at your option. `Cargo.toml` has declared
 `MIT OR Apache-2.0` since the first commit; the texts arrived with
-DESIGN.md §53, which is the section about noticing that.
+DESIGN.md §54, which is the section about noticing that.
 
 Unless you state otherwise, any contribution you intentionally submit for
 inclusion in this work is dual licensed as above, with no additional terms.
@@ -181,5 +181,5 @@ any binary you share from such a checkout redistributes
 on the condition that its own copyright and permission notices travel with
 the copy. They are in [`third-party/licenses/`](third-party/licenses/), with
 the revision each one covers and where the text came from; release archives
-carry them in `licenses/`. §53 is the check, including the part where this
+carry them in `licenses/`. §54 is the check, including the part where this
 project had asserted the licence without carrying it.
