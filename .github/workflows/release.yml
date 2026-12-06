@@ -157,6 +157,9 @@ jobs:
           # release that drops it is not allowed to be distributed at all.
           mkdir -p "dist/$name/licenses"
           cp -R third-party/licenses/. "dist/$name/licenses/"
+          # And this project's own, which Cargo.toml has declared since the
+          # first commit and the repository did not contain until §53.5.
+          cp LICENSE-MIT LICENSE-APACHE "dist/$name/"
           sed -e "s|@VERSION@|${GITHUB_REF_NAME:-dev}|" \
               -e "s|@COMMIT@|${GITHUB_SHA}|" \
               scripts/release-notice.txt > "dist/$name/NOTICE"

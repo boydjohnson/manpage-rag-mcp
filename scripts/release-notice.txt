@@ -34,10 +34,11 @@ ms-marco-MiniLM-L6-v2 — the reranker, NOT in this binary
   section at all, so the text in licenses/ is the canonical one from
   apache.org rather than an upstream copy.
 
-What this archive does NOT carry: a licence for man-mcp-server's own code.
-Cargo.toml declares `MIT OR Apache-2.0` and the repository contains the text
-of neither. That is recorded in DESIGN.md §53.5 and is not a lookup — it
-needs a copyright holder, which is a decision and not a fact.
+man-mcp-server's own code is dual licensed, MIT OR Apache-2.0, at your
+option — LICENSE-MIT and LICENSE-APACHE beside this file, Copyright (c) 2026
+Boyd Johnson. Cargo.toml had declared that since the first commit and the
+repository carried the text of neither until DESIGN.md §53.5, which is the
+same defect as the one above and was found by fixing it.
 
 The pinned revisions and digests are in scripts/fetch-models.sh, which
 verifies every byte it fetches.

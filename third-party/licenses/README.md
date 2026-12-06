@@ -22,7 +22,8 @@ fetch those weights and a build that links them would ship them. §47.5 and
 today it is prospective. Having it ready is cheaper than discovering the
 question during a release.
 
-What is **not** here: a licence for this project's own code. `Cargo.toml`
-declares `license = "MIT OR Apache-2.0"` and the repository contains no text
-for either, which §53.5 records as the half of this that needs a decision
-rather than a lookup.
+This project's own licence is not here, because it is not third-party:
+`LICENSE-MIT` and `LICENSE-APACHE` are at the repository root. `LICENSE-MIT`
+is derived from `bge-small-en-v1.5.MIT.txt` in this directory with the
+copyright line replaced, so the two cannot drift apart in their permission
+wording; §53.5 is why, and a test asserts the one-line difference.

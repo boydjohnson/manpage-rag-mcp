@@ -13745,6 +13745,11 @@ tests in `crates/man-embed/tests/licences.rs`:
   This is the duplication §46.7 complains the project keeps choosing for
   prose, kept because the NOTICE is what a reader opens first, and pinned so
   the copies cannot disagree about which bytes were shipped.
+* `the_project_ships_the_licences_it_declares` — §53.5's half: the manifest's
+  declaration and the files on disk are two places saying one thing, and this
+  is the assertion that they agree.
+* `the_two_mit_texts_differ_only_in_who_holds_the_copyright` — also §53.5,
+  and the one worth reading for its construction rather than its subject.
 
 Two defects the tests found immediately, which is the argument for having
 written them rather than checking by eye:
@@ -13758,20 +13763,39 @@ written them rather than checking by eye:
   of the four release targets are macOS — the same class of defect as
   §50.6's ref-name slash, found the same way, by running the thing.
 
-### 53.5 The project's own licence is missing, and that is a decision rather than a lookup
+### 53.5 The same defect, one directory up, in this project's own licence
 
-Found while looking for a copyright holder to attribute: `Cargo.toml`
-declares `license = "MIT OR Apache-2.0"`, and the repository contains the
-text of neither, no `authors` field, and no `LICENSE` file at any path. So a
-release would ship a binary under a dual licence it names and does not
-include, which is the identical defect this section just fixed for somebody
-else's work, one directory up.
+Found while looking for a copyright holder to attribute to: `Cargo.toml`
+declares `license = "MIT OR Apache-2.0"`, and the repository contained the
+text of neither, no `authors` field, and no `LICENSE` at any path. It had
+been that way since `01a80b9`, the first commit, four days and fifty-three
+sections earlier. So a release would have shipped a binary under a dual
+licence it names and does not include — the identical defect this section
+had just fixed for somebody else's work, one directory up, discovered only
+because fixing theirs required asking who holds this.
 
-It is left open deliberately. Both of those licences need a copyright
-holder, and a holder is a decision about who owns this work rather than a
-fact to be looked up — inventing one in a legal notice would be worse than
-the gap. §20's rule generalises here: a notice nobody can attribute is worse
-than worthless, because unlike a number it makes a claim.
+The holder was the one part that could not be looked up. §20's rule
+generalises: a notice nobody can attribute is worse than worthless, because
+unlike a number it makes a claim. So it was asked rather than guessed, and
+the answer is Boyd Johnson, 2026 — every commit in the repository is from
+December 2026, so the year is a fact and not a range anybody has to maintain.
+
+`LICENSE-MIT` and `LICENSE-APACHE` are at the root and in the archive.
+`LICENSE-MIT` is *derived* from the upstream copy in `third-party/licenses/`
+rather than retyped, with one line replaced, so the permission wording of the
+licence this project grants cannot drift from the wording of the one it
+passes on. `the_two_mit_texts_differ_only_in_who_holds_the_copyright`
+asserts exactly that, and it is the cheapest true statement available about
+a licence text: not that it is correct, which no test can know, but that it
+is the same text as the one next to it apart from the line that is supposed
+to differ.
+
+`LICENSE-APACHE` is apache.org's canonical text byte for byte — the same
+`cfc7749b` digest as the reranker's copy, which is what a dual-licensed Rust
+project normally ships. Its appendix keeps the `Copyright [yyyy] [name]`
+template unfilled, which is the convention and also the honest option: the
+alternative is editing a licence text, and §53.3's whole finding is that the
+text is the thing that travels.
 
 ### 53.6 Not settled
 

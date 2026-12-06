@@ -17,6 +17,9 @@ const MIT: &str = include_str!("../../../third-party/licenses/bge-small-en-v1.5.
 const APACHE: &str =
     include_str!("../../../third-party/licenses/ms-marco-MiniLM-L6-v2.Apache-2.0.txt");
 const RELEASE_YML: &str = include_str!("../../../.github/workflows/release.yml");
+const OWN_MIT: &str = include_str!("../../../LICENSE-MIT");
+const OWN_APACHE: &str = include_str!("../../../LICENSE-APACHE");
+const WORKSPACE_TOML: &str = include_str!("../../../Cargo.toml");
 const NOTICE: &str = include_str!("../../../scripts/release-notice.txt");
 
 /// The provenance header is this project's prose; everything after the rule
@@ -101,6 +104,67 @@ fn the_release_archive_packs_the_licences() {
             "{file} is not named by the pack step and no whole-directory copy is either"
         );
     }
+    // And this project's own, which are two files at the root rather than a
+    // directory, so nothing covers them by accident.
+    assert!(
+        RELEASE_YML.contains("LICENSE-MIT") && RELEASE_YML.contains("LICENSE-APACHE"),
+        "the pack step does not copy this project's own licences, so the archive \
+         would ship a binary under a dual licence it names and does not include"
+    );
+}
+
+/// §53.5: `Cargo.toml` declared `MIT OR Apache-2.0` from the first commit and
+/// the repository held the text of neither for four days and 53 sections.
+///
+/// The declaration and the files are two places saying one thing, and this is
+/// the assertion that they agree — a manifest that claims a licence the tree
+/// cannot produce is the same defect as a model whose notice was never
+/// carried, which is why it lives in this file and not in a new one.
+#[test]
+fn the_project_ships_the_licences_it_declares() {
+    assert!(
+        WORKSPACE_TOML.contains(r#"license = "MIT OR Apache-2.0""#),
+        "the workspace manifest no longer declares the dual licence these files are"
+    );
+    assert!(
+        OWN_MIT.contains("Copyright (c) 2026 Boyd Johnson"),
+        "LICENSE-MIT has no copyright line, which is the half of MIT that is not \
+         boilerplate and the only half a holder has to decide"
+    );
+    assert!(OWN_MIT.starts_with("MIT License"));
+    assert!(OWN_APACHE.contains("Version 2.0, January 2004"));
+    assert!(
+        OWN_APACHE.contains("APPENDIX: How to apply the Apache License"),
+        "a truncated Apache text is not the Apache text, here as much as upstream"
+    );
+}
+
+/// The two MIT texts in this repository differ in exactly one line.
+///
+/// `LICENSE-MIT` was derived from the upstream copy in
+/// `third-party/licenses/` rather than retyped, so the permission wording
+/// cannot drift between the licence this project grants and the one it
+/// passes on. If somebody edits either body, this is where it surfaces.
+#[test]
+fn the_two_mit_texts_differ_only_in_who_holds_the_copyright() {
+    let upstream = body(MIT, "the MIT text");
+    let differing: Vec<_> = upstream
+        .lines()
+        .zip(OWN_MIT.lines())
+        .filter(|(a, b)| a != b)
+        .collect();
+    assert_eq!(
+        differing.len(),
+        1,
+        "expected one differing line, the copyright; got {differing:?}"
+    );
+    let (theirs, ours) = differing[0];
+    assert!(theirs.starts_with("Copyright (c)") && ours.starts_with("Copyright (c)"));
+    assert_eq!(
+        upstream.lines().count(),
+        OWN_MIT.lines().count(),
+        "one of the two MIT texts has gained or lost a line"
+    );
 }
 
 /// The NOTICE and the licence texts are two places saying one thing, which is
