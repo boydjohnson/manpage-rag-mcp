@@ -14222,6 +14222,19 @@ else about it is edited.)
   renumber rather than as a fix. That reframing came from the rename
   session reading the bullet above; it is better than what this section
   first said and is recorded as theirs.
+* **A sentence that counts itself cannot be corrected, only rewritten.**
+  The bullet below first gave one total for the old key names in this
+  section, and that total included the bullet's own text — so every edit to
+  the sentence changed the number the sentence asserted, and two successive
+  corrections were each wrong by the time they were written. The fix is not
+  a better count: it is counting two things neither of which the counting
+  sentence contains, which is why it now reports full key names and bare
+  prefixes separately. Worth a bullet because §20 is about numbers nobody
+  can attribute and this is a different failure with the same symptom — a
+  number that was correct when measured and false when published, where
+  the act of publishing it is what made it false. The rename session,
+  reading the correction, called it self-reference as a measurement defect,
+  and neither of us has seen it in this file before.
 * **This section's prose quotes the old key names on purpose.** Eleven of
   them are written out in full and four more mention the bare prefix. §57
   is about a state at `bd6a3df`, so those names are history here rather
