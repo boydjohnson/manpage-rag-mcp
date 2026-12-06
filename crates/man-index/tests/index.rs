@@ -234,6 +234,88 @@ impl Fixture {
     fn index_dir(&self) -> PathBuf {
         self._temp.path().join("index")
     }
+
+    /// The hits themselves, for a test about something other than order.
+    fn hits(&self, request: SearchRequest) -> Vec<man_index::query::SearchHit> {
+        self.index.search(&request).expect("search succeeds")
+    }
+}
+
+#[test]
+fn a_flag_query_reports_which_flag_the_chunk_matched_on() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    let hits = fixture.hits(SearchRequest::new("--strip-components"));
+    let hit = hits.first().expect("a hit");
+    assert_eq!(
+        (hit.page_name.as_str(), hit.heading.as_str()),
+        ("tar", "OPTIONS")
+    );
+    // The chunk documents six flags and the hit now says which of them
+    // answered, which is the whole of §52: the retriever knew, and the
+    // boundary used to drop it.
+    let matched = hit.matched_entry.as_ref().expect("an attributed entry");
+    assert!(
+        matched
+            .flags
+            .iter()
+            .any(|flag| flag == "--strip-components"),
+        "{:?}",
+        matched.flags
+    );
+    assert!(
+        matched.term.contains("strip-components"),
+        "{:?}",
+        matched.term
+    );
+    Ok(())
+}
+
+#[test]
+fn an_attributed_entry_carries_every_spelling_it_documents() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    let hits = fixture.hits(SearchRequest::new("--auto-compress"));
+    let matched = hits
+        .first()
+        .expect("a hit")
+        .matched_entry
+        .as_ref()
+        .expect("an attributed entry");
+    // `.It Fl a , Fl Fl auto-compress` is one entry documenting two
+    // spellings, and a caller asking about either should be handed both --
+    // which is what makes this worth passing to `lookup_flag`. Sorted, as
+    // `FlagMatch::flags` is, so the two tools agree about the order they
+    // list one entry's spellings in.
+    assert_eq!(matched.flags, vec!["--auto-compress", "-a"]);
+    Ok(())
+}
+
+#[test]
+fn a_prose_hit_is_attributed_to_no_flag() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    // tar(1)'s DESCRIPTION has no flag entries at all, so a hit on it has
+    // no entry to name. Naming the nearest one would be a guess.
+    let hits = fixture.hits(SearchRequest::new("streaming archive files"));
+    let hit = hits
+        .iter()
+        .find(|hit| hit.page_name == "tar" && hit.heading == "DESCRIPTION")
+        .expect("the DESCRIPTION chunk");
+    assert_eq!(hit.matched_entry, None);
+    Ok(())
+}
+
+#[test]
+fn a_page_named_in_a_query_is_not_attributed_to_one_of_its_flags() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    // The chunk document is the one that carries the page name, so a query
+    // that is only a page name wins on the chunk and not on any entry of
+    // it. Attribution follows the document that actually won.
+    let hits = fixture.hits(SearchRequest::new("gzip"));
+    let hit = hits
+        .iter()
+        .find(|hit| hit.page_name == "gzip" && hit.heading == "NAME")
+        .expect("gzip's NAME chunk");
+    assert_eq!(hit.matched_entry, None);
+    Ok(())
 }
 
 /// A semantic retriever that is confidently wrong about everything.
@@ -309,6 +391,9 @@ impl man_index::semantic::SemanticIndex for Shared {
             .take(limit)
             .map(|chunk_id| man_index::semantic::SemanticHit {
                 chunk_id: chunk_id.clone(),
+                // Junk with no entry behind it, which is also what a
+                // window over prose looks like.
+                entry_id: None,
                 score: 1.0,
             })
             .collect())

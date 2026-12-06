@@ -136,6 +136,67 @@ fn the_tree_count_is_asked_for_and_honoured() -> anyhow::Result<()> {
 }
 
 #[test]
+fn every_hit_names_the_entry_its_vector_was_built_from() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("man");
+    std::fs::create_dir_all(&source)?;
+    let pages = corpus(&source, 20, 3)?;
+
+    // What each chunk is, and which entries it holds, read off the pages
+    // rather than off the store: the store is the thing under test.
+    let mut expected: std::collections::HashMap<String, (String, Vec<String>)> =
+        std::collections::HashMap::new();
+    for page in &pages {
+        for chunk in &page.chunks {
+            expected.insert(
+                chunk.chunk_id.clone(),
+                (
+                    chunk.heading.clone(),
+                    chunk
+                        .flag_entries
+                        .iter()
+                        .map(|entry| entry.entry_id.clone())
+                        .collect(),
+                ),
+            );
+        }
+    }
+
+    let dir = temp.path().join("vectors");
+    let mut store = VectorStore::open(&dir, Cheap)?;
+    store.index_pages(&pages, &mut |_, _| {})?;
+    store.commit()?;
+
+    let hits = store.search(
+        "the 2nd way to change how padded7 reads its input",
+        40,
+        &Confinement::default(),
+    )?;
+    assert!(!hits.is_empty());
+    let mut attributed = 0;
+    for hit in &hits {
+        let (heading, entries) = expected
+            .get(&hit.chunk_id)
+            .unwrap_or_else(|| panic!("a hit for an unknown chunk {}", hit.chunk_id));
+        match hit.entry_id.as_deref() {
+            Some(entry_id) => {
+                assert!(
+                    entries.iter().any(|known| known == entry_id),
+                    "{heading} was attributed to an entry it does not hold: {entry_id}"
+                );
+                attributed += 1;
+            }
+            // `NAME` is prose: windowed, and belonging to no entry.
+            None => assert_eq!(heading, "NAME", "an OPTIONS hit with no entry"),
+        }
+    }
+    // Round-tripped through LMDB and back out of a tree search, which is the
+    // part a unit test on `encode_owner` cannot reach.
+    assert!(attributed > 0, "no hit carried an entry at all");
+    Ok(())
+}
+
+#[test]
 fn the_node_budget_reaches_the_query() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let source = temp.path().join("man");

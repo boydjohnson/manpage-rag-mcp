@@ -230,6 +230,11 @@ impl LexicalIndex {
             document.add_text(f.flags, flag);
             document.add_text(f.entry_flags, flag);
         }
+        // Which entry this is, so a hit can say so. The chunk document
+        // carries no such value, and the absence is the answer there.
+        if let Some(field) = f.entry_id {
+            document.add_text(field, entry.entry_id.clone());
+        }
         self.label(&mut document, environments);
         document
     }
@@ -275,9 +280,24 @@ impl LexicalIndex {
             relaxed = Relax::Nothing;
         }
         let mut out: Vec<Scored> = Vec::with_capacity(wanted);
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // Chunk id to where its hit sits in `out`, rather than a set: a
+        // later document of a chunk already taken is still read for its
+        // attribution, which means going back to the hit it belongs to.
+        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for (score, address) in found {
-            if out.len() == wanted {
+            // Full, and no hit left that this document or any after it
+            // could still attribute: `found` is score-ordered, so a chunk
+            // scoring above this document is past the only window a tie of
+            // its own could appear in. Without the second half of this
+            // condition the loop would stop at `wanted` documents and the
+            // attribution below would never see the tie it exists for;
+            // with it, the extra reads are bounded by one run of equal
+            // scores.
+            if out.len() == wanted
+                && !out
+                    .iter()
+                    .any(|kept| kept.entry_id.is_none() && kept.score.total_cmp(&score).is_eq())
+            {
                 break;
             }
             let document: TantivyDocument = searcher.doc(address)?;
@@ -287,9 +307,45 @@ impl LexicalIndex {
             else {
                 continue;
             };
+            // Which flag entry this document is, where it is one. The only
+            // place the two granularities this index holds are still
+            // distinguishable: one document per chunk and one per flag
+            // entry go into the same ranking, and by the time a hit is a
+            // chunk id the difference is gone.
+            let entry_id = self
+                .fields
+                .entry_id
+                .and_then(|field| document.get_first(field))
+                .and_then(|value| value.as_str())
+                .map(str::to_string);
+
             // Keep each chunk's best-scoring document and drop the rest;
             // `found` is score-ordered, so the first one seen is the best.
-            if !seen.insert(chunk_id.to_string()) {
+            if let Some(&at) = seen.get(chunk_id) {
+                // Except for what the best one could not say. A document
+                // that ties the score and names an entry says which flag
+                // the chunk matched on, and that tie is not an edge case,
+                // it is the flag query: a flag clause is constant-scored
+                // (`FLAG_MENTION`, `FLAG_DEFINITION`) and a chunk's own
+                // document carries every flag its entries do, so
+                // `--strip-components` scores tar(1)'s `OPTIONS` document
+                // and its one matching entry document *exactly* alike —
+                // with the chunk document returned first, being the one
+                // written first. Only a tie is read this way: a document
+                // the chunk's own outscored is not what the chunk matched
+                // on.
+                let kept = &mut out[at];
+                if kept.entry_id.is_none()
+                    && entry_id.is_some()
+                    && kept.score.total_cmp(&score).is_eq()
+                {
+                    kept.entry_id = entry_id;
+                }
+                continue;
+            }
+            // Full, so this chunk is not being taken — the loop is only
+            // still here to attribute the ones that were.
+            if out.len() == wanted {
                 continue;
             }
             let mut flags: Vec<String> = document
@@ -297,10 +353,12 @@ impl LexicalIndex {
                 .filter_map(|value| value.as_str().map(str::to_string))
                 .collect();
             flags.truncate(MAX_HIT_FLAGS);
+            seen.insert(chunk_id.to_string(), out.len());
             out.push(Scored {
                 chunk_id: chunk_id.to_string(),
                 score,
                 flags,
+                entry_id,
             });
         }
         Ok(Found { hits: out, relaxed })
@@ -661,6 +719,11 @@ pub struct Scored {
     pub chunk_id: String,
     pub score: f32,
     pub flags: Vec<String>,
+    /// The flag entry whose document won this chunk, when one did.
+    ///
+    /// `None` when the chunk's own document outscored every entry of it,
+    /// and on an index whose schema predates the field.
+    pub entry_id: Option<String>,
 }
 
 /// Split a user query into free text and exact flag tokens.

@@ -460,6 +460,36 @@ pub struct SearchHitOut {
     // does not look at whether the name would have resolved here anyway.
     pub chunk_uri: Option<String>,
     pub snippet: String,
+    /// Which flag this chunk matched on, when it matched on one of them
+    /// rather than on the chunk as a whole.
+    ///
+    /// A hit is a whole section, and a section such as `tar(1)`'s `OPTIONS`
+    /// documents 127 flags. Both halves of the retriever work one flag at a
+    /// time underneath — a vector per flag, a lexical document per flag —
+    /// so the one that answered is known, and this is it. Use it to tell a
+    /// hit that matched *because of* `-R` from the same section matching on
+    /// something else in it entirely, and pass its `flags` to `lookup_flag`
+    /// for the entry's own text.
+    ///
+    /// Null when the chunk's own prose matched — a `DESCRIPTION`, a page
+    /// name, a section documenting no flags — and on an index built before
+    /// the server recorded this, which answers exactly as it did before.
+    pub matched_flag: Option<MatchedFlagOut>,
+}
+
+/// The one flag a search hit matched on, where it matched on one.
+//
+// No rustdoc link to the field this hangs off, and no citation: this
+// paragraph *is* the published description (§45), and
+// `no_published_description_carries_this_files_provenance` is the test that
+// holds the line.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MatchedFlagOut {
+    /// The term line as the page wrote it, e.g. `-R, -r`.
+    pub term: String,
+    /// Every spelling this entry documents, so `-r` and `--recursive` come
+    /// back together whichever of them the query used.
+    pub flags: Vec<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -1088,6 +1118,14 @@ impl ManServer {
                     score: hit.score,
                     chunk_uri: confined.is_none().then_some(hit.chunk_uri),
                     snippet: hit.snippet,
+                    // The entry id is deliberately not published: it is an
+                    // id in no URI and no other tool's argument, so a
+                    // caller could do nothing with it but quote it back.
+                    // The flags are the handle `lookup_flag` takes.
+                    matched_flag: hit.matched_entry.map(|matched| MatchedFlagOut {
+                        term: matched.term,
+                        flags: matched.flags,
+                    }),
                 })
                 .collect(),
             sections_not_in_index,

@@ -1408,6 +1408,22 @@ impl ManIndex {
             semantic_hits.iter().map(|hit| (&hit.chunk_id, hit.score)),
         )?;
 
+        // Which entry won each chunk, in each list, before fusion flattens
+        // the two into one ranking of chunk ids. Both retrievers return at
+        // most one hit per chunk — each keeps its best-scoring document or
+        // vector and drops the rest — so the position in the list is the
+        // rank of the entry recorded beside it.
+        let lexical_entries = attribution(
+            lexical_hits
+                .iter()
+                .map(|hit| (hit.chunk_id.as_str(), hit.entry_id.as_deref())),
+        );
+        let semantic_entries = attribution(
+            semantic_hits
+                .iter()
+                .map(|hit| (hit.chunk_id.as_str(), hit.entry_id.as_deref())),
+        );
+
         let fused = rrf::fuse_scored(
             &[
                 rrf::RankedList::weighted(&lexical_ids, self.fusion.lexical_weight)
@@ -1554,9 +1570,55 @@ impl ManIndex {
                 flags: row.flags.iter().take(12).cloned().collect(),
                 score,
                 snippet: snippet::extract(&row.body, &terms, snippet::DEFAULT_WIDTH),
+                // Filled in below, once the per-page cap has decided which
+                // of these hits there is any point attributing.
+                matched_entry: None,
             });
         }
+        // After the per-page cap rather than before it: the attribution
+        // costs one SQLite read per hit, and the hits that lost that cap
+        // are not hits.
+        self.attribute(&mut hits, &lexical_entries, &semantic_entries)?;
         Ok(hits)
+    }
+
+    /// Record which flag entry won each hit, where one did.
+    ///
+    /// Both retrievers index something finer than the chunk they return —
+    /// one vector per flag entry, one lexical document per flag entry — and
+    /// both know which of those won. Fusion compares chunk ids and can
+    /// carry neither, so the knowledge is picked back up here from the
+    /// lists as they came in.
+    ///
+    /// When both lists attribute the same chunk to *different* entries, the
+    /// one that ranked better in its own list wins, and a tie goes to the
+    /// lexical half because it matched the query's literal words. Rank is
+    /// the quantity the two lists can be compared on at all — it is the
+    /// premise [`rrf`] is built on, and §22 is the finding that their
+    /// scores are not comparable — so this reuses it rather than inventing
+    /// a second rule.
+    fn attribute(
+        &self,
+        hits: &mut [SearchHit],
+        lexical: &std::collections::HashMap<&str, (usize, &str)>,
+        semantic: &std::collections::HashMap<&str, (usize, &str)>,
+    ) -> Result<()> {
+        let mut wanted: Vec<String> = hits
+            .iter()
+            .filter_map(|hit| winning_entry(&hit.chunk_id, lexical, semantic))
+            .map(str::to_string)
+            .collect();
+        wanted.sort();
+        wanted.dedup();
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let found = self.meta.matched_entries(&wanted)?;
+        for hit in hits {
+            hit.matched_entry = winning_entry(&hit.chunk_id, lexical, semantic)
+                .and_then(|entry_id| found.get(entry_id).cloned());
+        }
+        Ok(())
     }
 
     /// `get_man_section`: bounded text for named headings of one page.
@@ -1762,6 +1824,46 @@ impl ManIndex {
     }
 }
 
+/// Chunk id to the rank and entry id of the hit that carried it.
+///
+/// One retriever's list, which holds at most one hit per chunk, so the first
+/// value seen for a chunk is also its best and a later duplicate is ignored
+/// rather than trusted. Hits with no entry are left out: they are the chunk
+/// matching on its own prose, and absence is what says so.
+fn attribution<'a>(
+    hits: impl Iterator<Item = (&'a str, Option<&'a str>)>,
+) -> std::collections::HashMap<&'a str, (usize, &'a str)> {
+    let mut out: std::collections::HashMap<&str, (usize, &str)> = std::collections::HashMap::new();
+    for (rank, (chunk_id, entry_id)) in hits.enumerate() {
+        if let Some(entry_id) = entry_id {
+            out.entry(chunk_id).or_insert((rank, entry_id));
+        }
+    }
+    out
+}
+
+/// The entry one chunk is attributed to, across both lists.
+///
+/// Better rank wins; a tie goes to the lexical half. See
+/// [`ManIndex::attribute`].
+fn winning_entry<'a>(
+    chunk_id: &str,
+    lexical: &std::collections::HashMap<&'a str, (usize, &'a str)>,
+    semantic: &std::collections::HashMap<&'a str, (usize, &'a str)>,
+) -> Option<&'a str> {
+    match (lexical.get(chunk_id), semantic.get(chunk_id)) {
+        (Some((lexical_rank, lexical_entry)), Some((semantic_rank, semantic_entry))) => {
+            Some(if semantic_rank < lexical_rank {
+                semantic_entry
+            } else {
+                lexical_entry
+            })
+        }
+        (Some((_, entry)), None) | (None, Some((_, entry))) => Some(entry),
+        (None, None) => None,
+    }
+}
+
 /// Cut `body` to `budget` characters on a word boundary.
 fn clip(body: &str, budget: usize) -> (String, bool, usize) {
     let total = body.chars().count();
@@ -1828,7 +1930,57 @@ fn now_secs() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::clip;
+    use super::{attribution, clip, winning_entry};
+
+    #[test]
+    fn a_list_attributes_each_chunk_to_its_best_entry() {
+        let map = attribution(
+            [
+                ("chunk-a", Some("entry-1")),
+                ("chunk-b", None),
+                // A second hit for a chunk already seen cannot happen from
+                // either retriever as written, and if one ever does the
+                // better-ranked attribution is the one to keep.
+                ("chunk-a", Some("entry-2")),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(map.get("chunk-a"), Some(&(0, "entry-1")));
+        assert_eq!(map.get("chunk-b"), None, "prose belongs to no entry");
+    }
+
+    #[test]
+    fn the_better_ranked_list_names_the_entry_and_a_tie_goes_to_lexical() {
+        let lexical = attribution([("chunk", Some("lexical-entry"))].into_iter());
+        let semantic =
+            attribution([("other", Some("x")), ("chunk", Some("semantic-entry"))].into_iter());
+        // Lexical rank 0 against semantic rank 1.
+        assert_eq!(
+            winning_entry("chunk", &lexical, &semantic),
+            Some("lexical-entry")
+        );
+        // Semantic rank 0 against lexical rank 1 reverses it.
+        let lexical_later =
+            attribution([("other", Some("x")), ("chunk", Some("lexical-entry"))].into_iter());
+        let semantic_first = attribution([("chunk", Some("semantic-entry"))].into_iter());
+        assert_eq!(
+            winning_entry("chunk", &lexical_later, &semantic_first),
+            Some("semantic-entry")
+        );
+        // Equal ranks: the half that matched the query's literal words.
+        let semantic_first = attribution([("chunk", Some("semantic-entry"))].into_iter());
+        assert_eq!(
+            winning_entry("chunk", &lexical, &semantic_first),
+            Some("lexical-entry")
+        );
+    }
+
+    #[test]
+    fn a_chunk_neither_list_attributed_is_left_alone() {
+        let empty = attribution([("chunk", None)].into_iter());
+        assert_eq!(winning_entry("chunk", &empty, &empty), None);
+        assert_eq!(winning_entry("absent", &empty, &empty), None);
+    }
 
     #[test]
     fn clipping_reports_what_it_dropped() {

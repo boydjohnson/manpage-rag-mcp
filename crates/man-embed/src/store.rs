@@ -55,7 +55,8 @@ pub struct VectorStore<E> {
     env: Env,
     /// The vectors and their trees.
     vectors: arroy::Database<'static, Cosine>,
-    /// Passage id to the chunk a hit resolves to.
+    /// Passage id to the chunk a hit resolves to, and the flag entry it was
+    /// built from when it was built from one. See [`encode_owner`].
     owner: Database<'static, PassageId, Str>,
     /// Chunk id to its passage ids, as little-endian `u32`s. Needed only to
     /// delete a chunk's vectors when its page changes.
@@ -79,7 +80,7 @@ pub struct VectorStore<E> {
     /// express because its default moves with the tree count.
     search_k: Option<std::num::NonZeroUsize>,
     next_id: u32,
-    /// Buffered `(chunk_id, text)` awaiting a batch embed.
+    /// Buffered passages awaiting a batch embed.
     pending: Vec<passage::Passage>,
     /// Chunks whose existing vectors are about to be superseded by something
     /// in `pending`, and have to go before it is written.
@@ -268,7 +269,11 @@ impl<E: Embedder> VectorStore<E> {
             let id = self.next_id;
             self.next_id = self.next_id.checked_add(1).ok_or(Error::Full)?;
             writer.add_item(&mut wtxn, id, vector)?;
-            self.owner.put(&mut wtxn, &id, &item.chunk_id)?;
+            self.owner.put(
+                &mut wtxn,
+                &id,
+                &encode_owner(&item.chunk_id, item.entry_id.as_deref()),
+            )?;
             added.entry(&item.chunk_id).or_default().push(id);
         }
         for (chunk_id, ids) in added {
@@ -489,13 +494,18 @@ impl<E: Embedder> VectorStore<E> {
 
         let mut out: Vec<SemanticHit> = Vec::with_capacity(limit);
         for (item, distance) in hits {
-            let Some(chunk_id) = self.owner.get(&rtxn, &item)? else {
+            let Some(owner) = self.owner.get(&rtxn, &item)? else {
                 continue;
             };
-            // Keep the best rank for each chunk and drop the rest.
+            let (chunk_id, entry_id) = decode_owner(owner);
+            // Keep the best rank for each chunk and drop the rest. The
+            // entry that survives with it is therefore the chunk's
+            // best-ranked passage, which is the only one of its passages
+            // that was ever going to be reported.
             if !out.iter().any(|seen| seen.chunk_id == chunk_id) {
                 out.push(SemanticHit {
                     chunk_id: chunk_id.to_string(),
+                    entry_id: entry_id.map(str::to_string),
                     // Negated because arroy's Cosine is a *distance* — nearer
                     // is smaller — and a `SemanticHit` score is
                     // higher-is-better. Only the order matters: fusion
@@ -545,12 +555,14 @@ impl<E: Embedder> VectorStore<E> {
 
         let mut out: Vec<SemanticHit> = Vec::with_capacity(limit);
         for (score, id) in scored {
-            let Some(chunk_id) = self.owner.get(&rtxn, &id)? else {
+            let Some(owner) = self.owner.get(&rtxn, &id)? else {
                 continue;
             };
+            let (chunk_id, entry_id) = decode_owner(owner);
             if !out.iter().any(|seen| seen.chunk_id == chunk_id) {
                 out.push(SemanticHit {
                     chunk_id: chunk_id.to_string(),
+                    entry_id: entry_id.map(str::to_string),
                     score,
                 });
                 if out.len() == limit {
@@ -960,6 +972,37 @@ fn open_reader<'t>(
     }
 }
 
+/// Separates the chunk a passage resolves to from the entry it was built
+/// from.
+///
+/// `0x1f`, the same byte `man_parser::chunk_id` separates its fields with,
+/// and for the same reason: both ids are hex, so no id can contain it and no
+/// pair of ids can be confused for another pair.
+const OWNER_SEPARATOR: char = '\x1f';
+
+/// Pack a passage's owner into the one string LMDB stores for it.
+///
+/// A chunk id alone where there is no entry, which is also exactly what a
+/// store written before this field existed holds — so [`decode_owner`] reads
+/// such a store as entries it cannot attribute rather than refusing it, and
+/// adding the entry needed no migration and no model-version bump. The one
+/// thing it cannot do is invent the attribution retroactively: an old store
+/// answers with `None` until it is reindexed.
+fn encode_owner(chunk_id: &str, entry_id: Option<&str>) -> String {
+    match entry_id {
+        Some(entry_id) => format!("{chunk_id}{OWNER_SEPARATOR}{entry_id}"),
+        None => chunk_id.to_string(),
+    }
+}
+
+/// Split what [`encode_owner`] packed.
+fn decode_owner(raw: &str) -> (&str, Option<&str>) {
+    match raw.split_once(OWNER_SEPARATOR) {
+        Some((chunk_id, entry_id)) => (chunk_id, Some(entry_id)),
+        None => (raw, None),
+    }
+}
+
 fn read_ids(raw: Option<&[u8]>) -> Vec<u32> {
     raw.unwrap_or_default()
         .as_chunks::<4>()
@@ -975,7 +1018,23 @@ fn write_ids(ids: &[u32]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_ids, write_ids};
+    use super::{decode_owner, encode_owner, read_ids, write_ids};
+
+    #[test]
+    fn owners_round_trip_with_and_without_an_entry() {
+        let packed = encode_owner("chunk", Some("entry"));
+        assert_eq!(decode_owner(&packed), ("chunk", Some("entry")));
+        assert_eq!(decode_owner(&encode_owner("chunk", None)), ("chunk", None));
+    }
+
+    #[test]
+    fn an_owner_written_before_the_entry_existed_still_reads() {
+        // Every value in a store built before `encode_owner` is a bare chunk
+        // id, and reading one has to mean "no attribution" rather than a
+        // parse failure -- that property is what makes this change need no
+        // migration.
+        assert_eq!(decode_owner("bare-chunk-id"), ("bare-chunk-id", None));
+    }
 
     #[test]
     fn passage_ids_round_trip() {
