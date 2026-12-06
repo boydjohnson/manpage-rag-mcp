@@ -8,6 +8,7 @@
 //! each computed without knowing the other existed.
 
 use burn::prelude::*;
+use burn::tensor::Bytes;
 use tokenizers::{Tokenizer, TruncationParams, TruncationStrategy};
 
 use crate::rerank_generated::Model;
@@ -24,6 +25,10 @@ use man_index::rerank::{Judgment, Passage, Reranker};
 /// punctuation tokenizes badly, and 2,000 characters of `OPTIONS` can exceed
 /// 512 tokens where 2,000 characters of prose would not.
 const MAX_TOKENS: usize = 512;
+
+/// The reranker's weights, carried in the binary for the reason
+/// [`crate::BgeSmall`]'s `WEIGHTS` gives.
+const WEIGHTS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/rerank_model/model.bpk"));
 
 /// How many pairs go through one forward pass.
 ///
@@ -80,10 +85,11 @@ impl MiniLmCrossEncoder {
                 ..Default::default()
             }))
             .map_err(|error| Error::Tokenize(error.to_string()))?;
+        let device = Device::default();
         Ok(Self {
-            model: Model::default(),
+            model: Model::from_bytes(Bytes::from_bytes_vec(WEIGHTS.to_vec()), &device),
             tokenizer,
-            device: Device::default(),
+            device,
             window: DEFAULT_WINDOW,
         })
     }

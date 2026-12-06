@@ -8,21 +8,25 @@ them still builds and tests — `BgeSmall` is simply absent, gated on
 To fetch them:
 
 ```bash
-mkdir -p crates/man-embed/models/bge-small-en-v1.5
-cd crates/man-embed/models/bge-small-en-v1.5
-for f in onnx/model.onnx tokenizer.json config.json 1_Pooling/config.json; do
-  curl -fL --create-dirs -o "${f#onnx/}" \
-    "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main/$f"
-done
+scripts/fetch-models.sh
 ```
 
-That loop used to end `-o "$(basename "$f")"`, and `basename` maps both
-`config.json` and `1_Pooling/config.json` to the same name: the pooling config
-landed on top of the model config, leaving 190 bytes where the 743-byte
-`BertModel` config belongs. `build.rs` reads only `model.onnx`, so nothing
-failed and the file it destroyed was the one the paragraph below calls worth
-keeping. `${f#onnx/}` flattens the one path that should be flattened and
-`--create-dirs` makes `1_Pooling/` for the one that should not.
+That script holds the pinned revision of each repository and the sha256 of
+every file, verifies what it downloads, and re-downloads nothing that is
+already right — so it doubles as a check (`--check`) and takes `encoder` or
+`reranker` if you want only one. DESIGN.md §48 is about why the pin exists:
+these bytes are compiled into the binary that ships, and until the script
+they were the one input to this project with no recorded provenance at all.
+
+Two traps it exists to hold, both of which were live in the hand-written
+`curl` loop that used to be here. The loop ended `-o "$(basename "$f")"`, and
+`basename` maps both `config.json` and `1_Pooling/config.json` to the same
+name: the pooling config landed on top of the model config, leaving 190 bytes
+where the 743-byte `BertModel` config belongs. `build.rs` reads only
+`model.onnx`, so nothing failed and the file it destroyed was the one the
+paragraph below calls worth keeping. And the loop fetched from
+`resolve/main`, so two checkouts a month apart could embed different weights
+into binaries whose build stamps said nothing about it.
 
 `1_Pooling/config.json` is worth keeping even though nothing reads it: it is
 the file that says this model pools on `[CLS]` and not on the token mean, and
@@ -37,13 +41,14 @@ getting that wrong degrades retrieval silently rather than loudly. See
 gated out on `cfg(have_rerank_model)` and the fused order is the final order.
 
 ```bash
-mkdir -p crates/man-embed/models/ms-marco-MiniLM-L-6-v2
-cd crates/man-embed/models/ms-marco-MiniLM-L-6-v2
-for f in onnx/model.onnx tokenizer.json config.json; do
-  curl -fL --create-dirs -o "${f#onnx/}" \
-    "https://huggingface.co/cross-encoder/ms-marco-MiniLM-L-6-v2/resolve/main/$f"
-done
+scripts/fetch-models.sh reranker
 ```
+
+Upstream has since renamed that repository to
+`cross-encoder/ms-marco-MiniLM-L6-v2` — no hyphen before the 6. The old URL
+still works because it redirects, which is why nobody noticed; the script
+names the current one and `build.rs` keeps the old spelling for the local
+directory, so the two differ on purpose.
 
 Two traps in that repository's `config.json`, both worth knowing before
 anybody debugs a wrong score:
@@ -57,5 +62,9 @@ anybody debugs a wrong score:
     `man_index::rerank::Judgment`: the page prior multiplies relevance, so a
     negative value would rank a preferred page below a disliked one.
 
-Where weights should come from in a shipped server is still open — see
-DESIGN.md §9.6.
+Where weights should come from in a shipped server is settled: they are
+compiled into the binary, and the binary is what ships. DESIGN.md §47 has the
+decision, the arithmetic that rules out a package registry, and the reason a
+local server fetching them at runtime was the worse of the three answers
+§9.6 left open. Nothing here changes — a checkout still needs these files to
+build the semantic half — but the server a user installs does not read them.

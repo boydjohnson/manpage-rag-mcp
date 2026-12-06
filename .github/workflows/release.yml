@@ -1,0 +1,184 @@
+# Build the self-contained binaries a release ships.
+#
+# This workflow fetches the ONNX weights, and `ci.yml` says in as many words
+# that there is deliberately no job that fetches the model. That remains right
+# for CI and wrong here, and the distinction is what the download is *for*.
+# CI's refusal is about measurement: a 127 MiB download per run would not make
+# §9.x's or §10's numbers any more trustworthy, so those stay a human's job on
+# a machine that has the weights. A release is not a measurement. The weights
+# are compiled into the artifact (DESIGN.md §47), so a release built without
+# them is not a slower or less precise release — it is a different and worse
+# program, the lexical-only half §10.1 measures. Either this job fetches them
+# or releases are built by hand, and a binary nobody can reproduce is the
+# thing §20 exists to prevent.
+#
+# `scripts/fetch-models.sh` pins both revisions and verifies every byte
+# against a recorded sha256, so what this builds from is not "whatever
+# Hugging Face served that morning".
+#
+# Only the encoder is fetched. Nothing calls `open_reranker` (§30.10), so the
+# release linker drops it and its weights along with it — §47.5 measured a
+# binary with both models present and found no reranker byte in it. Fetching
+# 86.67 MiB to have it stripped would change nothing but the clock.
+#
+# Backends, which §9.4 makes a choice about speed rather than correctness
+# since every backend agrees to within 3.3e-07:
+#
+#   macOS  metal    native, and what every binary measured in DESIGN.md used
+#   Linux  flex     the portable CPU backend, which needs nothing installed
+#
+# Linux does not get a GPU backend because `wgpu` and `vulkan` are, in
+# man-embed/Cargo.toml's own words, "not known to initialize on any device" —
+# CI proves they compile and link there, which is not the same promise. A
+# Linux GPU asset is waiting on a device that starts, not on this file.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and check the artifacts, publish nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: "1.95.0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    # `attest-build-provenance` needs these, and Actions has no step-level
+    # permissions to scope them more tightly than the job.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-14
+            features: metal
+          - target: x86_64-apple-darwin
+            runner: macos-13
+            features: metal
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+            features: ""
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            features: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust ${{ env.RUST_VERSION }}
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+          rustup target add "${{ matrix.target }}"
+
+      # Keyed on the script, because the script is where the revisions and
+      # digests live: change a pin and the cache misses, which is the point.
+      - name: Cache the weights
+        uses: actions/cache@v4
+        with:
+          path: crates/man-embed/models
+          key: models-encoder-${{ hashFiles('scripts/fetch-models.sh') }}
+
+      - name: Fetch the encoder at its pinned revision
+        run: ./scripts/fetch-models.sh encoder
+
+      # A cache hit restores files the script then verifies; a corrupt or
+      # half-written cache entry fails here rather than being compiled in.
+      - name: Verify every byte
+        run: ./scripts/fetch-models.sh encoder --check
+
+      - name: Build
+        run: |
+          if [ -n "${{ matrix.features }}" ]; then
+            cargo build --release --locked \
+              --target "${{ matrix.target }}" \
+              -p man-mcp-server --features "${{ matrix.features }}"
+          else
+            cargo build --release --locked \
+              --target "${{ matrix.target }}" \
+              -p man-mcp-server
+          fi
+
+      # The weights are inside the binary, so this is the only "beside the
+      # weights" a user ever sees — which is where CLAUDE.md's rule about
+      # 1_Pooling/config.json now lives, along with the attribution that
+      # shipping someone else's weights comes with.
+      - name: Assemble the archive
+        id: pack
+        run: |
+          set -euo pipefail
+          name="man-mcp-server-${GITHUB_REF_NAME:-dev}-${{ matrix.target }}"
+          mkdir -p "dist/$name/models/bge-small-en-v1.5/1_Pooling"
+          cp "target/${{ matrix.target }}/release/man-mcp-server" "dist/$name/"
+          cp crates/man-embed/models/bge-small-en-v1.5/config.json \
+             "dist/$name/models/bge-small-en-v1.5/"
+          cp crates/man-embed/models/bge-small-en-v1.5/1_Pooling/config.json \
+             "dist/$name/models/bge-small-en-v1.5/1_Pooling/"
+          cp crates/man-embed/models/README.md "dist/$name/models/"
+          sed -e "s|@VERSION@|${GITHUB_REF_NAME:-dev}|" \
+              -e "s|@COMMIT@|${GITHUB_SHA}|" \
+              scripts/release-notice.txt > "dist/$name/NOTICE"
+          tar -czf "dist/$name.tar.gz" -C dist "$name"
+          if command -v sha256sum >/dev/null 2>&1; then
+            ( cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256" )
+          else
+            ( cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256" )
+          fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          ls -l "dist/$name.tar.gz"
+          cat "dist/$name.tar.gz.sha256"
+
+      # The binary is ~190 MiB of mostly weights. Somebody downloading that
+      # should be able to ask where it came from.
+      - name: Attest the archive
+        if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/${{ steps.pack.outputs.name }}.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pack.outputs.name }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: One file of digests, for the release body
+        run: |
+          set -euo pipefail
+          cat dist/*.sha256 | sort -k2 > dist/SHA256SUMS
+          cat dist/SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+          fail_on_unmatched_files: true
+          generate_release_notes: true

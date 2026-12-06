@@ -11804,6 +11804,369 @@ section says it answers.
   a wall clock: the derive produces it deterministically, the two
   configurations agree to the byte, and §46.1's probe reproduces them.
 
+## 47. §44 fixed the tokenizer and left 213 MiB of weights on the same path
+
+### 47.1 What was driven
+
+A rebuild, not a review. `819ebb7` was installed with `--target-dir` pointing
+at a scratch directory, the build directory was deleted, and only then was the
+server handshaked — the order §44.5 argues for, because the previous round of
+this had been verified in a directory that was afterwards removed, which
+invalidated every check that had passed. The handshake never completed:
+
+```
+thread 'main' panicked at .../out/model/model.rs:4470:17:
+Failed to load burnpack file .../target819ebb7/release/build/man-embed/
+0629d00a7b226f49/out/model/model.bpk: I/O error: cannot open ...:
+No such file or directory (os error 2)
+```
+
+### 47.2 The generated default is a path, not a payload
+
+`burn-onnx` writes a `Model::default` that is `Model::from_file` with the
+absolute `OUT_DIR` of the build that produced it baked in as a string
+literal:
+
+```rust
+Self::from_file(
+    "/private/tmp/.../out/model/model.bpk",
+    &Default::default(),
+)
+```
+
+`bge.rs:60` and `minilm.rs:84` both called it. So the binary read 126.75 MiB
+of encoder weights, and 86.67 MiB of reranker weights, out of its build
+directory on every start, and panicked before serving a frame once that
+directory was gone. The generated file also offers `Model::from_bytes`,
+documented as "Load model weights from in-memory bytes" — the remedy was
+sitting beside the defect the whole time.
+
+### 47.3 Why §44 stopped at the tokenizer
+
+§44 found `tokenizer.json` being read through `CARGO_MANIFEST_DIR` at
+runtime, fixed it with `include_bytes!`, and wrote this into the doc comment
+on `open_semantic`:
+
+> the weights are already linked in, so the binary is whole and exits on its
+> first startup with `tokenizing failed: No such file or directory`
+
+The first clause was false. It is the reason the section stopped: having
+asserted the weights were in the binary, the tokenizer became the only thing
+left to be read at runtime, and the 711 KiB file got the fix while the
+213.42 MiB on the identical path two lines away did not. Nothing checked the
+assertion, because an assertion in a doc comment is prose.
+
+§44.6 then listed "nothing prevents the pattern returning" as what it did
+not fix. The pattern had not left.
+
+One more thing §44.6 got half right. It called the dangling install source
+in `~/.cargo/.crates.toml` cosmetic, and for the *source* path it was: the
+binary does not read its checkout. The path that mattered was the **target**
+directory, which `.crates.toml` does not record and §44.6 never mentions.
+Four installs passed through this undetected because each happened to leave
+its target directory in place, or to reuse one — `0629d00a7b226f49` is the
+same fingerprint across builds, so a binary could find a `model.bpk` that a
+*different* build had written and work perfectly.
+
+### 47.4 The fix, and why the dead reranker gets it too
+
+Both models load with `Model::from_bytes` over `include_bytes!` of the
+burnpack file beside the generated code. `Bytes::from_bytes_vec` takes a
+`Vec<u8>`, so the slice is copied once at startup rather than mapped;
+`Bytes::from_shared` would avoid the copy but is behind a `shared-bytes`
+feature and wants the `bytes` crate, and the alignment `from_bytes_vec`
+enforces is why it exists.
+
+The reranker gets the same treatment although §30.10 established it has no
+callers. Fixing only the encoder would leave `open_reranker` panicking on a
+path nothing walks, which is how this defect survived §44 in the first
+place: an unreachable wrong thing is still wrong, and is harder to find.
+
+It costs nothing to ship, which was not the expectation. See §47.5.
+
+### 47.5 The measurement
+
+| | bytes | |
+| --- | --- | --- |
+| encoder burnpack | 132,904,704 | 126.75 MiB |
+| reranker burnpack | 90,883,844 | 86.67 MiB |
+| binary at `819ebb7`, weights on disk | 65,154,544 | 62.14 MiB |
+| binary with the weights embedded | 199,099,520 | 189.88 MiB |
+
+The binary grew by 133,944,976 bytes — 127.74 MiB, against the encoder's
+126.75 MiB burnpack and about 1 MiB of everything else. The reranker's
+86.67 MiB is **not in it**: `strings` finds no occurrence of
+`rerank_generated`, `MiniLmCrossEncoder`, `ms-marco` or `sbert`, where
+`bge-small` and the query prefix are both present. Nothing calls
+`open_reranker` (§30.10), so the release linker drops the function and
+everything it reaches, the embedded `include_bytes!` included. Dead code
+turns out to cost dead bytes only in a build that keeps it.
+
+This contradicts the reading §44.6 invites — "the server nonetheless links
+86.80 MiB of reranker whenever the weights are on disk". A release binary
+built with both models present links none of it. What §44.6's 86.80 MiB
+actually measured is not established here and should not be guessed at; it
+is listed in §47.8.
+
+Verified the way §47.1 describes: install to a root of its own, delete the
+source worktree *and* the target directory, then handshake. The server came
+up, published eight tools and one resource, and answered
+`search_man{query:"set the clock from a time server"}` with
+`man://3/clock/SYNOPSIS` at `0.04040800407528877` — the same score, to every
+digit, as `c8ef839` and `819ebb7` returned for that query while reading the
+same weights from a file. The embedding is bit-identical in effect, and this
+is the first binary this project has produced that survives the deletion of
+the directory it was built in.
+
+### 47.6 The guard a machine can hold
+
+No runtime assertion can catch this. During a test `OUT_DIR` is present, so a
+model loaded the wrong way loads perfectly — which is why the whole test
+suite was green across every build that had this defect. What distinguishes
+the two loads is in the source, so `tests/weights.rs` reads the source:
+neither module may call `Model::default()` or `Model::from_file(`, and both
+must carry their weights with `include_bytes!`.
+
+Its first run failed, on the doc comment above `WEIGHTS` that names
+`Model::from_file` in order to explain the rule. It now strips comment lines
+before reading the source. A check that reads prose as code fails the moment
+someone documents the rule it enforces, and the documentation is not the part
+to give up.
+
+This is the part of §44.6's "a reviewer is the only guard" that a machine can
+hold. It does not hold the rest: a third model, or a new call site in a file
+`SOURCES` does not list, goes unnoticed.
+
+### 47.7 What this decides about §9.6's second question
+
+`models/README.md` ended "Where weights should come from in a shipped server
+is still open — see DESIGN.md §9.6", and the second of §9.6's open
+questions offered three answers:
+bundled in the binary, downloaded into a cache on first `reindex`, or a
+user-supplied path. This section is the first of those, and it is now the
+decision: **bundled, and distributed as a self-contained binary through
+GitHub release assets.**
+
+What that rules out, with the arithmetic: a Python wheel cannot carry this.
+PyPI's documented default is 100 MB per file, raised only by request through
+`pypi/support`, and requests that exist to bundle data files are exactly the
+ones maintainers push back on. The binary is 189.88 MiB, and §47.5 already
+spent the obvious saving: the reranker is not in it. What is left is the
+encoder, so the only way under 100 MB is to make the encoder smaller — f16
+would reach about 125 MiB and still not fit, int8 about 94 MiB and would —
+and that buys the fit by changing retrieval quality, which §10 measures and
+this project does not trade blind. Release assets cap at 2 GiB, so the size
+that closes every registry door is a non-event there.
+
+That question's own aside is the other half of the argument: a local MCP server
+arguably should not reach the network at all without being told to. A binary
+that fetches weights on first use is a server that does, and the failure
+mode it replaces this one with — a cache directory that is missing, stale, or
+half-written — is not obviously better than one that cannot happen.
+
+### 47.8 Not settled
+
+* **No release pipeline exists.** `.github/workflows/` has only `ci.yml`,
+  and the decision above describes an artifact nothing builds yet.
+* **A release built on a CI runner has no weights.** The models are not in
+  the repository by design, and `ci.yml` builds a checkout without them on
+  purpose — `have_onnx_model` unset, lexical only, which §10.1 measures as
+  the worse half. A release workflow therefore has to fetch 213 MiB from
+  Hugging Face at pinned revisions and verify them, or be built by a human
+  on a machine that has them, and the second is how every binary described
+  in this file was produced.
+* **Redistribution was not checked.** Embedding the weights means shipping
+  them. Both models' licences permit that as far as anyone here knows, which
+  is not far enough to put in a release, and neither the archive nor this
+  section carries the attribution that permission would come with.
+* **One backend per platform is unsettled.** Every binary measured in this
+  file was built `--features metal`, which is macOS. What a Linux release
+  enables is open, and `claude/record-linux-vulkan-result` suggests somebody
+  started asking.
+* **The copy at startup is unmeasured.** `from_bytes_vec` copies 126.75 MiB
+  and may align-copy it again. No figure here separates that from the
+  handshake it sits inside; what can be said is that the verified handshake
+  answered `initialize` in 0.1s and the whole four-call probe in under two
+  seconds, which is not distinguishable from the builds that read the file.
+* **What §44.6's 86.80 MiB measured.** §47.5 shows a release binary links no
+  reranker at all, so that figure is about something else — a debug build, the
+  burnpack on disk, or an arithmetic slip. It was written two sections ago by
+  the same hand and is still unexplained, which is the more interesting half.
+* **Whether the reranker should be built at all.** Its bytes are free, so
+  §25's measured result is the only argument left, and it is about retrieval
+  quality rather than size. What it does cost is build time and a second
+  213 MiB download for anyone who follows `models/README.md`.
+* **`1_Pooling/config.json` is still not where two documents say it is.**
+  CLAUDE.md says to keep it beside the weights and `models/README.md` fetches
+  it there. On this host the 190-byte pooling config is beside the weights as
+  `pooling_config.json` instead, so the content is kept and the path both
+  documents name does not exist.
+
+## 48. The weights were the one input with no provenance, and a release is the first thing that makes that matter
+
+### 48.1 What was driven
+
+§47 decided that the weights are compiled in and the binary is what ships,
+and §47.8 listed five things that decision needed and did not have. This
+section closes four of them and measures the fifth.
+
+The starting point was a question with an obvious answer that turned out to
+be wrong twice over: what revision are the weights we have? `models/README.md`
+fetched them from `resolve/main`, so the honest answer was "whatever Hugging
+Face served on the morning somebody ran that loop", and nothing anywhere
+recorded which morning that was. Every number in this file — §9.4's 3.3e-07
+agreement across backends, §10's recall@6 and MRR@6, §31.3's padding ratio —
+was measured against bytes with no identity.
+
+### 48.2 The pins, and what they are pinned to
+
+| | encoder | reranker |
+| --- | --- | --- |
+| repository | `BAAI/bge-small-en-v1.5` | `cross-encoder/ms-marco-MiniLM-L6-v2` |
+| revision | `5c38ec7c405ec4b44b94cc5a9bb96e735b38267a` | `233902d25c440f23af6f7d6e94d2946bac0bee0a` |
+| licence | MIT | Apache-2.0 |
+| last modified upstream | 2024-02-22 | 2026-08-09 |
+
+Two things fell out of resolving those.
+
+**The reranker's repository has been renamed.** It is
+`cross-encoder/ms-marco-MiniLM-L6-v2` now — no hyphen before the 6 — and the
+name in `models/README.md` has been redirecting rather than resolving. The
+API returns `307` for the old one, `curl -fL` follows it, and so nobody saw
+it. `build.rs` still names the local directory with the hyphen, so the two
+spellings now differ deliberately and the script says so.
+
+**Neither repository ships a LICENSE file.** Both declare a licence in the
+model card's metadata and nowhere else, so the attribution a release carries
+has to quote the declaration rather than include a file. `scripts/release-notice.txt` does
+that, names the revision, and gives the digest of the weights actually
+embedded.
+
+### 48.3 Every byte checked against the bytes the measurements used
+
+The pin is worth nothing if it does not name what is already on disk. For the
+four files Hugging Face stores in git, the API's `oid` is the git blob id and
+`git hash-object` computes the same thing locally; for the two LFS files it is
+`lfs.oid`, a sha256, which `shasum` matches. All seven agreed:
+
+| file | | |
+| --- | --- | --- |
+| bge `model.onnx` | 133,093,490 | sha256 `828e1496…cf35` |
+| bge `tokenizer.json` | 711,396 | sha256 `d241a60d…5c66` |
+| bge `config.json` | 743 | blob `3992bf89…` |
+| bge `1_Pooling/config.json` | 190 | blob `1da070f0…` |
+| reranker `model.onnx` | 91,011,230 | sha256 `5d3e70fd…4d4a` |
+| reranker `tokenizer.json` | 711,396 | sha256 `d241a60d…5c66` |
+| reranker `config.json` | 794 | blob `88bc4f74…` |
+
+So the weights on this host are the pinned weights, and every measurement in
+this file retroactively acquires a revision it was made against. That was the
+cheap outcome and the one worth having.
+
+It also corroborates §44.6 from upstream rather than from a local copy: the
+two `tokenizer.json` files have the same sha256, `d241a60d…5c66`. §44.6
+inferred they were identical from an md5 of two files on one machine and
+reasoned that both models are BERT WordPiece over the same vocabulary. They
+are identical in the repositories they come from.
+
+### 48.4 The script is the single copy
+
+`scripts/fetch-models.sh` holds the revisions and the digests, verifies what
+it downloads, re-downloads nothing already correct, and takes `--check` to
+verify without fetching. `models/README.md` now invokes it instead of
+carrying its own `curl` loop, and `release.yml` invokes the same script.
+
+That is deliberate against §46.7's complaint that this project "keeps
+choosing duplication over derivation for text and derivation over duplication
+for numbers, and has not said why". These *are* numbers — seven digests and
+two revisions — and a second copy of them in a README is a second copy that
+can go stale silently. The README used to be that copy, and it had two
+defects in it: the `basename` collision §47's predecessor documented, and the
+unpinned `resolve/main` nobody had noticed at all.
+
+The first `--check` run found a sixth defect, and it is the one this project
+had been told about twice. CLAUDE.md says to keep `1_Pooling/config.json`
+beside the model weights even though no code reads it, and `models/README.md`
+fetches it there and explains why it matters — it is the file that says this
+model pools on `[CLS]` and not on the token mean. On this host it was beside
+the weights as `pooling_config.json`: the content kept, the path both
+documents name absent. Two documents asserted it and nothing checked it;
+`--check` now does, and reported `MISSING` on its first run.
+
+### 48.5 What a release builds, and the backend question §47.8 left open
+
+Four targets, two of each kind, and the backend choice is settled by §9.4
+making it a question about speed rather than correctness — every backend
+agrees to within 3.3e-07:
+
+| target | runner | backend |
+| --- | --- | --- |
+| `aarch64-apple-darwin` | `macos-14` | `metal` |
+| `x86_64-apple-darwin` | `macos-13` | `metal` |
+| `x86_64-unknown-linux-gnu` | `ubuntu-24.04` | `flex` |
+| `aarch64-unknown-linux-gnu` | `ubuntu-24.04-arm` | `flex` |
+
+macOS gets `metal` because it is native and because every binary measured in
+this file used it. Linux gets `flex`, the portable CPU backend, and does not
+get a GPU one — not because CPU is better but because `man-embed/Cargo.toml`
+says of `wgpu` and `vulkan` that they "are not known to initialize on any
+device", and CI proves only that they compile and link there. Shipping a
+backend on that evidence would be shipping a server that might not start. A
+Linux GPU asset is waiting on a device, not on this file.
+
+The archive carries the binary, the model `config.json` and
+`1_Pooling/config.json`, `models/README.md`, and the `NOTICE`. The weights
+are inside the binary, so this archive is the only "beside the weights" a
+user ever sees, which is where CLAUDE.md's rule now lives for anyone who did
+not clone the repository.
+
+Measured on the `16422c3` binary: 199,099,520 bytes of binary become a
+97,155,214-byte `tar.gz` — 92.7 MiB, 48.8% of what it compresses, because
+f32 weights are high-entropy and gzip cannot do much with them.
+
+### 48.6 It fetches the model, and `ci.yml` says that is deliberately not done
+
+`ci.yml`'s header is explicit: "The measurements that need weights (DESIGN.md
+§9.x, §10.5) are a human's job on a machine that has them; a 127 MiB download
+per run would not make them any more trustworthy. There is deliberately no
+job that fetches the model."
+
+That stays true of CI and does not transfer, and the difference is what the
+download is for. CI's refusal is about measurement. A release is not a
+measurement: the weights are compiled into the artifact, so a release built
+without them is not a slower or less precise release — it is a different and
+worse program, the lexical-only half §10.1 measures. The choice is between
+this job and releases built by hand on one person's laptop, and §20 is the
+argument against the laptop. `release.yml`'s header says this where somebody
+changing it will read it, rather than leaving the two files looking like they
+disagree.
+
+### 48.7 Not settled
+
+* **Nothing has run.** No tag has been pushed, so every line of
+  `release.yml` is unexecuted. The parts checked locally are the script
+  (both modes, against real files), the archive assembly and digest (run
+  by hand on the `16422c3` binary, which is where §48.5's numbers come
+  from), and the YAML parsing. The matrix, the cache, the attestation and
+  the publish job have been read and not run.
+* **`ubuntu-24.04-arm` is an assumption.** It is the hosted arm64 Linux
+  runner label and this repository has never requested one.
+* **`--locked` is new here.** `Cargo.lock` is tracked, so release builds
+  now pin dependencies where no other job in this repository does. That is
+  right for an artifact and means a release can fail on a lock file CI was
+  happy with.
+* **The attestation is unverified.** `attest-build-provenance` is wired for
+  the archive, and nobody has checked that `gh attestation verify` accepts
+  what it produces.
+* **No install path is documented.** The decision was release assets, and
+  `cargo binstall` reads them, but neither the README nor this file tells
+  anybody how to install the server or what to put in an MCP client's
+  config.
+* **The pins will go stale and nothing says so.** A new upstream revision
+  is invisible here; the digests only prove that what was fetched is what
+  was pinned, never that the pin is current. Whether that wants a periodic
+  check or is simply the point of pinning is unanswered.
+
 ## 49. Two reviews from outside, of which the top-ranked half had already landed and four findings are work nobody here had written down
 
 Two testers drove the built server without sight of this document —
