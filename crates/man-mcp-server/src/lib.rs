@@ -248,6 +248,13 @@ These tools answer questions from the manual pages installed on this \
 machine, not from memory. Prefer them over recalling flags: the pages here \
 are the versions actually installed, which is the point.
 
+If nothing has been indexed yet, every tool here says so the same way: the \
+call comes back as a failed tool call whose text asks you to run \
+`reindex_man_pages`, which with no arguments walks this host's own manual \
+path and takes a few minutes. It is not an argument error and there is \
+nothing to fix in your call. `man://index/stats` answers on such a server \
+and says `pages: 0`; this has to happen once per machine.
+
 Start with `search_man` when you do not know which page answers the \
 question, then `get_man_section` for the heading it points at. When you know \
 the page and the flag, `lookup_flag` is the exact answer and usually the \
@@ -318,4 +325,14 @@ compare against later, record `build` with them — otherwise the numbers \
 cannot be attributed to any version of the code, and two manuals hold \
 different prose for the same page, so record `environment` with them too. \
 `man://index/stats` carries the build as `server_build` alongside the \
-corpus counts.";
+corpus counts.
+
+`search_man` also carries `retrieval`: `hybrid` when both the lexical and \
+the semantic half answered, `lexical` when only the lexical one could, with \
+`retrieval_reason` naming the cause when it is not both — this build has no \
+embedding model, or this index holds no vectors yet. Prose questions are \
+measurably weaker against a `lexical` server, so record it with `build` for \
+the same reason: results from the two are not comparable. \
+`man://index/stats` carries the same two fields from the same derivation, \
+and adds `retrieval: \"none\"` for an index with nothing in it, which is \
+the one state a search cannot report because it fails first.";

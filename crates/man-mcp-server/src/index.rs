@@ -25,6 +25,10 @@ use std::sync::{Arc, Mutex};
 use man_index::ManIndex;
 use man_index::progress::{Phase, Tick};
 use rmcp::ErrorData;
+use rmcp::handler::server::tool::IntoCallToolResult;
+use rmcp::model::{CallToolResult, ContentBlock};
+use schemars::JsonSchema;
+use serde::Serialize;
 
 /// A shared handle to the index.
 #[derive(Clone)]
@@ -74,6 +78,19 @@ impl Index {
 
     pub fn has_semantic(&self) -> bool {
         self.semantic
+    }
+
+    /// Whether this index has nothing in it at all.
+    ///
+    /// Asked only on a path that has already failed, so the query costs
+    /// nothing a caller waits for. §42.3 uses it to tell §38.2's case — the
+    /// server defaulted to `host` and there is no `host` because there is
+    /// nothing — apart from §38.10's row five, where a caller named an
+    /// environment that does not exist and `invalid_params` is correct.
+    pub async fn is_cold(&self) -> bool {
+        self.with(|index| index.environments())
+            .await
+            .is_ok_and(|found| found.is_empty())
     }
 
     /// Run `work` against the index on the blocking pool.
@@ -214,6 +231,123 @@ impl Progress {
         // A closed channel means the forwarding task is gone, which is not
         // the walk's problem.
         let _ = sender.send(*tick);
+    }
+}
+
+/// What this server can retrieve with, right now.
+///
+/// DESIGN.md §41 is the argument and §38.6 is the defect. `search_man` used
+/// to publish `semantic: bool`, which was `cfg(have_onnx_model)` and the
+/// vector store opening — *could this process embed a query* — while a
+/// caller read it off an answer as *did both halves answer this*. The two
+/// differ whenever a corpus indexed without the weights is served by a
+/// build that has them, which is this project's own CI shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Retrieval {
+    /// Both halves answer: this build can embed a query and this index holds
+    /// vectors to compare it against.
+    Hybrid,
+    /// The lexical half alone. Prose questions do measurably worse
+    /// (DESIGN.md §10), which is why this is said rather than left to be
+    /// inferred from poor results.
+    Lexical,
+    /// Nothing is indexed. Reachable through `man://index/stats` only, and
+    /// §42.3 is why: a tool call against an empty index fails before it
+    /// could return an answer carrying this.
+    None,
+}
+
+/// A retrieval mode and, when it is not `Hybrid`, the reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct RetrievalState {
+    pub retrieval: Retrieval,
+    /// One fixed sentence naming the cause, or `null` for `hybrid`.
+    pub retrieval_reason: Option<&'static str>,
+}
+
+/// The one derivation, which both doors call.
+///
+/// §41.4 asks for this shape rather than for two booleans a caller has to
+/// conjoin: "two doors onto one fact, one function behind them", which is
+/// what §39.2 did for the list budget and §26.9 for a codec. §38.6 is
+/// titled "two resources of one process disagree"; this is the construction
+/// under which they cannot.
+///
+/// `pages` is `None` from the search path, which cannot see a cold index —
+/// §42.3 fails that call before it reaches an answer — and `Some` from
+/// `man://index/stats`, which answers on one. §41.5 is the table this
+/// implements, and the reason it is total: where `vectors` cannot be
+/// counted, the answer does not depend on the count.
+pub fn derive_retrieval(
+    has_model: bool,
+    semantic_ready: bool,
+    pages: Option<u64>,
+) -> RetrievalState {
+    if pages == Some(0) {
+        return RetrievalState {
+            retrieval: Retrieval::None,
+            retrieval_reason: Some("this index holds no pages; call reindex_man_pages to build it"),
+        };
+    }
+    if !has_model {
+        return RetrievalState {
+            retrieval: Retrieval::Lexical,
+            retrieval_reason: Some("this build has no embedding model"),
+        };
+    }
+    if !semantic_ready {
+        return RetrievalState {
+            retrieval: Retrieval::Lexical,
+            retrieval_reason: Some("this index holds no vectors"),
+        };
+    }
+    RetrievalState {
+        retrieval: Retrieval::Hybrid,
+        retrieval_reason: None,
+    }
+}
+
+/// Why a tool call did not return an answer.
+///
+/// The two variants are the two channels the 2025-11-25 spec keeps apart,
+/// and §38.10 is the finding that this server was using each for the
+/// other's traffic. rmcp's own `CallToolResult::error` documentation draws
+/// the line in the same words this file does: "the right one to use depends
+/// on **whose problem it is**".
+///
+/// `Protocol` is a request the server would not route: a value out of
+/// range, an environment nobody registered, a query with nothing in it.
+/// `Ran` is a tool that ran and failed for a reason in the server's own
+/// state, which the caller can fix by calling another tool — the cold index
+/// of §38.2. rmcp sets `isError: true` on it, which is what the channel is
+/// for and what makes the text reach the model rather than being rendered
+/// opaquely.
+#[derive(Debug)]
+pub enum Failure {
+    Protocol(ErrorData),
+    Ran(String),
+}
+
+impl From<ErrorData> for Failure {
+    fn from(error: ErrorData) -> Self {
+        Failure::Protocol(error)
+    }
+}
+
+impl IntoCallToolResult for Failure {
+    fn into_call_tool_result(self) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        match self {
+            // Off to the JSON-RPC error channel, where the caller's own
+            // mistakes belong.
+            Failure::Protocol(error) => Err(error),
+            // A success-shaped result, which rmcp's `Result` impl then marks
+            // `isError: true` because it arrived in the `Err` arm. Checked
+            // against rmcp 3.12.1, which §41.8 left open.
+            Failure::Ran(text) => {
+                Ok(CallToolResult::success(vec![ContentBlock::text(text)]).into())
+            }
+        }
     }
 }
 

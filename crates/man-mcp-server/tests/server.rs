@@ -135,6 +135,39 @@ impl Served {
         })
     }
 
+    /// A server whose index exists and holds nothing.
+    ///
+    /// §38.2's state, which no test had: `Served::new` reindexes, and the
+    /// first call a model makes on a machine where nobody has reindexed yet
+    /// is the one call this suite never made. The pages are written to disk
+    /// so that the fixture differs from the built one only in whether the
+    /// walk ran.
+    async fn cold() -> anyhow::Result<Self> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("man");
+        std::fs::create_dir_all(root.join("man1"))?;
+        std::fs::write(root.join("man1/tar.1"), TAR)?;
+
+        let index = ManIndex::open(temp.path().join("index"))?;
+        let index = Index::new(index, temp.path().to_path_buf(), None);
+
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            match ManServer::new(index).serve(server_io).await {
+                Ok(server) => {
+                    let _ = server.waiting().await;
+                }
+                Err(error) => eprintln!("the server did not start: {error}"),
+            }
+        });
+        let client = ().serve(client_io).await?;
+        Ok(Self {
+            _temp: temp,
+            root,
+            client,
+        })
+    }
+
     async fn call(&self, tool: &'static str, arguments: Value) -> anyhow::Result<CallToolResult> {
         let arguments = arguments
             .as_object()
@@ -359,8 +392,20 @@ async fn a_search_hands_back_hits_and_a_uri_for_each() -> anyhow::Result<()> {
         "neither page matched a query about compression: {found}"
     );
     // The index here has no embedding model, and the server says so rather
-    // than leaving a caller to wonder why prose queries are weaker.
-    assert_eq!(found["semantic"], json!(false));
+    // than leaving a caller to wonder why prose queries are weaker. §42
+    // replaced `semantic: false` with the mode and its reason, because
+    // §38.6 measured `semantic: true` beside zero vectors and a caller
+    // cannot tell the two apart from a boolean.
+    assert_eq!(found["retrieval"], json!("lexical"), "{found}");
+    assert_eq!(
+        found["retrieval_reason"],
+        json!("this build has no embedding model"),
+        "{found}"
+    );
+    assert!(
+        found.get("semantic").is_none(),
+        "the replaced field is still published: {found}"
+    );
 
     let first = &hits[0];
     let uri = first["chunk_uri"].as_str().expect("a hit carries a URI");
@@ -2170,6 +2215,134 @@ async fn published_examples_are_readable() -> anyhow::Result<()> {
         checked >= 2,
         "only {checked} published example URIs were checked; the templates carry \
          a page and a heading example this fixture holds"
+    );
+    Ok(())
+}
+
+/// One derivation answers both doors, so they cannot contradict each other.
+///
+/// §38.6 measured the contradiction in both directions: a fully embedded
+/// index served by a build with no weights reported a 93.9% recall it could
+/// not reproduce, and a corpus with zero vectors served by a build that had
+/// them reported `semantic: true`. §41.4 asked for one function behind two
+/// doors, which is what §39.2 did for the list budget, and this is the
+/// assertion that the two doors read it.
+///
+/// The fixture is lexical-only — `Index::new(.., None)` — so the mode is
+/// `lexical` and the reason is the build. That is the case a test can make
+/// without the weights; the other two rows of §41.5's table need a model on
+/// disk and are measured by hand (§42.5).
+#[tokio::test]
+async fn one_derivation_answers_both_doors() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+
+    let found = served
+        .ok("search_man", json!({ "query": "compress a file" }))
+        .await?;
+    let stats: Value = serde_json::from_str(&served.read("man://index/stats").await?)?;
+
+    assert_eq!(found["retrieval"], json!("lexical"), "{found}");
+    assert_eq!(
+        found["retrieval_reason"],
+        json!("this build has no embedding model"),
+        "{found}"
+    );
+    // The point of the test: not the value, but that one fact reaches both.
+    assert_eq!(
+        found["retrieval"], stats["retrieval"],
+        "the two doors disagree about what retrieves: search said {}, stats said {}",
+        found["retrieval"], stats["retrieval"]
+    );
+    assert_eq!(
+        found["retrieval_reason"], stats["retrieval_reason"],
+        "the two doors disagree about why: {stats}"
+    );
+    // And the field it replaced is gone from both, rather than left beside
+    // its replacement saying the same thing differently.
+    assert!(found.get("semantic").is_none(), "{found}");
+    assert!(stats.get("semantic").is_none(), "{stats}");
+    Ok(())
+}
+
+/// A cold index is a tool that ran and failed, not an argument that was wrong.
+///
+/// §38.2: five of the seven doors a model has answered `-32602 no
+/// environment named host` — naming an argument none of those calls sent —
+/// and it is the only finding in that section that costs a caller the whole
+/// server. §38.16 weighed three error codes; §38.10, one subsection later,
+/// had already established that 2025-11-25 reserves `isError: true` for a
+/// tool that ran and failed. §41.6 chose that channel and §42.3 is the
+/// implementation.
+///
+/// What this asserts is the channel and the text, not a code: that the four
+/// tools come back as results rather than transport errors, that each names
+/// the call that fixes it, and that none of them says `environment` — which
+/// is the word that sent §38.2's model off trying other arguments.
+#[tokio::test]
+async fn a_cold_index_fails_as_a_tool_and_names_the_recovery() -> anyhow::Result<()> {
+    let served = Served::cold().await?;
+
+    for (tool, arguments) in [
+        ("search_man", json!({ "query": "compress a file" })),
+        ("get_man_section", json!({ "name": "tar" })),
+        ("lookup_flag", json!({ "name": "tar", "flag": "-x" })),
+        ("get_see_also", json!({ "name": "tar" })),
+    ] {
+        // `call` rather than `refused`: arriving here at all is half the
+        // assertion, since a protocol error would come back as a transport
+        // `Err` and never reach this line.
+        let result = served.call(tool, arguments).await?;
+        assert_eq!(
+            result.is_error,
+            Some(true),
+            "{tool} on a cold index did not report a tool-level failure: {result:?}"
+        );
+        let text = result
+            .content
+            .iter()
+            .filter_map(|part| part.as_text().map(|text| text.text.clone()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            text.contains("reindex_man_pages"),
+            "{tool} failed without naming the call that fixes it: {text}"
+        );
+        assert!(
+            !text.contains("environment"),
+            "{tool} still blames an argument the caller did not send: {text}"
+        );
+    }
+
+    // The resource door cannot name an environment at all, so its cold case
+    // is unambiguous and keeps the code §11.2 gave it.
+    let refused = served
+        .client
+        .read_resource(ReadResourceRequestParams::new("man://1/tar"))
+        .await
+        .expect_err("a read against a cold index is not an answer");
+    let said = refused.to_string();
+    assert!(
+        said.contains("reindex_man_pages"),
+        "the read failed without naming the recovery: {said}"
+    );
+
+    // And the one door that does answer says what state it is in.
+    let stats: Value = serde_json::from_str(&served.read("man://index/stats").await?)?;
+    assert_eq!(stats["pages"], json!(0), "{stats}");
+    assert_eq!(stats["retrieval"], json!("none"), "{stats}");
+
+    // §38.10's row five is a caller's mistake and stays where it was: this
+    // is the assertion that §42.3 did not swallow every failure into the
+    // tool channel.
+    let named = served
+        .refused(
+            "search_man",
+            json!({ "query": "tar", "environment": "nope" }),
+        )
+        .await;
+    assert!(
+        named.contains("nope"),
+        "naming an environment that does not exist stopped being the caller's mistake: {named}"
     );
     Ok(())
 }
