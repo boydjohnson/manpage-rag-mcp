@@ -85,10 +85,21 @@ fn index_dir(given: Option<PathBuf>) -> anyhow::Result<PathBuf> {
     match default_index_in(&data) {
         DefaultIndex::Current(dir) => Ok(dir),
         DefaultIndex::Legacy { legacy, current } => {
+            // §58.7 called "this fallback will stop being checked" a
+            // promise with nothing behind it, and it was right: nothing
+            // enforced it. The promise now has a trigger — the first version
+            // past 0.1.x — and the test named for it below is what enforces
+            // it. The line spells out `mv` rather than saying "rename it"
+            // because the macOS default has a space in it, which is the part
+            // people get wrong; the quoting assumes a path with no single
+            // quote in it, which a home directory holding this index has not
+            // got.
             eprintln!(
                 "manpage-mcp-server: using the pre-rename index directory {} \
-                 because {} does not exist. Rename it to adopt the new default; \
-                 this fallback will stop being checked.",
+                 because {} does not exist. To adopt the new default: \
+                 mv '{}' '{}'. This fallback goes away after 0.1.x.",
+                legacy.display(),
+                current.display(),
                 legacy.display(),
                 current.display()
             );
@@ -225,6 +236,8 @@ async fn main() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use etcetera::base_strategy::BaseStrategy;
+
     use super::{DefaultIndex, default_index_in};
 
     /// A fresh machine: neither name is on disk, so the current one is used
@@ -305,5 +318,85 @@ mod tests {
             default_index_in(data.path()),
             DefaultIndex::Current(data.path().join("manpage-rag"))
         );
+    }
+
+    /// The legacy arm's expiry, enforced rather than promised.
+    ///
+    /// §58.7 recorded that the stderr line said the fallback "will stop
+    /// being checked" and that nothing made that true — "it will be removed
+    /// when someone remembers", which is drift with a nicer name. The
+    /// trigger is now a version, and this test is the thing that remembers.
+    ///
+    /// Why that version: `v0.1.0` is the first release, so no released
+    /// version has ever written `man-rag`. For anyone who arrives through
+    /// `v0.1.0` or later the legacy arm is unreachable by construction — it
+    /// exists for checkouts that predate §56, which is a population of
+    /// developer machines, not users. Carrying it through the first release
+    /// costs a branch and six tests; carrying it past that is carrying dead
+    /// code for a case that cannot arise.
+    ///
+    /// When this fails, that is the signal, not a bug. Delete the `Legacy`
+    /// variant, the `is_dir` branch in `default_index_in`, the `eprintln!`
+    /// in `index_dir`, the four tests above that put something at the old
+    /// name, and this test.
+    #[test]
+    fn the_legacy_index_arm_is_due_for_removal_after_0_1_x() {
+        let version = env!("CARGO_PKG_VERSION");
+        assert!(
+            version.starts_with("0.1."),
+            "this crate is {version}, past 0.1.x, and the pre-rename index \
+             fallback is still here: it was due for removal with the first \
+             version after 0.1.x. See this test's doc comment for the list."
+        );
+    }
+
+    /// What `choose_native_strategy().data_dir()` actually returns, on the
+    /// platform running the test.
+    ///
+    /// §58.7 said nothing in this repository executes the Linux arm because
+    /// "CI compiles for Linux and does not run the server". The second half
+    /// is true and the first half is beside the point: every CI job runs on
+    /// `ubuntu-latest`, and the `test` job's first step is `cargo test
+    /// --workspace --lib --bins --tests`, which runs this module. So the
+    /// Linux arm was never un-runnable — it was merely unreached, because
+    /// the six tests above take a `&Path` and so stop short of `etcetera`
+    /// entirely. One test that does not stop short covers it, with no new
+    /// job and no new runner.
+    ///
+    /// The shapes are etcetera 0.11.0's, read off `base_strategy/apple.rs`
+    /// and `xdg.rs` rather than from the usage text they are here to check:
+    /// `Apple::data_dir` is `$HOME/Library/Application Support/`, and
+    /// `Xdg::data_dir` is `$XDG_DATA_HOME` when that is set *and absolute*,
+    /// otherwise `$HOME/.local/share/`. A relative `XDG_DATA_HOME` is
+    /// discarded, which is why only an absolute one is asserted against.
+    ///
+    /// Windows stays unexecuted: there is no Windows job for it to run in,
+    /// so this asserts only what holds everywhere rather than inventing a
+    /// shape it cannot check.
+    #[test]
+    fn the_native_data_dir_has_the_shape_the_usage_text_claims() {
+        let data = etcetera::base_strategy::choose_native_strategy()
+            .expect("every platform that runs this test has a home directory")
+            .data_dir();
+        assert!(data.is_absolute(), "{} is not absolute", data.display());
+
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        assert!(
+            data.ends_with("Library/Application Support"),
+            "{} is not the Apple strategy's data dir",
+            data.display()
+        );
+
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
+        match std::env::var_os("XDG_DATA_HOME") {
+            Some(set) if std::path::Path::new(&set).is_absolute() => {
+                assert_eq!(data, std::path::Path::new(&set));
+            }
+            _ => assert!(
+                data.ends_with(".local/share"),
+                "{} is neither an absolute $XDG_DATA_HOME nor ~/.local/share",
+                data.display()
+            ),
+        }
     }
 }
