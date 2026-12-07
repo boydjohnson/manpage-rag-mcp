@@ -104,6 +104,15 @@ impl ManServer {
 /// The commit this server was built from — see `build.rs` and DESIGN.md §20.
 pub const BUILD: &str = env!("MANPAGE_RAG_BUILD");
 
+/// The version a client is told over the protocol: `<crate version>+<commit>`.
+///
+/// One definition, because §61 found three. `serverInfo.version` was its own
+/// `concat!` of these two environment variables, `BUILD` was a second
+/// spelling of half of it, and the release gate grepped for a third — and the
+/// one a client actually reads was the one nothing asserted. The gate was
+/// checking a string that no code path produces.
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("MANPAGE_RAG_BUILD"));
+
 /// The same id, pinned into the binary as one contiguous run of bytes.
 ///
 /// `verify-archive.sh` greps a release binary for this. Until §61 it grepped
@@ -150,7 +159,7 @@ impl ServerHandler for ManServer {
             // name the build it is holding cannot be contradicted, and
             // `serverInfo` reaches the client rather than the model, so
             // this is the protocol-correct copy and not the useful one.
-            concat!(env!("CARGO_PKG_VERSION"), "+", env!("MANPAGE_RAG_BUILD")),
+            VERSION,
         ))
         .with_instructions(instructions(self.read_only))
     }
@@ -502,3 +511,21 @@ building the vector index — so each of its progress notifications names the \
 phase it belongs to and counts in that phase's own unit, and `reports` is \
 per phase. `register_environment` and `forget_environment` add and drop \
 manual trees. None of the three is needed to ask a question.";
+
+#[cfg(test)]
+mod stamp {
+    /// `concat!` takes literals, so the stamp cannot be built out of
+    /// [`VERSION`](super::VERSION) and has to repeat its two `env!`s. That
+    /// repetition is the thing §61 is about, so it gets the one assertion
+    /// that makes it safe: the bytes the release gate greps for are exactly
+    /// the version the handshake reports, with a known prefix.
+    #[test]
+    fn the_stamp_carries_exactly_the_reported_version() {
+        assert_eq!(
+            super::BUILD_STAMP,
+            format!("manpage-rag-build-id={}", super::VERSION),
+            "the release gate would be grepping for a string the protocol \
+             never serves"
+        );
+    }
+}
