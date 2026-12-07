@@ -119,7 +119,7 @@ absent and a line on stderr says so.
 
 Nothing is indexed until something indexes it. Call `reindex_man_pages` with
 no arguments, which walks your machine's manual path and takes a few minutes,
-or build the index out of band with `manpage-index`'s example above. Every
+or build the index out of band with `manpage-index`'s example below. Every
 tool fails with the same instruction until then.
 
 Diagnostics go to stderr — stdout carries protocol frames and nothing else.
