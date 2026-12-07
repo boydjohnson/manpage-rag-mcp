@@ -191,6 +191,25 @@ jobs:
       # does not record the path it was written from, so leaving it would
       # have unpacked a `models/`-rooted archive into the encoder directory.
       # ci.yml carries the same pair and they have to stay identical.
+      # Temporary, for one dispatch: the container leg stamped its binary
+      # `0.1.0+unknown` while both macOS legs got the commit, and `git()` in
+      # build.rs discarded the reason. This asks git exactly what build.rs
+      # asks it, with stderr kept, so the next rehearsal says why instead of
+      # another round of guessing. Remove once the cause is known.
+      - name: What git says here
+        run: |
+          echo "whoami: $(id -un) ($(id -u)), HOME=$HOME, PWD=$PWD"
+          echo "workspace owner: $(stat -c '%u:%g' . 2>/dev/null || stat -f '%u:%g' .)"
+          echo "git: $(command -v git || echo MISSING) $(git --version 2>&1)"
+          echo "--- global config:"
+          git config --global --list 2>&1 | sed 's/^/    /' || true
+          echo "--- rev-parse --short=12 HEAD:"
+          git rev-parse --short=12 HEAD 2>&1 | sed 's/^/    /' || true
+          echo "--- status --porcelain (first lines):"
+          git status --porcelain 2>&1 | head -5 | sed 's/^/    /' || true
+          echo "--- symbolic-ref -q HEAD:"
+          git symbolic-ref -q HEAD 2>&1 | sed 's/^/    /' || true
+
       - name: Cache the weights
         uses: actions/cache@v6
         with:

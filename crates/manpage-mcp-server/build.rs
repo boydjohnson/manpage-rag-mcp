@@ -81,10 +81,37 @@ fn watch(path: &str) {
 /// Run git and take its stdout, or `None` if there was no git to ask, it
 /// failed, or it said nothing.
 fn git(args: &[&str]) -> Option<String> {
-    let out = Command::new("git").args(args).output().ok()?;
+    let out = match Command::new("git").args(args).output() {
+        Ok(out) => out,
+        Err(why) => {
+            // Not an error: a build from a packaged source tree has no git
+            // and is entitled to report `unknown`. Said out loud anyway,
+            // because the alternative is what happened in a container --
+            // a plausible-looking binary whose id names no tree, found
+            // only by handshaking it afterwards.
+            say(&format!("git {} could not run: {why}", args.join(" ")));
+            return None;
+        }
+    };
     if !out.status.success() {
+        say(&format!(
+            "git {} failed ({}): {}",
+            args.join(" "),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
         return None;
     }
     let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (!said.is_empty()).then_some(said)
+}
+
+/// Put a line where a build log will carry it.
+///
+/// `cargo::warning` rather than `eprintln!`, because cargo swallows a build
+/// script's stderr unless the script fails. A silent `unknown` is the thing
+/// worth making noisy: §59.3 was a build id that lied, and this is the same
+/// shape -- an id that identifies nothing, produced without complaint.
+fn say(what: &str) {
+    println!("cargo::warning=manpage-mcp-server build id: {what}");
 }
