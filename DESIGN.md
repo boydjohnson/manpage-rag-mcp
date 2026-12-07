@@ -15615,3 +15615,317 @@ With the default path left alone, the same binary reused
   paragraph. Cheap to cover and nothing depends on it.
 * **`v0.1.0` has not been cut.** Two candidates are published and nothing is
   the repository's Latest release, which is correct until one is.
+
+## 60. The archive is read by a machine before it becomes a release, and the reranker's licence keeps its paragraph
+
+§59.6 called this the largest thing left before `v0.1.0`, and then `v0.1.0`
+shipped without it: nothing in either workflow had ever looked inside one of
+these archives. Three tags were inspected by a person, which worked every
+time and is exactly the arrangement this section ends.
+
+### 60.1 Three counts, and none of them was wrong
+
+| recorded in | run | count | what was counted |
+| --- | --- | --- | --- |
+| §50.7 | `47677109451` | five | files, and correct at that commit |
+| §59.4 | `47718489427` | ten | files, and correct at that commit |
+| here | `v0.1.0` | ten files, fifteen tar entries | both, with the unit named |
+
+§50.7's five were the binary, `NOTICE`, `models/README.md` and the two
+`config.json` files, and that was the whole archive when it was counted.
+`LICENSE-MIT`, `LICENSE-APACHE` and the `licenses/` tree arrived in §54, and
+the count went from right to wrong without anybody touching it. So the
+argument for a gate is not that somebody counted carelessly. It is that a
+hand count is a measurement of a moving target with nobody holding it, and
+the thing that moved it was a commit that had no reason to think about §50.7
+at all.
+
+The unit was never stated either, and the two recorded counts disagree about
+it silently: ten files and the five directories above them are fifteen
+entries to `tar -tzf`, which is the program that reads the archive. The
+manifest in `scripts/verify-archive.sh` is in tar's unit for that reason, and
+`crates/manpage-embed/tests/archive.rs` asserts that its directory entries are
+exactly the ones its file entries imply — so the two halves of the number
+cannot come apart the way the two counts did.
+
+### 60.2 Where it runs, and what `ci.yml` would have been checking instead
+
+The check is a step in `release.yml`'s `publish` job, immediately before
+`softprops/action-gh-release`. The alternative considered was assembling a
+throwaway archive in `ci.yml`, which would run on every pull request instead
+of three times in this project's history, and it was rejected on three
+counts.
+
+The artifact. The archives exist only in this job, so this is the one place
+the real one can be read. CI never builds `--release` — it runs
+`cargo test --workspace --lib --bins --tests` and
+`cargo build --workspace --all-targets`, both debug — and it builds without
+weights by design, with a step that fails if any arrive. An archive built
+there would hold a different binary with no encoder in it and a `NOTICE`
+substituted from no tag, and a green check on it would be §47's lesson
+arriving in a new place: during a test, the thing you are not shipping looks
+perfect.
+
+The consequence of failing. A step before `action-gh-release` means the
+release does not happen. Every hand count so far happened after the assets
+were public, which is the difference between a gate and a report.
+
+The reader. One tar reads all three archives. Two of them are written by BSD
+tar on macOS and one by GNU tar on Linux, and nothing had ever compared their
+shapes; a check inside each build leg could not have. The archives are
+claimed to be identical apart from the top directory name, and comparing each
+to one manifest is what makes that a claim a machine holds rather than a
+sentence in a release note.
+
+What it costs is that the check runs at a tag. §60.5 is the half that does
+not.
+
+One thing had to change for any of this to be possible: the `publish` job did
+not check the repository out. It downloaded artifacts and uploaded them.
+Without the tree, a check there could compare names and counts and nothing
+else; with it, every licence, README and `NOTICE` is compared byte for byte
+against the commit the tag points at. The checkout is two lines and it is
+what turns a manifest check into a content check.
+
+### 60.3 What is asserted, and the one pair that is deliberately lopsided
+
+The entry set, exactly, as a `diff` against the manifest. An unexpected
+addition fails as loudly as a disappearance, which is the half a count cannot
+do at all: five entries and five *different* entries are the same number. The
+same comparison is the guard against an entry that unpacks outside its own
+directory, because such a path survives the prefix-stripping unchanged and so
+fails to match anything.
+
+`NOTICE` by equality against `scripts/release-notice.txt` with `@VERSION@`
+and `@COMMIT@` substituted. Equality subsumes "names the version", "names the
+commit" and "has no placeholder left in it", and reports a diff rather than a
+boolean when it fails. It cannot, however, say anything about the template:
+an expected text built from the template agrees with a template that has lost
+the tag, lost the commit, or started interpolating a build id. So three greps
+against the archive's own `NOTICE` stay, and the third of them is §59.3 asked
+of the `NOTICE` as well as of the binary.
+
+The two `config.json` files against the sha256 that `scripts/fetch-models.sh`
+already pins, read out of that file rather than copied into the verifier.
+They are the only two archive members that come from the fetch and not from
+the tree, so they are the only two that cannot be compared with `cmp`. This
+also makes CLAUDE.md's rule about `1_Pooling/config.json` a byte-level gate
+instead of a presence check — and it is the only one of the four standing
+rules that no code reads, so a test asserts that all three of the files which
+have to name it still do.
+
+The binary's architecture, from twenty bytes of its own header: ELF
+`e_machine` at offset 0x12, Mach-O `cputype` at offset 4, and a `cafebabe`
+magic rejected outright because the pack step copies one
+single-architecture build. `file` would answer the same question in one line
+and is not used: its wording is a presentation detail that has changed
+between releases, and it describes a fat binary in prose a `case` would have
+to parse. `lipo -archs` at §50.7 was a person looking once.
+
+The binary's build id, which is §59.3 caught before the publish instead of
+on two laptops afterwards. `manpage-mcp-server/src/lib.rs:124` builds it with
+`concat!`, so `0.1.0+<sha12>` is one contiguous literal in the file; on the
+local binary measured below it appears exactly once. The check is that the
+literal is there and that its `-dirty` variant is not, which is a precise
+question with a yes or no answer and needs no handshake.
+
+And a pair of assertions about what the linker did, which is where the
+lopsidedness is on purpose. `burn-onnx`'s generated module bakes its own
+`file!()` into every `expect` in it — §50.7 found those strings while
+grepping for something else and worked out what they were — so the path
+`out/model/model.rs` being in the binary is a witness that the generated
+encoder was linked, and `out/rerank_model/model.rs` being absent is a witness
+that the reranker was not. The two are not equally robust. The presence check
+is coupled to that generated code still panicking somewhere, so a burn
+upgrade that stopped emitting panics would fail a release; the answer then is
+to find another witness, not to delete the assertion. The absence check
+cannot fail that way — if the codegen stopped emitting the string, absence
+would still hold — so it can only ever pass when it should have failed, which
+is the safe direction for the sharper of the two claims.
+
+A size floor of 100 MiB sits under the presence check as the crude guard. It
+is not a measurement: no release-profile binary without weights has ever been
+weighed here. What is known is that the three §50.7 weighed were 148.79,
+183.33 and 186.24 MiB and that the smallest archive ever published is 82 MiB
+*compressed*, so the floor is far below anything this pipeline has produced
+and far above an empty, truncated or wrong-file copy. It catches the accident;
+the witness above catches the defect.
+
+One thing not asserted, and worth saying so: that the weights are the pinned
+ones. `fetch-models.sh --check` in the build job verifies every byte before
+anything is compiled, which is a stronger check made earlier, and repeating it
+here would be a third place saying one thing.
+
+While the tree was in hand, the sidecar digests became a check too. The
+`publish` job already concatenated `dist/*.sha256` into `SHA256SUMS` and
+printed it; it now runs `sha256sum -c` over them first. §59.1 confirmed those
+by hand at a published tag, which is the same question asked after the answer
+stopped being able to change anything.
+
+### 60.4 The reranker's licence stays, because the `NOTICE` already argues for it
+
+The archives ship `licenses/ms-marco-MiniLM-L6-v2.Apache-2.0.txt`, and
+§47.5 measured a binary built with both models present and found no reranker
+byte in it. That looks like an archive distributing a licence for something
+it does not contain, and the resolution is supposed to be that either the
+file goes or the `NOTICE` explains it.
+
+The `NOTICE` explains it. `scripts/release-notice.txt` has a section headed
+`ms-marco-MiniLM-L6-v2 — the reranker, NOT in this binary`, which names the
+revision, cites §47.5 and §50.4, and then gives the reason the text travels
+anyway: `models/README.md` tells a reader how to fetch those weights, a build
+that links them would be redistributing them, and Apache-2.0 section 4 is the
+clause that would apply. `third-party/licenses/README.md` carries the same
+paragraph and adds that having it ready is cheaper than discovering the
+question during a release. So the decision was taken in §54 and written down
+twice, and this section is not making it.
+
+What was missing is different, and smaller, and worse. Three claims — the
+licence is carried, the reranker is not in the binary, and the first is
+because of the second — were held in prose in two files, with nothing binding
+any of them to the artifact. §47.5 measured one binary once. `ci.yml`'s own
+comment on the shared weights cache key describes precisely how that could
+stop being true:
+
+> If this job were changed to `fetch-models.sh all` under the same key,
+> `release.yml` would restore a models directory containing the reranker,
+> `build.rs` would set `have_rerank_model`, and the release binary would link
+> a model its own `NOTICE` says is not in it (§47.5).
+
+That paragraph has been in the repository since §53 and nothing enforced it.
+It does now: the absence check in §60.3 fails the release and its message
+names both files that would have to be rewritten before such a build could
+ship. The licence file keeps its place in the manifest, so deleting it fails
+too. The three claims are one gate.
+
+Deleting the file instead was the alternative and it costs more than it
+saves. `models/README.md` ships inside the archive and tells the reader how
+to fetch the reranker; a reader who does that and rebuilds has a binary with
+86.67 MiB of Apache-2.0 weights in it and no licence anywhere near it, which
+is §54's defect being reintroduced on purpose. Carrying 12,283 bytes against
+that is not a close decision.
+
+One sentence does read like the inconsistency and is not. `release.yml`'s
+header says "Only the encoder is fetched", which is a statement about the
+fetch — true, measured in §47.5, and the reason the Linux cold-fetch path
+costs 127 MiB rather than 214. It says nothing about what the archive
+carries. Recorded rather than edited, because the next person to notice the
+two sentences side by side will think they conflict.
+
+### 60.5 The half that runs on a pull request
+
+`crates/manpage-embed/tests/archive.rs`, six tests, no weights and no tag.
+It reads the verifier's three tables out of the script itself — restating
+them in the test would be a second place to keep in step, which is the defect
+under test wearing a test's clothes — and asserts that they still describe
+this tree:
+
+* the manifest's `licenses/` entries are exactly the files in
+  `third-party/licenses/`, because `cp -R third-party/licenses/.` copies
+  whatever is there, so the archive follows the directory and the manifest
+  only records it. This is §50.7's staleness, at its source;
+* every file the verifier compares against the tree is still in the tree;
+* the manifest's directory entries are exactly the ones its files imply;
+* every `- target:` in `release.yml`'s matrix has an expected architecture
+  recorded. An unknown target is an error in the verifier rather than a skip,
+  so a build leg added without that entry would fail a release; this asks the
+  same question on the pull request that adds the leg;
+* the pinned digests are in `fetch-models.sh` and *not* in the verifier;
+* `1_Pooling/config.json` is still named by the pack step, the fetch manifest
+  and the archive manifest.
+
+It sits beside `licences.rs` rather than in `manpage-mcp-server` because that
+file already reads `release.yml` as text for the same kind of claim. The two
+ask different things of one step: `licences.rs` asks whether the permission
+travels, this asks whether the thing that checks it still describes the
+archive it will be handed.
+
+### 60.6 Measured
+
+The verifier was run against one real archive and seventeen mutations of a
+synthetic one, on this host.
+
+The real archive was assembled by hand with the pack step's own commands,
+around `target/release/manpage-mcp-server` at `ec87f68f2953` — 154,051,760
+bytes, arm64 macOS, built with *both* models on disk. It came out at
+86,006,884 bytes and fifteen entries, which is the figure §60.1 records, and
+the verifier passed every assertion against it. Two facts fell out of
+building it:
+
+```
+  out/model/model.rs           1 match
+  out/rerank_model/model.rs    0 matches
+  0.1.0+ec87f68f2953           1 match, contiguous
+```
+
+The second line is §47.5 reproduced on a fourth binary, four sections later,
+on a build whose `build.rs` had every reason to link the reranker: the
+weights were on disk and `have_rerank_model` was set. The linker still
+dropped it.
+
+The mutations each had to fail, and each did:
+
+| mutation | caught by |
+| --- | --- |
+| an unexpected file in the archive | the entry diff |
+| the reranker licence removed | the entry diff |
+| `1_Pooling/config.json` removed | the entry diff |
+| a manifest file packed without its directory | the entry diff |
+| `LICENSE-APACHE` truncated to 200 bytes | `cmp` against the tree |
+| `1_Pooling/config.json` edited | the pinned digest |
+| `NOTICE` left unsubstituted | equality against the template |
+| `NOTICE` stamped `-dirty` | the `-dirty` grep |
+| `NOTICE` naming a commit the binary was not built from | equality, as a diff on line 1 |
+| the binary not executable | the mode check |
+| an arm64 binary in an archive named `x86_64-apple-darwin` | the Mach-O `cputype` |
+| a target with no recorded architecture | the arch table |
+| the binary under the size floor | the floor |
+| the binary stamped `-dirty` | the build-id grep |
+| the reranker linked in | `out/rerank_model/model.rs` present |
+| no generated encoder in the binary | `out/model/model.rs` absent |
+| a tag whose version the workspace does not declare | `Cargo.toml` |
+
+The synthetic binary is a real arm64 Mach-O header, 100 MiB of zeros, and the
+two string witnesses appended, which compresses to nothing and makes a
+seventeen-case sweep cost seconds rather than half an hour of `tar -czf` over
+154 MiB.
+
+The first run of that sweep reported sixteen catches and was worthless, which
+is worth recording because it is the same mistake twice in one project. Every
+mutant was packed as `a.tar.gz`, so every one of the sixteen failures was the
+*filename* check firing before anything else ran, and a harness that catches
+everything for one reason has established nothing — §47's "a model loaded the
+wrong way looks perfect during a test", and ci.yml's own "an empty suite and
+a passing suite look identical in a green check". The fix was a control case:
+a pristine archive that must pass. Without one, no negative result means
+anything.
+
+Two assertions could not be exercised here and are written down as such. The
+ELF arm of the architecture check has never run — nothing on this host is an
+ELF file worth packing — so `elf-x86_64` is read and not run, in the same
+sense §59.5 meant it. And the publish job reads with GNU tar what macOS wrote
+with BSD tar, a pairing that exists on no machine here.
+
+### 60.7 Not settled
+
+* **The check has never run in a release.** Everything above is a rehearsal
+  on one host. The first tag after this lands is the first time the `publish`
+  job's GNU tar reads a BSD tar archive, and the first time `actions/checkout`
+  runs in that job at all.
+* **A bad archive still exists as a workflow artifact.** The verify step is
+  after `download-artifact`, so the three archives have already been uploaded
+  by the build legs by the time anything looks inside them. What a failure
+  prevents is their becoming release assets, which is the thing that matters
+  and not the only thing that happens.
+* **The size floor is a floor.** No release-profile build without weights has
+  been weighed, here or anywhere in DESIGN.md. The number is bounded by
+  measurements on both sides and derived from none.
+* **The encoder witness is coupled to burn-onnx's codegen.** It fails loudly
+  and at a tag if the generated module stops panicking. Cheap to re-ground,
+  and it will be somebody's surprise when it happens.
+* **The x86_64 macOS asset has still never been started.** §50.8's first
+  bullet, unchanged through §59.6 and unchanged here: this check reads its
+  Mach-O header, which is one more thing known about a binary nothing has
+  run.
+* **A relative `XDG_DATA_HOME` is still only read.** §59.5's last paragraph,
+  carried forward untouched.

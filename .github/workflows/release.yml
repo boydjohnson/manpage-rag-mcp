@@ -216,6 +216,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      # This job did not check the repository out until §60. It needs the tree
+      # now because the check below compares the archive against it: the
+      # licences and READMEs byte for byte, `NOTICE` against the template it
+      # was substituted from, and the two `config.json` files against the
+      # digests `scripts/fetch-models.sh` already pins. On a tag push this
+      # checks out the tagged commit, which is the tree the archives were
+      # built from.
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -223,8 +231,56 @@ jobs:
       - name: One file of digests, for the release body
         run: |
           set -euo pipefail
+          # The sidecars were written on the machine that built each archive
+          # and then travelled through `upload-artifact`. §59.1 confirmed them
+          # by hand at a published tag; this is the same question asked before
+          # publishing instead of after. `*.sha256` does not match
+          # `SHA256SUMS`, so the check runs before that file exists rather
+          # than being careful about ordering later.
+          ( cd dist && sha256sum -c -- *.sha256 )
           cat dist/*.sha256 | sort -k2 > dist/SHA256SUMS
           cat dist/SHA256SUMS
+
+      # The gate §59.6 called the largest thing left before `v0.1.0`, which
+      # `v0.1.0` then shipped without. Nothing in either workflow had ever
+      # looked inside one of these archives; they were unpacked by hand at
+      # three tags, and §50.7's "five entries" went stale in §54 with nothing
+      # noticing. DESIGN.md §60.
+      #
+      # Here rather than in `ci.yml`, deliberately. The archives exist only in
+      # this job, so this is the one place the *real* artifact can be read
+      # instead of a lookalike — and CI never builds `--release`, so an
+      # archive assembled there would hold a different binary with no weights
+      # in it and no substituted `NOTICE`, which is §47's lesson about a model
+      # loaded the wrong way looking perfect during a test. Being a step
+      # before `action-gh-release` is the other half: a failure here means the
+      # release does not happen, where every hand count so far happened after
+      # the assets were already public.
+      #
+      # It also reads all three archives with one tar. Two of them were
+      # written by BSD tar on macOS and one by GNU tar on Linux, and nothing
+      # had ever compared their shapes; a per-leg check could not.
+      #
+      # The loop takes whatever is in `dist/` and reads each target off the
+      # filename, so adding a build leg needs no list updated here. The
+      # script's own target table is where a new target has to be declared,
+      # and `crates/manpage-embed/tests/archive.rs` fails on a pull request if
+      # the matrix gains one the table does not know.
+      - name: Verify what is actually in each archive
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          archives=(dist/*.tar.gz)
+          if [ "${#archives[@]}" -eq 0 ]; then
+            echo "::error::no archives to verify; the build job uploaded nothing"
+            exit 1
+          fi
+          for archive in "${archives[@]}"; do
+            ./scripts/verify-archive.sh "$archive" \
+              --tag "$GITHUB_REF_NAME" --commit "$GITHUB_SHA"
+          done
+          echo "${#archives[@]} archives verified against the manifest."
+
       - uses: softprops/action-gh-release@v3
         with:
           files: |
