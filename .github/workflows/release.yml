@@ -156,6 +156,35 @@ jobs:
             build-essential ca-certificates curl git pkg-config \
             zlib1g-dev zstd
 
+          # Tell git the workspace is trustworthy, through the environment
+          # rather than a config file.
+          #
+          # Root inside the container looks at a workspace owned by uid 1001
+          # on the host, which is exactly the shape CVE-2022-24765 made git
+          # refuse: "detected dubious ownership". `actions/checkout` does run
+          # `git config --global --add safe.directory` for this path, and it
+          # is not enough -- by the time the build runs,
+          # `/github/home/.gitconfig` does not exist, and git says so when
+          # asked. The measurement is in §61.
+          #
+          # So not `git config --global`, whose whole problem is depending on
+          # that file surviving. GIT_CONFIG_COUNT and its numbered pairs are
+          # read straight from the environment by every git process, and
+          # GITHUB_ENV carries them to every later step -- including the ones
+          # cargo spawns, which is where build.rs asks.
+          #
+          # Without this the Linux binary is stamped `0.1.0+unknown` while
+          # its own NOTICE names the commit, because the NOTICE is
+          # substituted from GITHUB_SHA by sed and never consults git. §60's
+          # verify-archive.sh catches the disagreement at publish, which is
+          # to say a tag push would have failed rather than shipped; this is
+          # the cause rather than the catch.
+          {
+            echo "GIT_CONFIG_COUNT=1"
+            echo "GIT_CONFIG_KEY_0=safe.directory"
+            echo "GIT_CONFIG_VALUE_0=$GITHUB_WORKSPACE"
+          } >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
       # A runner image ships rustup; this container does not, so install it
@@ -191,25 +220,6 @@ jobs:
       # does not record the path it was written from, so leaving it would
       # have unpacked a `models/`-rooted archive into the encoder directory.
       # ci.yml carries the same pair and they have to stay identical.
-      # Temporary, for one dispatch: the container leg stamped its binary
-      # `0.1.0+unknown` while both macOS legs got the commit, and `git()` in
-      # build.rs discarded the reason. This asks git exactly what build.rs
-      # asks it, with stderr kept, so the next rehearsal says why instead of
-      # another round of guessing. Remove once the cause is known.
-      - name: What git says here
-        run: |
-          echo "whoami: $(id -un) ($(id -u)), HOME=$HOME, PWD=$PWD"
-          echo "workspace owner: $(stat -c '%u:%g' . 2>/dev/null || stat -f '%u:%g' .)"
-          echo "git: $(command -v git || echo MISSING) $(git --version 2>&1)"
-          echo "--- global config:"
-          git config --global --list 2>&1 | sed 's/^/    /' || true
-          echo "--- rev-parse --short=12 HEAD:"
-          git rev-parse --short=12 HEAD 2>&1 | sed 's/^/    /' || true
-          echo "--- status --porcelain (first lines):"
-          git status --porcelain 2>&1 | head -5 | sed 's/^/    /' || true
-          echo "--- symbolic-ref -q HEAD:"
-          git symbolic-ref -q HEAD 2>&1 | sed 's/^/    /' || true
-
       - name: Cache the weights
         uses: actions/cache@v6
         with:
