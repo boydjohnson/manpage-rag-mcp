@@ -2,10 +2,15 @@
   <img src="assets/header.svg" alt="manpage-rag" width="100%">
 </p>
 
-A local MCP server giving agents surgical access to the host's manual pages:
-hybrid search over per-heading chunks, exact flag lookup, and the `SEE ALSO`
-cross-reference graph — with bounded responses, so a lookup costs tens of
-tokens instead of dumping a 25 KB `OPTIONS` section.
+Help your agent by giving it searchable access to the commands found in your
+manpages. It answers from the manuals installed on the machine it runs on
+rather than from memory, so the flags it quotes are the ones that machine
+actually has.
+
+A local MCP server over stdio: hybrid search over per-heading chunks, exact
+flag lookup, and the `SEE ALSO` cross-reference graph — with bounded
+responses, so a lookup costs tens of tokens instead of dumping a 25 KB
+`OPTIONS` section.
 
 See [DESIGN.md](DESIGN.md) for the data model, the MCP tool surface, and the
 measurements behind the parsing decisions.
