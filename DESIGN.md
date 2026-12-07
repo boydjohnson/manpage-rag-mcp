@@ -16154,8 +16154,9 @@ The second row is the one to notice. §50.8's first bullet — *the x86_64 macOS
 asset has never been started* — has been carried forward through §59.6,
 §60.7 and this section's own first draft. It has now been started, on an M1
 through Rosetta, and it completes a handshake and names its commit. Whether
-GitHub's arm64 macOS image carries Rosetta is a separate question, and the
-release step probes for it and says so rather than assuming either way.
+GitHub's arm64 macOS image carries Rosetta was a separate question when this
+was written; the release step probes for it rather than assuming either way,
+and §61.10 is the probe coming back yes.
 
 **This machine does not reproduce the defect, and the first draft of this
 section said it did.** The local toolchain is `rustc 1.101.0-nightly`; CI
@@ -16171,22 +16172,86 @@ pointer needs bytes to point at, under any compiler. The measurements above
 confirm the construction behaves as expected under one compiler that was
 never the one that failed. The compiler that failed is CI's, and the test
 that counts is therefore a `workflow_dispatch` rehearsal, which §61.6 is what
-makes possible.
+makes possible. §61.10 is that rehearsal, and it passed.
 
-### 61.10 Not settled
+### 61.10 The rehearsal, and then the release
 
+The rehearsal §61.6 exists to make possible: run `47839627880`,
+`workflow_dispatch` on the identical tree, `rustc 1.95.0`.
+
+| leg | stamp | handshake |
+| --- | --- | --- |
+| `x86_64-apple-darwin` | `build stamp 0.1.1+4f5fb9e5c891, not -dirty` | `handshake reports 0.1.1+4f5fb9e5c891` |
+| `x86_64-unknown-linux-gnu` | same | same |
+| `aarch64-apple-darwin` | same | same |
+
+The first row is the whole of §61.5's claim, on the compiler and target that
+rejected the previous attempt and that §61.9 could not reproduce. No
+`build id:` warnings anywhere, so §61.7 holds too.
+
+The second column answers a question §61.8 left open and this section can
+close: **GitHub's arm64 macOS image carries Rosetta.** The Intel binary is
+started by CI now, on every build, not merely checked. Worth reading the log
+carefully to believe it — the `no Rosetta on this runner` text appears in the
+Intel leg's output, as the echoed command, and the real line lands seventeen
+seconds into the step, which is about what Rosetta costs to translate a
+195 MB binary cold.
+
+Then `v0.1.1` on `880c2fd`, run `47845160692`, `event=push`. The tag was
+moved rather than reissued as `v0.1.2`: it had produced no release, so
+nothing could have consumed it, and `Cargo.toml` already declared `0.1.1`
+so a new number would have meant another bump first. `gh release view` was
+asked whether anything was attached before the delete, rather than assumed.
+
+All four jobs green, and the thing that had never run to completion did:
+
+```
+3 archives verified against the manifest.
+```
+
+§60 added that loop after `v0.1.0` was already cut, and the only tag that
+ever reached it died partway through its second archive. Each archive now
+reports the same eight lines, with `build stamp 0.1.1+880c2fd6e151` and the
+glibc floor among them.
+
+And from outside the pipeline, on the published artifacts rather than on
+CI's account of them:
+
+| check | result |
+| --- | --- |
+| `shasum -a 256 -c`, as the notes tell a user | 3 × `OK` |
+| `gh attestation verify` | 3 × ok, each naming `refs/tags/v0.1.1` |
+| `NOTICE` in each archive | `built from 880c2fd6e151` |
+| arm64 asset, started | `0.1.1+880c2fd6e151` |
+| **Linux asset in `ubuntu:22.04`** | **`glibc 2.35`, handshake `0.1.1+880c2fd6e151`, exit 0** |
+
+That last row is what §60 and this section were for. The same container
+refused `v0.1.0` outright, naming `GLIBC_2.38` *and* `GLIBC_2.39`, which is
+why a build targeting 2.39 alone would not have been the fix.
+
+### 61.11 Not settled
+
+* **Nothing asserts that `release.yml`'s matrix and `glibc-floor.sh`'s
+  ceilings agree.** `tests/archive.rs` has
+  `every_target_the_matrix_builds_has_an_expected_architecture` for exactly
+  this shape of drift against `ARCH_FOR`, and the ceiling table has no
+  equivalent — which is the gap the `UNDECLARED` arm below was added to make
+  loud rather than to close.
 * **`verify-archive.sh` and `build-stamp.sh` read the workspace version by
   different means** — a non-section-aware `sed` and a section-aware `awk`.
   They agree on this `Cargo.toml` and would both have to be wrong in the same
   direction to agree on a wrong one, but there are two readers of one fact.
 * **The `*-linux-gnu` `UNDECLARED` arm of `glibc-floor.sh` is still
   untested**, as §60 left it; it needs a second Linux target to exist.
-* **The x86_64 macOS asset has now been started, once, on a developer's
-  machine.** §50.8's first bullet, carried unchanged through §59.6 and
-  §60.7, and closed far enough to restate rather than repeat: §61.9 ran one
-  under Rosetta and it handshakes. What is still open is narrower — no
-  *published* Intel archive has been started, and whether the release does it
-  depends on Rosetta being present on GitHub's arm64 image, which the step
-  reports and does not require.
+* **The x86_64 macOS asset is started on every build now, and has still
+  never run on an Intel Mac.** §50.8's first bullet survived unchanged
+  through §59.6 and §60.7 and can finally be narrowed rather than repeated.
+  CI starts it under Rosetta on an arm64 runner and reads its version off the
+  wire (§61.10), and §61.9 did the same on an M1. What that does not do is
+  run it on the hardware it is built for: Rosetta exercises the binary, not
+  the machine. So this stops being "nothing has run it" and becomes "nothing
+  has run it natively", which is a smaller claim and still an open one. The
+  step probes for Rosetta rather than requiring it, so an image without it
+  degrades to the grep instead of failing.
 * **A relative `XDG_DATA_HOME` is still only read.** §59.5's last paragraph,
   carried forward untouched.
