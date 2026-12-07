@@ -4380,7 +4380,7 @@ checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 
 [[package]]
 name = "manpage-embed"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "arroy",
@@ -4399,7 +4399,7 @@ dependencies = [
 
 [[package]]
 name = "manpage-index"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -4415,7 +4415,7 @@ dependencies = [
 
 [[package]]
 name = "manpage-mcp-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "etcetera",
@@ -4434,7 +4434,7 @@ dependencies = [
 
 [[package]]
 name = "manpage-parser"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "blake3",
