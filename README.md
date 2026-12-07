@@ -12,100 +12,6 @@ flag lookup, and the `SEE ALSO` cross-reference graph — with bounded
 responses, so a lookup costs tens of tokens instead of dumping a 25 KB
 `OPTIONS` section.
 
-## Layout
-
-```
-crates/
-  manpage-parser/      roff/mdoc -> structured ManPage & ManSectionChunk   [implemented]
-  manpage-index/       BM25 + SQLite + rank fusion                         [implemented]
-  manpage-embed/       bge-small-en-v1.5 via burn-onnx + arroy vectors    [implemented]
-  manpage-mcp-server/  rmcp server binary (stdio + optional HTTP)          [implemented]
-```
-
-Building needs a C toolchain: `manpage-parser` depends on `libmandoc-rs`, which
-vendors a pinned copy of libmandoc.
-
-## manpage-parser
-
-Parses both macro packages (`man(7)` and `mdoc(7)`), resolves `.so` aliases,
-reads gzip and zstd, and lowers each page into per-heading chunks carrying the
-flag tokens and flag/description pairs that exact lookup needs.
-
-```rust
-let roots = manpage_parser::man_roots(&[]);
-let parser = manpage_parser::ManParser::new().with_include_roots(roots.clone());
-
-for file in manpage_parser::discover(&roots) {
-    let page = parser.parse(&file)?;
-    println!("{} — {:?}", page.id, page.summary);
-}
-```
-
-On this host `sweep` finds 27,142 pages across 19 manual roots and reads the
-24,077 that survive duplicate resolution in ~23s with no failures, yielding
-96,467 flag entries and 49,467 cross-reference edges. The 3,065 it passes over
-are extra copies of a `(name, section)` an earlier manual root already
-supplied — eight `node(1)`s, one per toolchain on the `MANPATH` — resolved the
-way `man(1)` resolves them.
-
-## manpage-index
-
-Chunk-level BM25 (`tantivy`) over the parser's output, with exact flag, section
-and heading matching; SQLite holds the prose, the flag entries, the `SEE ALSO`
-graph and the fingerprints that make reindexing incremental. Lexical and
-semantic result lists are fused by rank, so attaching a vector retriever later
-changes no call sites.
-
-```rust
-let mut index = manpage_index::ManIndex::open("~/.cache/manpage-rag")?;
-index.reindex(&[], false, &mut |done, total| eprintln!("{done}/{total}"))?;
-
-for hit in index.search(&SearchRequest::new("throttle bandwidth per transfer"))? {
-    println!("{}({}) {} — {}", hit.page_name, hit.section, hit.heading, hit.snippet);
-}
-
-let flag = index.lookup_flag(&FlagRequest::new("tar", "--strip-components"))?;
-```
-
-## Try it
-
-All of this runs against the manuals already on your machine, and none of it
-needs the server.
-
-Show one page's structured record:
-
-```bash
-cargo run -p manpage-parser --example show -- /usr/share/man/man1/tar.1
-```
-
-Parse every page on the host and report coverage:
-
-```bash
-cargo run --release -p manpage-parser --example sweep
-```
-
-Dump the libmandoc syntax tree, for a file or for roff source lines:
-
-```bash
-cargo run -p manpage-parser --example ast -- '.Sh NAME' '.Nm tar' '.Nd an example'
-```
-
-Build a lexical index over the host:
-
-```bash
-cargo run --release -p manpage-index --example build -- /tmp/manpage-index
-```
-
-Then query what it built, by prose or by flag:
-
-```bash
-cargo run --release -p manpage-index --example build -- /tmp/manpage-index --query "extract an archive"
-```
-
-```bash
-cargo run --release -p manpage-index --example build -- /tmp/manpage-index --flag tar:--strip-components
-```
-
 ## manpage-mcp-server
 
 An MCP server over stdio. It publishes eight tools: `search_man`,
@@ -170,7 +76,8 @@ cd manpage-rag-mcp
 cargo install --path crates/manpage-mcp-server
 ```
 
-Building needs a C toolchain, for the same reason the parser does.
+Building needs a C toolchain: the parser depends on `libmandoc-rs`,
+which vendors a pinned copy of libmandoc.
 
 ### Point a client at it
 
@@ -201,6 +108,116 @@ tool fails with the same instruction until then.
 
 Diagnostics go to stderr — stdout carries protocol frames and nothing else.
 `$MANPAGE_RAG_LOG` sets the filter and defaults to `warn`.
+
+## What it answers well
+
+Ask in prose, naming no tool. The top three hits are three different tools,
+each with the flag that does it:
+
+```
+search_man("resume a download that was interrupted partway")
+
+wget(1)       OPTIONS               --continue
+openrsync(1)  DESCRIPTION           --partial-dir
+sftp(1)       INTERACTIVE COMMANDS  reget
+```
+
+Ask for a flag by name and the answer is exact rather than a guess — and
+when there is no such flag, you get the ones on that page that resemble it
+instead of a confident invention:
+
+```
+lookup_flag("tar", "--strip-components")
+
+tar(1) OPTIONS — --strip-components count
+  Remove the specified number of leading path elements. Pathnames with
+  fewer elements will be silently skipped. Note that the pathname is
+  edited after checking inclusion/exclusion patterns but before security
+  checks.
+```
+
+Both of those are this host's answers, not illustrations.
+
+## Try it
+
+All of this runs against the manuals already on your machine, and none of it
+needs the server.
+
+Show one page's structured record:
+
+```bash
+cargo run -p manpage-parser --example show -- /usr/share/man/man1/tar.1
+```
+
+Parse every page on the host and report coverage:
+
+```bash
+cargo run --release -p manpage-parser --example sweep
+```
+
+Dump the libmandoc syntax tree, for a file or for roff source lines:
+
+```bash
+cargo run -p manpage-parser --example ast -- '.Sh NAME' '.Nm tar' '.Nd an example'
+```
+
+Build a lexical index over the host:
+
+```bash
+cargo run --release -p manpage-index --example build -- /tmp/manpage-index
+```
+
+Then query what it built, by prose or by flag:
+
+```bash
+cargo run --release -p manpage-index --example build -- /tmp/manpage-index --query "extract an archive"
+```
+
+```bash
+cargo run --release -p manpage-index --example build -- /tmp/manpage-index --flag tar:--strip-components
+```
+
+## manpage-parser
+
+Parses both macro packages (`man(7)` and `mdoc(7)`), resolves `.so` aliases,
+reads gzip and zstd, and lowers each page into per-heading chunks carrying the
+flag tokens and flag/description pairs that exact lookup needs.
+
+```rust
+let roots = manpage_parser::man_roots(&[]);
+let parser = manpage_parser::ManParser::new().with_include_roots(roots.clone());
+
+for file in manpage_parser::discover(&roots) {
+    let page = parser.parse(&file)?;
+    println!("{} — {:?}", page.id, page.summary);
+}
+```
+
+On this host `sweep` finds 27,142 pages across 19 manual roots and reads the
+24,077 that survive duplicate resolution in ~23s with no failures, yielding
+96,467 flag entries and 49,467 cross-reference edges. The 3,065 it passes over
+are extra copies of a `(name, section)` an earlier manual root already
+supplied — eight `node(1)`s, one per toolchain on the `MANPATH` — resolved the
+way `man(1)` resolves them.
+
+## manpage-index
+
+Chunk-level BM25 (`tantivy`) over the parser's output, with exact flag, section
+and heading matching; SQLite holds the prose, the flag entries, the `SEE ALSO`
+graph and the fingerprints that make reindexing incremental. Lexical and
+semantic result lists are fused by rank, so attaching a vector retriever later
+changes no call sites.
+
+```rust
+let mut index = manpage_index::ManIndex::open("~/.cache/manpage-rag")?;
+index.reindex(&[], false, &mut |done, total| eprintln!("{done}/{total}"))?;
+
+for hit in index.search(&SearchRequest::new("throttle bandwidth per transfer"))? {
+    println!("{}({}) {} — {}", hit.page_name, hit.section, hit.heading, hit.snippet);
+}
+
+let flag = index.lookup_flag(&FlagRequest::new("tar", "--strip-components"))?;
+```
 
 ## Tests
 
