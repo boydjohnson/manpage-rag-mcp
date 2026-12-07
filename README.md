@@ -195,7 +195,6 @@ The weights are not in the repository; see
 [crates/manpage-embed/models/README.md](crates/manpage-embed/models/README.md). Without
 them the workspace still builds and tests, with the encoder absent.
 
-
 The table below is not reproducible by anything in the tree. The harness that
 produced it took a `--bench 256` flag that `probe.rs` stopped parsing in
 `cd46e4a`. DESIGN.md §9.4 says where the figures came from and why a
