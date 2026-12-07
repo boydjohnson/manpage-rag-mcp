@@ -12,9 +12,6 @@ flag lookup, and the `SEE ALSO` cross-reference graph — with bounded
 responses, so a lookup costs tens of tokens instead of dumping a 25 KB
 `OPTIONS` section.
 
-See [DESIGN.md](DESIGN.md) for the data model, the MCP tool surface, and the
-measurements behind the parsing decisions.
-
 ## Layout
 
 ```
@@ -44,27 +41,7 @@ for file in manpage_parser::discover(&roots) {
 }
 ```
 
-### Try it
-
-Show one page's structured record:
-
-```bash
-cargo run -p manpage-parser --example show -- /usr/share/man/man1/tar.1
-```
-
-Parse every page on the host and report coverage:
-
-```bash
-cargo run --release -p manpage-parser --example sweep
-```
-
-Dump the libmandoc syntax tree, for a file or for roff source lines:
-
-```bash
-cargo run -p manpage-parser --example ast -- '.Sh NAME' '.Nm tar' '.Nd an example'
-```
-
-On this host the sweep finds 27,142 pages across 19 manual roots and reads the
+On this host `sweep` finds 27,142 pages across 19 manual roots and reads the
 24,077 that survive duplicate resolution in ~23s with no failures, yielding
 96,467 flag entries and 49,467 cross-reference edges. The 3,065 it passes over
 are extra copies of a `(name, section)` an earlier manual root already
@@ -90,13 +67,36 @@ for hit in index.search(&SearchRequest::new("throttle bandwidth per transfer"))?
 let flag = index.lookup_flag(&FlagRequest::new("tar", "--strip-components"))?;
 ```
 
-### Try it
+## Try it
+
+All of this runs against the manuals already on your machine, and none of it
+needs the server.
+
+Show one page's structured record:
+
+```bash
+cargo run -p manpage-parser --example show -- /usr/share/man/man1/tar.1
+```
+
+Parse every page on the host and report coverage:
+
+```bash
+cargo run --release -p manpage-parser --example sweep
+```
+
+Dump the libmandoc syntax tree, for a file or for roff source lines:
+
+```bash
+cargo run -p manpage-parser --example ast -- '.Sh NAME' '.Nm tar' '.Nd an example'
+```
+
+Build a lexical index over the host:
 
 ```bash
 cargo run --release -p manpage-index --example build -- /tmp/manpage-index
 ```
 
-Then query the index it built:
+Then query what it built, by prose or by flag:
 
 ```bash
 cargo run --release -p manpage-index --example build -- /tmp/manpage-index --query "extract an archive"
