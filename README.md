@@ -56,7 +56,9 @@ to read what it checked.
 
 Unpack it and put the `manpage-mcp-server` binary on your `PATH`. The archive
 carries the binary, the encoder's `config.json` files, both licences and a
-`NOTICE` naming the version and commit it was built from.
+`NOTICE` naming the version and commit it was built from. The encoder's
+weights are compiled into the binary, which is what makes the archives 82 to
+93 MiB; there is nothing else to fetch and no model runtime to install.
 
 One caveat worth reading before picking a file: all three archives are
 checked at every release, but only two have been *started* — on Apple
@@ -90,23 +92,8 @@ tar(1) OPTIONS — --strip-components count
   checks.
 ```
 
-Both of those are this host's answers, not illustrations.
-
-### Build it yourself
-
-The encoder's weights are compiled into the binary, so a plain
-`cargo install` produces a different and worse program — the lexical-only
-half, with no vector search. Fetch the weights first:
-
-```bash
-git clone https://github.com/boydjohnson/manpage-rag-mcp
-cd manpage-rag-mcp
-./scripts/fetch-models.sh encoder
-cargo install --path crates/manpage-mcp-server
-```
-
-Building needs a C toolchain: the parser depends on `libmandoc-rs`,
-which vendors a pinned copy of libmandoc.
+Both of those are real answers from an M1 Pro MacBook running macOS 27.2,
+not illustrations.
 
 ### Point a client at it
 
@@ -131,7 +118,7 @@ nothing rather than an error; if you moved an index built before the
 absent and a line on stderr says so.
 
 Nothing is indexed until something indexes it. Call `reindex_man_pages` with
-no arguments, which walks this host's manual path and takes a few minutes,
+no arguments, which walks your machine's manual path and takes a few minutes,
 or build the index out of band with `manpage-index`'s example above. Every
 tool fails with the same instruction until then.
 
@@ -142,6 +129,9 @@ Diagnostics go to stderr — stdout carries protocol frames and nothing else.
 
 All of this runs against the manuals already on your machine, and none of it
 needs the server.
+
+Building the examples needs a C toolchain: the parser depends on
+`libmandoc-rs`, which vendors a pinned copy of libmandoc.
 
 Show one page's structured record:
 
@@ -193,12 +183,12 @@ for file in manpage_parser::discover(&roots) {
 }
 ```
 
-On this host `sweep` finds 27,142 pages across 19 manual roots and reads the
-24,077 that survive duplicate resolution in ~23s with no failures, yielding
-96,467 flag entries and 49,467 cross-reference edges. The 3,065 it passes over
-are extra copies of a `(name, section)` an earlier manual root already
-supplied — eight `node(1)`s, one per toolchain on the `MANPATH` — resolved the
-way `man(1)` resolves them.
+On that same M1 Pro, `sweep` finds 27,142 pages across 19 manual roots and
+reads the 24,077 that survive duplicate resolution in ~23s with no failures,
+yielding 96,467 flag entries and 49,467 cross-reference edges. The 3,065 it
+passes over are extra copies of a `(name, section)` an earlier manual root
+already supplied — eight `node(1)`s, one per toolchain on the `MANPATH` —
+resolved the way `man(1)` resolves them.
 
 ## manpage-index
 
@@ -243,7 +233,7 @@ let mut index = ManIndex::open(dir.join("index"))?.with_semantic(Box::new(store)
 index.reindex(&[], false, &mut |done, total| eprintln!("{done}/{total}"))?;
 ```
 
-This host's corpus comes to 321,757 passages: one per flag entry, plus
+That Mac's corpus comes to 321,757 passages: one per flag entry, plus
 ~900-byte overlapping windows over the prose of sections that have no flags.
 
 The weights are not in the repository; see
@@ -254,7 +244,7 @@ them the workspace still builds and tests, with the encoder absent.
 # What the embedding job comes to, without embedding any of it.
 cargo run --release -p manpage-embed --example index -- --count
 
-# Build the hybrid index over this host and query it.
+# Build the hybrid index over your machine and query it.
 cargo run --release -p manpage-embed --example index --features metal -- /tmp/manpage-rag
 
 # Rank passages against queries the lexical index gets wrong.
@@ -271,7 +261,7 @@ Backends are a build flag and change only how long the first build takes —
 every one of them agrees with the others to within 3.3e-07 absolute, measured
 across all 98,304 components of 256 vectors (DESIGN.md §9.4.2):
 
-| Feature | Passages/s on this Mac | 300,000 passages |
+| Feature | Passages/s on an M1 Pro | 300,000 passages |
 | --- | --- | --- |
 | `metal` | 146.8 | ~34 min |
 | `wgpu` (portable GPU) | 40.7 | ~2.1 h |
