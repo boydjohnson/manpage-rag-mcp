@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 260" width="1200" height="260" role="img" aria-label="manpage-rag">
+  <title>manpage-rag</title>
+
+  <!-- Cloth-bound board. One neutral linen tone, so it sits the same way in
+       GitHub's light and dark themes; no &lt;style&gt; element, because
+       GitHub's SVG sanitiser strips those. -->
+  <rect x="0" y="0" width="1200" height="260" fill="#EFE9DD"/>
+  <rect x="0" y="0" width="1200" height="6" fill="#E2DACA"/>
+  <rect x="0" y="254" width="1200" height="6" fill="#E2DACA"/>
+
+  <!-- Spine, with the raised bands of a sewn binding. -->
+  <rect x="0" y="0" width="96" height="260" fill="#E6DECE"/>
+  <g stroke="#B9AE9A" stroke-width="1.6">
+    <line x1="0" y1="42" x2="96" y2="42"/>
+    <line x1="0" y1="84" x2="96" y2="84"/>
+    <line x1="0" y1="130" x2="96" y2="130"/>
+    <line x1="0" y1="176" x2="96" y2="176"/>
+    <line x1="0" y1="218" x2="96" y2="218"/>
+  </g>
+  <line x1="96" y1="0" x2="96" y2="260" stroke="#AEA28C" stroke-width="2"/>
+  <line x1="104" y1="0" x2="104" y2="260" stroke="#CFC5B2" stroke-width="1"/>
+
+  <!-- Double fillet, blind-stamped: one heavy rule, one hair rule inside it. -->
+  <rect x="140" y="28" width="1032" height="204" fill="none" stroke="#9C9284" stroke-width="2"/>
+  <rect x="150" y="38" width="1012" height="184" fill="none" stroke="#B5AB9A" stroke-width="0.9"/>
+
+  <!-- Corner ornaments: a tick across each corner of the heavy rule. -->
+  <g stroke="#9C9284" stroke-width="1.4">
+    <line x1="140" y1="46" x2="158" y2="28"/>
+    <line x1="1154" y1="28" x2="1172" y2="46"/>
+    <line x1="140" y1="214" x2="158" y2="232"/>
+    <line x1="1154" y1="232" x2="1172" y2="214"/>
+  </g>
+
+  <g font-family="Iowan Old Style, Palatino Linotype, Palatino, Georgia, serif" text-anchor="middle">
+    <text x="656" y="124" font-size="58" fill="#332F28" letter-spacing="1.5">manpage-rag</text>
+    <line x1="536" y1="150" x2="776" y2="150" stroke="#B5AB9A" stroke-width="1"/>
+    <text x="656" y="187" font-size="22" fill="#6C6356" letter-spacing="2.6">the host&#8217;s manual pages, over MCP</text>
+  </g>
+</svg>

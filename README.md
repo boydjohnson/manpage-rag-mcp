@@ -1,4 +1,6 @@
-# manpage-rag
+<p align="center">
+  <img src="assets/header.svg" alt="manpage-rag" width="100%">
+</p>
 
 A local MCP server giving agents surgical access to the host's manual pages:
 hybrid search over per-heading chunks, exact flag lookup, and the `SEE ALSO`
@@ -109,23 +111,60 @@ that write; the index is never written without an explicit call either way.
 
 ### Install
 
-From a checkout:
+Releases are at
+[**/releases**](https://github.com/boydjohnson/manpage-rag-mcp/releases). The
+current build is **`v0.1.0-rc2`**. Nothing stable is cut yet, so every
+release is marked pre-release and a download has to name the tag — once
+`v0.1.0` lands, `/releases/latest` starts resolving and the tag below can be
+dropped.
+
+| platform | archive |
+| --- | --- |
+| macOS, Apple silicon | `manpage-mcp-server-v0.1.0-rc2-aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `manpage-mcp-server-v0.1.0-rc2-x86_64-apple-darwin.tar.gz` |
+| Linux, x86-64 | `manpage-mcp-server-v0.1.0-rc2-x86_64-unknown-linux-gnu.tar.gz` |
 
 ```bash
+gh release download v0.1.0-rc2 --repo boydjohnson/manpage-rag-mcp \
+  --pattern '*-aarch64-apple-darwin.tar.gz' --pattern 'SHA256SUMS'
+```
+
+Every release publishes `SHA256SUMS`, and each archive is attested, so both
+halves can be checked before anything is unpacked:
+
+```bash
+sha256sum -c --ignore-missing SHA256SUMS   # shasum -a 256 -c on macOS
+gh attestation verify manpage-mcp-server-v0.1.0-rc2-*.tar.gz \
+  --repo boydjohnson/manpage-rag-mcp
+```
+
+`sha256sum` says `OK`; `gh attestation verify` says nothing at all and exits
+`0`, which is success rather than a no-op — add `--format json` if you want
+to read what it checked.
+
+Unpack it and put the `manpage-mcp-server` binary on your `PATH`. The archive
+carries the binary, the encoder's `config.json` files, both licences and a
+`NOTICE` naming the version and commit it was built from.
+
+One caveat worth reading before picking a file: all three archives are
+checked at every release, but only two have been *started* — on Apple
+silicon and on Linux x86-64. The Intel macOS binary is the right
+architecture and nothing more is known about it.
+
+### Build it yourself
+
+The encoder's weights are compiled into the binary, so a plain
+`cargo install` produces a different and worse program — the lexical-only
+half, with no vector search. Fetch the weights first:
+
+```bash
+git clone https://github.com/boydjohnson/manpage-rag-mcp
+cd manpage-rag-mcp
+./scripts/fetch-models.sh encoder
 cargo install --path crates/manpage-mcp-server
 ```
 
-Or take a release archive — `manpage-mcp-server-<version>-<target>.tar.gz`
-for `aarch64-apple-darwin`, `x86_64-apple-darwin` or
-`x86_64-unknown-linux-gnu`. Each carries the binary, the encoder's
-`config.json` files and a `NOTICE`; verify it against the published
-`.sha256` before unpacking.
-
-The three are built by one job and are not equally exercised. All three
-archives have been unpacked and checked — digest, entries and `NOTICE` —
-but only the `aarch64-apple-darwin` binary has been *run*. The other two
-are the right architecture and that is all anyone knows about them; no
-Intel Mac has started one. On those two, prefer `cargo install --path`.
+Building needs a C toolchain, for the same reason the parser does.
 
 ### Point a client at it
 
