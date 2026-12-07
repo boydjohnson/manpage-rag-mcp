@@ -343,6 +343,15 @@ from was not clean. DESIGN.md §59.3 is what that looked like last time —
 a weights cache restoring a tracked file over the checkout."
 note "build id $expected_build, not -dirty"
 
+# What makes the binary start somewhere other than the machine that built it.
+#
+# The ceiling, the extraction and the wording all live in one script because
+# `release.yml`'s build job asks the same question of the binary it has just
+# compiled — see the comment at the top of that file for why a fact shared
+# between these two files does not get two copies here.
+"$(dirname "$0")/glibc-floor.sh" --check "$target" "$bin"
+
+
 # The encoder is in and the reranker is out, which is what the NOTICE tells
 # every downloader. `burn-onnx`'s generated module bakes its own `file!()`
 # into every `expect` in it (§50.7 found those strings and worked out what

@@ -33,6 +33,12 @@ which carries one archive per platform. Each is named
 | macOS, Intel | `x86_64-apple-darwin` |
 | Linux, x86-64 | `x86_64-unknown-linux-gnu` |
 
+The Linux archive needs a glibc at least as new as the one it was built
+against, and the loader refuses the whole binary rather than degrading if it
+is older. `v0.1.0` was built on Ubuntu 24.04 and wants **glibc 2.39**, so it
+does not start on 22.04 LTS; releases after it are built inside a 22.04
+container and want only **2.35**. `ldd --version` says what you have.
+
 Naming no tag takes the latest release:
 
 ```bash

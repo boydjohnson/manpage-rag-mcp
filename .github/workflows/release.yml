@@ -63,6 +63,22 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    # ci.yml has carried this since it was written and this file never copied
+    # it, which did not matter while every step ran on a runner image: the
+    # implicit default there is `bash -e`. Inside a container it is `sh -e`,
+    # because the runner will not assume an arbitrary image has bash — and
+    # `Assemble the archive` opens with `set -euo pipefail`, which POSIX sh
+    # rejects outright: "Illegal option -o pipefail", exit 2, after a
+    # twenty-minute build. The second rehearsal of the container leg died
+    # there.
+    #
+    # So this is not a preference. It is the thing that made `pipefail` true
+    # in a file that had been relying on the host image to supply it, and it
+    # is `bash` on the macOS legs either way.
+    shell: bash
+
 env:
   RUST_VERSION: "1.95.0"
   CARGO_TERM_COLOR: always
@@ -71,6 +87,10 @@ jobs:
   build:
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
+    # Only the Linux leg sets this. A macOS runner cannot run a container at
+    # all, so those entries leave `container` unset and this evaluates to the
+    # empty string, which Actions treats as "no container".
+    container: ${{ matrix.container }}
     # `attest-build-provenance` needs these, and Actions has no step-level
     # permissions to scope them more tightly than the job.
     permissions:
@@ -92,14 +112,96 @@ jobs:
           - target: x86_64-apple-darwin
             runner: macos-latest
             features: metal
+          # Built inside 22.04 rather than on the runner, so the glibc floor
+          # is a decision instead of a property of whatever image GitHub
+          # happens to hand out. v0.1.0 shipped with a 2.39 floor picked up
+          # from `ubuntu-24.04`, which does not start on 22.04 LTS at all.
+          #
+          # The image and not `runs-on: ubuntu-22.04`: that label was
+          # deprecated on 2026-09-17 and is retired on 2027-04-17, so it buys
+          # about fifteen months. An image outlives the runner label.
+          #
+          # `runner` stays on a supported label because the container is what
+          # decides the floor; the host only has to start it.
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04
+            container: ubuntu:22.04
             features: ""
     steps:
+      # Before `checkout`, deliberately. A bare `ubuntu:22.04` has no git, and
+      # `actions/checkout` without it falls back to a REST tarball: a tree with
+      # no `.git`, where `crates/manpage-mcp-server/build.rs` reports the build
+      # id as `unknown` rather than the commit. §59.3 is the whole argument for
+      # caring what that id says.
+      #
+      # `build-essential` is the one that is not optional either way: the parser
+      # compiles a vendored copy of libmandoc, and a runner image has a C
+      # toolchain where this image does not.
+      #
+      # `zlib1g-dev` for the same reason, found the hard way: the first
+      # rehearsal of this job died on `zlib.h: No such file or directory`
+      # compiling libmandoc's read.c. The runner image carries that header and
+      # this one does not, and the shipped binary says so plainly in its own
+      # `NEEDED libz.so.1` — zlib is the one C library here linked
+      # dynamically rather than vendored, so it needs headers at build time
+      # and the shared object at run time. `zstd` is the CLI, for
+      # `actions/cache`, which falls back to gzip without it.
+      - name: Prepare the container
+        if: matrix.container != ''
+        run: |
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl git pkg-config \
+            zlib1g-dev zstd
+
+          # Tell git the workspace is trustworthy, through the environment
+          # rather than a config file.
+          #
+          # Root inside the container looks at a workspace owned by uid 1001
+          # on the host, which is exactly the shape CVE-2022-24765 made git
+          # refuse: "detected dubious ownership". `actions/checkout` does run
+          # `git config --global --add safe.directory` for this path, and it
+          # is not enough -- by the time the build runs,
+          # `/github/home/.gitconfig` does not exist, and git says so when
+          # asked. The measurement is in §61.
+          #
+          # So not `git config --global`, whose whole problem is depending on
+          # that file surviving. GIT_CONFIG_COUNT and its numbered pairs are
+          # read straight from the environment by every git process, and
+          # GITHUB_ENV carries them to every later step -- including the ones
+          # cargo spawns, which is where build.rs asks.
+          #
+          # Without this the Linux binary is stamped `0.1.0+unknown` while
+          # its own NOTICE names the commit, because the NOTICE is
+          # substituted from GITHUB_SHA by sed and never consults git. §60's
+          # verify-archive.sh catches the disagreement at publish, which is
+          # to say a tag push would have failed rather than shipped; this is
+          # the cause rather than the catch.
+          {
+            echo "GIT_CONFIG_COUNT=1"
+            echo "GIT_CONFIG_KEY_0=safe.directory"
+            echo "GIT_CONFIG_VALUE_0=$GITHUB_WORKSPACE"
+          } >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v5
 
+      # A runner image ships rustup; this container does not, so install it
+      # where it is missing rather than branching on `matrix.container` — the
+      # condition that matters is whether the tool is there.
+      #
+      # PATH twice over: `GITHUB_PATH` reaches the *next* step, and the rustup
+      # calls below are in this one.
       - name: Install Rust ${{ env.RUST_VERSION }}
         run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --no-modify-path --profile minimal \
+                   --default-toolchain "$RUST_VERSION"
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
           rustup target add "${{ matrix.target }}"
@@ -143,6 +245,22 @@ jobs:
               --target "${{ matrix.target }}" \
               -p manpage-mcp-server
           fi
+
+      # Asked here as well as in `verify-archive.sh`, which asks it of the
+      # binary inside the finished archive during `publish`. Two callers, one
+      # script, on purpose.
+      #
+      # Not redundant: `publish` is gated on `github.event_name == 'push'`, so
+      # a `workflow_dispatch` never reaches it, and the archive-level check
+      # therefore cannot be rehearsed. Without this step the claim this whole
+      # leg exists to make -- that the Linux binary starts on 22.04 -- would
+      # first be tested by a real tag push. The third rehearsal of this job
+      # went green while proving nothing about it, which is how this step came
+      # to be here.
+      - name: Check the glibc floor
+        run: |
+          ./scripts/glibc-floor.sh --check "${{ matrix.target }}" \
+            "target/${{ matrix.target }}/release/manpage-mcp-server"
 
       # The weights are inside the binary, so this is the only "beside the
       # weights" a user ever sees — which is where CLAUDE.md's rule about
