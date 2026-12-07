@@ -119,59 +119,20 @@ absent and a line on stderr says so.
 
 Nothing is indexed until something indexes it. Call `reindex_man_pages` with
 no arguments, which walks your machine's manual path and takes a few minutes,
-or build the index out of band with `manpage-index`'s example below. Every
+or build the index out of band with the `manpage-index` crate. Every
 tool fails with the same instruction until then.
 
 Diagnostics go to stderr — stdout carries protocol frames and nothing else.
 `$MANPAGE_RAG_LOG` sets the filter and defaults to `warn`.
-
-## Try it
-
-All of this runs against the manuals already on your machine, and none of it
-needs the server.
-
-Building the examples needs a C toolchain: the parser depends on
-`libmandoc-rs`, which vendors a pinned copy of libmandoc.
-
-Show one page's structured record:
-
-```bash
-cargo run -p manpage-parser --example show -- /usr/share/man/man1/tar.1
-```
-
-Parse every page on the host and report coverage:
-
-```bash
-cargo run --release -p manpage-parser --example sweep
-```
-
-Dump the libmandoc syntax tree, for a file or for roff source lines:
-
-```bash
-cargo run -p manpage-parser --example ast -- '.Sh NAME' '.Nm tar' '.Nd an example'
-```
-
-Build a lexical index over the host:
-
-```bash
-cargo run --release -p manpage-index --example build -- /tmp/manpage-index
-```
-
-Then query what it built, by prose or by flag:
-
-```bash
-cargo run --release -p manpage-index --example build -- /tmp/manpage-index --query "extract an archive"
-```
-
-```bash
-cargo run --release -p manpage-index --example build -- /tmp/manpage-index --flag tar:--strip-components
-```
 
 ## manpage-parser
 
 Parses both macro packages (`man(7)` and `mdoc(7)`), resolves `.so` aliases,
 reads gzip and zstd, and lowers each page into per-heading chunks carrying the
 flag tokens and flag/description pairs that exact lookup needs.
+
+It wraps `libmandoc-rs`, which vendors a pinned copy of libmandoc, so building
+it needs a C toolchain.
 
 ```rust
 let roots = manpage_parser::man_roots(&[]);
@@ -183,11 +144,11 @@ for file in manpage_parser::discover(&roots) {
 }
 ```
 
-On that same M1 Pro, `sweep` finds 27,142 pages across 19 manual roots and
-reads the 24,077 that survive duplicate resolution in ~23s with no failures,
-yielding 96,467 flag entries and 49,467 cross-reference edges. The 3,065 it
-passes over are extra copies of a `(name, section)` an earlier manual root
-already supplied — eight `node(1)`s, one per toolchain on the `MANPATH` —
+On that same M1 Pro, a full sweep finds 27,142 pages across 19 manual roots
+and reads the 24,077 that survive duplicate resolution in ~23s with no
+failures, yielding 96,467 flag entries and 49,467 cross-reference edges. The
+3,065 it passes over are extra copies of a `(name, section)` an earlier manual
+root already supplied — eight `node(1)`s, one per toolchain on the `MANPATH` —
 resolved the way `man(1)` resolves them.
 
 ## manpage-index
@@ -240,22 +201,11 @@ The weights are not in the repository; see
 [crates/manpage-embed/models/README.md](crates/manpage-embed/models/README.md). Without
 them the workspace still builds and tests, with the encoder absent.
 
-```bash
-# What the embedding job comes to, without embedding any of it.
-cargo run --release -p manpage-embed --example index -- --count
 
-# Build the hybrid index over your machine and query it.
-cargo run --release -p manpage-embed --example index --features metal -- /tmp/manpage-rag
-
-# Rank passages against queries the lexical index gets wrong.
-cargo run --release -p manpage-embed --example probe --features manpage-embed/metal
-```
-
-There is deliberately no throughput command in that list any more. One used
-to be documented here — `--bench 256` — and `probe.rs` stopped parsing it in
-`cd46e4a` while this line stayed, so the table below is not reproducible by
-anything in the tree. DESIGN.md §9.4 says where the figures came from and why
-a replacement harness should not copy the old one.
+The table below is not reproducible by anything in the tree. The harness that
+produced it took a `--bench 256` flag that `probe.rs` stopped parsing in
+`cd46e4a`. DESIGN.md §9.4 says where the figures came from and why a
+replacement should not copy the old one.
 
 Backends are a build flag and change only how long the first build takes —
 every one of them agrees with the others to within 3.3e-07 absolute, measured
