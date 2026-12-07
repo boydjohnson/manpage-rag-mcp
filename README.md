@@ -170,12 +170,6 @@ for hit in index.search(&SearchRequest::new("throttle bandwidth per transfer"))?
 let flag = index.lookup_flag(&FlagRequest::new("tar", "--strip-components"))?;
 ```
 
-## Tests
-
-```bash
-cargo test --workspace
-```
-
 ## Embeddings and hybrid search
 
 `manpage-embed` imports [bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5)
