@@ -217,6 +217,22 @@ jobs:
               -p manpage-mcp-server
           fi
 
+      # Asked here as well as in `verify-archive.sh`, which asks it of the
+      # binary inside the finished archive during `publish`. Two callers, one
+      # script, on purpose.
+      #
+      # Not redundant: `publish` is gated on `github.event_name == 'push'`, so
+      # a `workflow_dispatch` never reaches it, and the archive-level check
+      # therefore cannot be rehearsed. Without this step the claim this whole
+      # leg exists to make -- that the Linux binary starts on 22.04 -- would
+      # first be tested by a real tag push. The third rehearsal of this job
+      # went green while proving nothing about it, which is how this step came
+      # to be here.
+      - name: Check the glibc floor
+        run: |
+          ./scripts/glibc-floor.sh --check "${{ matrix.target }}" \
+            "target/${{ matrix.target }}/release/manpage-mcp-server"
+
       # The weights are inside the binary, so this is the only "beside the
       # weights" a user ever sees — which is where CLAUDE.md's rule about
       # 1_Pooling/config.json now lives, along with the attribution that
