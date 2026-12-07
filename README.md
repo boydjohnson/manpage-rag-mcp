@@ -22,21 +22,21 @@ that write; the index is never written without an explicit call either way.
 
 ### Install
 
-Releases are at
-[**/releases**](https://github.com/boydjohnson/manpage-rag-mcp/releases). The
-current build is **`v0.1.0-rc2`**. Nothing stable is cut yet, so every
-release is marked pre-release and a download has to name the tag — once
-`v0.1.0` lands, `/releases/latest` starts resolving and the tag below can be
-dropped.
+The current build is at
+[**/releases/latest**](https://github.com/boydjohnson/manpage-rag-mcp/releases/latest),
+which carries one archive per platform. Each is named
+`manpage-mcp-server-<tag>-<target>.tar.gz`, for one of three targets:
 
-| platform | archive |
+| platform | target |
 | --- | --- |
-| macOS, Apple silicon | `manpage-mcp-server-v0.1.0-rc2-aarch64-apple-darwin.tar.gz` |
-| macOS, Intel | `manpage-mcp-server-v0.1.0-rc2-x86_64-apple-darwin.tar.gz` |
-| Linux, x86-64 | `manpage-mcp-server-v0.1.0-rc2-x86_64-unknown-linux-gnu.tar.gz` |
+| macOS, Apple silicon | `aarch64-apple-darwin` |
+| macOS, Intel | `x86_64-apple-darwin` |
+| Linux, x86-64 | `x86_64-unknown-linux-gnu` |
+
+Naming no tag takes the latest release:
 
 ```bash
-gh release download v0.1.0-rc2 --repo boydjohnson/manpage-rag-mcp \
+gh release download --repo boydjohnson/manpage-rag-mcp \
   --pattern '*-aarch64-apple-darwin.tar.gz' --pattern 'SHA256SUMS'
 ```
 
@@ -46,7 +46,7 @@ halves can be checked before anything is unpacked:
 ```bash
 # on macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
-gh attestation verify manpage-mcp-server-v0.1.0-rc2-*.tar.gz \
+gh attestation verify manpage-mcp-server-*.tar.gz \
   --repo boydjohnson/manpage-rag-mcp
 ```
 
