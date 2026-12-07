@@ -133,7 +133,8 @@ Every release publishes `SHA256SUMS`, and each archive is attested, so both
 halves can be checked before anything is unpacked:
 
 ```bash
-sha256sum -c --ignore-missing SHA256SUMS   # shasum -a 256 -c on macOS
+# on macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
 gh attestation verify manpage-mcp-server-v0.1.0-rc2-*.tar.gz \
   --repo boydjohnson/manpage-rag-mcp
 ```
