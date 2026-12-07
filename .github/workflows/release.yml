@@ -295,7 +295,7 @@ jobs:
             x86_64-apple-darwin)
               # Both macOS legs build on an arm64 runner, so this one is
               # cross-compiled and will not start natively. Rosetta runs it
-              # where the image has Rosetta; §61.8 did exactly this on an M1
+              # where the image has Rosetta; §61.9 did exactly this on an M1
               # and it was the first time an Intel build of this server had
               # been started at all.
               if arch -x86_64 /usr/bin/true 2>/dev/null; then
