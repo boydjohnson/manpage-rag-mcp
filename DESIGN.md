@@ -15525,16 +15525,93 @@ does not record the path it was written from — leaving the key would unpack a
 ci.yml's own comment already warned about in the other direction. Both
 workflows carry the pair and both changed together.
 
-### 59.4 Not settled
+### 59.4 `v0.1.0-rc2`: the prediction held, so §59.3 was the whole cause
 
-* **`v0.1.0-rc1` ships the `-dirty` stamp.** The fix is in `main` after the
-  tag, so the candidate cannot be corrected without re-cutting it. Whether
-  that is worth an `rc2` is a judgement about how much the build id is for.
+rc1 was re-cut rather than annotated, because a build id that misreports the
+tree is the one field of a release artifact whose only job is to be true.
+
+`v0.1.0-rc2` on `dd22961`, run `47718489427`, `event=push`. The tag message
+said the binaries should report `0.1.0+dd22961…` with no `-dirty`, and that
+if they still said `-dirty` the cached README was not the only cause and
+§59.3 was incomplete. They report:
+
+```
+  serverInfo      manpage-mcp-server 0.1.0+dd22961dc4ef
+```
+
+on both hosts. So the cached tracked file was the whole cause, and §59.3 does
+not need extending. Writing the prediction into the tag before the run is
+what makes that a result rather than a relieved reading of one.
+
+Everything rc1 established held again under a changed cache path: four jobs
+green, `prerelease: true`, `releases/latest` still a 404, all three digests
+matching `SHA256SUMS`, all three attestations resolving to
+`release.yml@refs/tags/v0.1.0-rc2` at `dd22961`, ten entries in the archive
+and a substituted `NOTICE`.
+
+The cold-fetch path ran, which rc1's warm cache had hidden. The caches now
+read:
+
+| key | ref | written |
+| --- | --- | --- |
+| `models-encoder-v2-ef9fa1dc…` | `refs/tags/v0.1.0-rc2` | 23:55:11Z |
+| `models-encoder-v2-ef9fa1dc…` | `refs/heads/main` | 23:52:45Z |
+| `models-encoder-v2-ef9fa1dc…` | `refs/pull/54/merge` | 21:42:29Z |
+| `models-encoder-ef9fa1dc…` | `refs/heads/main` | 19:50:59Z |
+
+The tag run wrote its own entry, so it missed and fetched all of it from
+Hugging Face and verified every byte — main's entry landed two and a half
+minutes before the tag run's restore and did not reach it. The old
+`models-encoder-` entry is still there and is now unreachable by key, which
+is what bumping to `-v2-` was for.
+
+### 59.5 The absolute `XDG_DATA_HOME` branch, executed at last
+
+§58.7 recorded that `the_native_data_dir_has_the_shape_the_usage_text_claims`
+asserts against an absolute `$XDG_DATA_HOME` only when one happens to be set,
+and that otherwise it checks the `~/.local/share` fallback. Neither CI nor
+`laplace` sets one, so that assertion had never fired anywhere: the branch
+was written, reasoned about in §58.1, unit-tested conditionally, and never
+run.
+
+Rather than delete `laplace`'s index to repeat §59.2's creation test — which
+would only have reproduced a result already in hand — rc2 was pointed at a
+`XDG_DATA_HOME` under `/tmp`:
+
+```
+  XDG_DATA_HOME=/tmp/rc2-xdg
+
+  serverInfo      manpage-mcp-server 0.1.0+dd22961dc4ef
+  stderr          (nothing)
+
+  /tmp/rc2-xdg/manpage-rag/index
+  /tmp/rc2-xdg/manpage-rag/vectors
+```
+
+So `Xdg::data_dir()` is now covered in both of its branches by a release
+binary on a real Linux host: the fallback by §59.2 and the absolute-env case
+here. `env_var_or_none`'s discard of a *relative* value (`xdg.rs:175`) is
+still read and not run, and is the last unexercised corner of the resolver
+outside Windows.
+
+With the default path left alone, the same binary reused
+`~/.local/share/manpage-rag` and printed nothing — the steady state after
+§59.2, confirmed rather than assumed.
+
+### 59.6 Not settled
+
 * **The x86_64 macOS asset has still never been started.** Digest and
-  attestation verified, `lipo -archs` right, nothing has run it. §50.8's
-  first bullet, unchanged, and nothing on the tailnet can change it.
+  attestation verified at both tags, `lipo -archs` right, nothing has run
+  it. §50.8's first bullet, unchanged; nothing on the tailnet is an Intel
+  Mac.
 * **Nothing verifies the archive's own contents in CI.** The ten entries,
   the substituted `NOTICE` and `1_Pooling/config.json` were checked by hand
-  here; §50.7 checked five entries by hand before `LICENSE-*` and
-  `licenses/` were added. A release job that unpacked its own archive and
-  listed it would make that a gate rather than a habit.
+  at both tags; §50.7 checked five by hand before `LICENSE-*` and
+  `licenses/` existed, which is how that count went stale without anything
+  noticing. A release job that unpacked its own archive and asserted the
+  manifest would make it a gate. This is the largest thing left before
+  `v0.1.0`.
+* **A relative `XDG_DATA_HOME` is still only read.** §59.5's last
+  paragraph. Cheap to cover and nothing depends on it.
+* **`v0.1.0` has not been cut.** Two candidates are published and nothing is
+  the repository's Latest release, which is correct until one is.
