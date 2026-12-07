@@ -116,6 +116,20 @@ x86_64-unknown-linux-gnu elf-x86_64
 EOF
 )
 
+# The highest `GLIBC_x.y` a target's binary may require, and so the oldest
+# distribution it starts on. Only the glibc targets have one: a Mach-O binary
+# carries no such reference and is skipped rather than guessed at.
+#
+# 2.35 is Ubuntu 22.04 LTS. v0.1.0 shipped requiring 2.39, picked up from the
+# `ubuntu-24.04` runner it was built on, and so would not start on 22.04 at
+# all — with nothing in the pipeline or the README saying so. The number is
+# here rather than in the workflow because this is the file that reads the
+# artifact; `release.yml` builds in a container old enough to satisfy it.
+GLIBC_CEILING_FOR=$(cat <<'EOF'
+x86_64-unknown-linux-gnu 2.35
+EOF
+)
+
 # A floor, not a measurement of the weights. The three release binaries
 # §50.7 weighed were 148.79, 183.33 and 186.24 MiB, and the smallest archive
 # ever published is 82 MiB *compressed*, so 100 MiB is far below anything
@@ -342,6 +356,36 @@ It was built from a different commit than the one this release names."
 from was not clean. DESIGN.md §59.3 is what that looked like last time —
 a weights cache restoring a tracked file over the checkout."
 note "build id $expected_build, not -dirty"
+
+# What makes the binary start somewhere other than the machine that built it.
+#
+# The versions are read out of the binary's own `.dynstr`, where the loader
+# reads them too, rather than from `readelf`: this script runs on whatever
+# host is verifying, and `readelf` is not everywhere. Over-matching is not a
+# risk worth guarding — "GLIBC_" is not a byte sequence the weights produce.
+#
+# `sort -V` would be the obvious tool and is not portable: BSD sort has no
+# such flag, and a developer running this on macOS would get a silent
+# mis-ordering rather than an error. Numeric sort on the components is exact
+# and works on both, and is why 2.9 does not come out above 2.35.
+glibc_ceiling=$(lookup "$GLIBC_CEILING_FOR" "$target" || true)
+if [ -n "$glibc_ceiling" ]; then
+  glibc_floor=$(LC_ALL=C grep -ao 'GLIBC_[0-9][0-9]*\.[0-9][0-9]*\(\.[0-9][0-9]*\)\{0,1\}' "$bin" \
+    | sed 's/^GLIBC_//' | sort -u -t. -k1,1n -k2,2n -k3,3n | tail -1)
+  [ -n "$glibc_floor" ] ||
+    die "the binary references no GLIBC_x.y version at all, which a
+dynamically linked glibc binary always does. Either it is static, or this
+is not the file it is supposed to be."
+  highest=$(printf '%s\n%s\n' "$glibc_ceiling" "$glibc_floor" \
+    | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
+  [ "$highest" = "$glibc_ceiling" ] ||
+    die "the binary requires GLIBC_$glibc_floor, above the $glibc_ceiling
+ceiling for $target. It will not start on a distribution that old: the
+loader rejects the whole binary on a missing version, including one whose
+only references are weak. Build it in an older container, or move the
+ceiling here deliberately and say what it now excludes."
+  note "glibc floor $glibc_floor, within the $glibc_ceiling ceiling"
+fi
 
 # The encoder is in and the reranker is out, which is what the NOTICE tells
 # every downloader. `burn-onnx`'s generated module bakes its own `file!()`

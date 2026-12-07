@@ -71,6 +71,10 @@ jobs:
   build:
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
+    # Only the Linux leg sets this. A macOS runner cannot run a container at
+    # all, so those entries leave `container` unset and this evaluates to the
+    # empty string, which Actions treats as "no container".
+    container: ${{ matrix.container }}
     # `attest-build-provenance` needs these, and Actions has no step-level
     # permissions to scope them more tightly than the job.
     permissions:
@@ -92,17 +96,62 @@ jobs:
           - target: x86_64-apple-darwin
             runner: macos-latest
             features: metal
+          # Built inside 22.04 rather than on the runner, so the glibc floor
+          # is a decision instead of a property of whatever image GitHub
+          # happens to hand out. v0.1.0 shipped with a 2.39 floor picked up
+          # from `ubuntu-24.04`, which does not start on 22.04 LTS at all.
+          #
+          # The image and not `runs-on: ubuntu-22.04`: that label was
+          # deprecated on 2026-09-17 and is retired on 2027-04-17, so it buys
+          # about fifteen months. An image outlives the runner label.
+          #
+          # `runner` stays on a supported label because the container is what
+          # decides the floor; the host only has to start it.
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04
+            container: ubuntu:22.04
             features: ""
     steps:
+      # Before `checkout`, deliberately. A bare `ubuntu:22.04` has no git, and
+      # `actions/checkout` without it falls back to a REST tarball: a tree with
+      # no `.git`, where `crates/manpage-mcp-server/build.rs` reports the build
+      # id as `unknown` rather than the commit. §59.3 is the whole argument for
+      # caring what that id says.
+      #
+      # `build-essential` is the one that is not optional either way: the parser
+      # compiles a vendored copy of libmandoc, and a runner image has a C
+      # toolchain where this image does not.
+      - name: Prepare the container
+        if: matrix.container != ''
+        run: |
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl git pkg-config zstd
+        shell: bash
+
       - uses: actions/checkout@v5
 
+      # A runner image ships rustup; this container does not, so install it
+      # where it is missing rather than branching on `matrix.container` — the
+      # condition that matters is whether the tool is there.
+      #
+      # PATH twice over: `GITHUB_PATH` reaches the *next* step, and the rustup
+      # calls below are in this one.
       - name: Install Rust ${{ env.RUST_VERSION }}
         run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --no-modify-path --profile minimal \
+                   --default-toolchain "$RUST_VERSION"
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
           rustup target add "${{ matrix.target }}"
+        shell: bash
 
       # Keyed on the script, because the script is where the revisions and
       # digests live: change a pin and the cache misses, which is the point.
