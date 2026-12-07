@@ -262,6 +262,56 @@ jobs:
           ./scripts/glibc-floor.sh --check "${{ matrix.target }}" \
             "target/${{ matrix.target }}/release/manpage-mcp-server"
 
+      # Same arrangement, and here for a sharper reason than the glibc one.
+      #
+      # `verify-archive.sh` has grepped the binary for its build id since
+      # §60, but only during `publish` -- which a `workflow_dispatch` skips.
+      # So the check first ran on a real tag push, and it rejected the
+      # `v0.1.1` release: a correct `x86_64-apple-darwin` binary whose id the
+      # optimiser had rebuilt from three `movabs` immediates, adjacent
+      # nowhere in the file. Six rehearsals could not have found that. This
+      # step is what makes the next one able to.
+      - name: Check the build stamp
+        run: |
+          ./scripts/build-stamp.sh --check \
+            "target/${{ matrix.target }}/release/manpage-mcp-server" \
+            "$GITHUB_SHA"
+
+      # The same question over the protocol, which is the only form of it a
+      # client ever sees -- and the form every build-id defect so far was
+      # actually caught in. §59.3's `-dirty` and §60's `unknown` were both
+      # found by downloading a published archive and handshaking it by hand,
+      # after the release. Nothing in either workflow had ever started one of
+      # these binaries.
+      #
+      # It is a separate step from the grep above rather than a replacement
+      # for it, because the grep works on a build this host cannot execute
+      # and this does not.
+      - name: Ask the binary what version it serves
+        run: |
+          set -euo pipefail
+          bin="target/${{ matrix.target }}/release/manpage-mcp-server"
+          case "${{ matrix.target }}" in
+            x86_64-apple-darwin)
+              # Both macOS legs build on an arm64 runner, so this one is
+              # cross-compiled and will not start natively. Rosetta runs it
+              # where the image has Rosetta; §61.8 did exactly this on an M1
+              # and it was the first time an Intel build of this server had
+              # been started at all.
+              if arch -x86_64 /usr/bin/true 2>/dev/null; then
+                BUILD_STAMP_VIA="arch -x86_64" \
+                  ./scripts/build-stamp.sh --handshake "$bin" "$GITHUB_SHA"
+              else
+                echo "  no Rosetta on this runner, so the Intel build cannot be"
+                echo "  started here. The stamp check above still covers it, and"
+                echo "  this is the §50.8 bullet staying open rather than a pass."
+              fi
+              ;;
+            *)
+              ./scripts/build-stamp.sh --handshake "$bin" "$GITHUB_SHA"
+              ;;
+          esac
+
       # The weights are inside the binary, so this is the only "beside the
       # weights" a user ever sees — which is where CLAUDE.md's rule about
       # 1_Pooling/config.json now lives, along with the attribution that

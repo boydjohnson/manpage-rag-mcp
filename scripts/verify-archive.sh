@@ -38,9 +38,14 @@
 #     single-architecture build and `lipo -archs` was a person looking once
 #     (§50.7).
 #   * The binary's build id, which is the §59.3 defect caught before the
-#     publish instead of after it. `server/src/lib.rs` builds it with
-#     `concat!`, so `0.1.0+<sha12>` is one contiguous literal and its
-#     `-dirty` variant either is in the file or is not.
+#     publish instead of after it. This used to grep for the `concat!` that
+#     reaches `serverInfo`, on the stated grounds that `concat!` makes
+#     `0.1.0+<sha12>` "one contiguous literal". It does not: §61 is a correct
+#     `x86_64-apple-darwin` binary rejected because the optimiser had
+#     rebuilt those eighteen bytes from three immediate operands, so they
+#     were adjacent nowhere in the file. The needle is now `BUILD_STAMP`, a
+#     `#[used]` static whose address is owned and whose bytes therefore
+#     exist. `build-stamp.sh` has the rest.
 #   * That the encoder's generated code is linked and the reranker's is not.
 #     §47.5 measured that once, on one binary, on one host. The `NOTICE`
 #     tells every downloader the reranker is not in there, and ci.yml's own
@@ -231,8 +236,6 @@ tag_base="${tag_base%%-*}"
 [ "$tag_base" = "$crate_version" ] ||
   die "tag $tag carries version $tag_base and the workspace declares $crate_version"
 
-expected_build="${crate_version}+${commit:0:12}"
-
 echo "$archive"
 note "target $target, expecting $want_arch"
 
@@ -334,14 +337,12 @@ too small to be carrying the encoder's weights at all."
 note "$got_arch, $bytes bytes"
 
 # §59.3, caught here instead of on somebody's laptop after the publish.
-grep -aqF -- "$expected_build" "$bin" ||
-  die "the binary does not carry the build id $expected_build.
-It was built from a different commit than the one this release names."
-! grep -aqF -- "${expected_build}-dirty" "$bin" ||
-  die "the binary is stamped ${expected_build}-dirty: the tree it was built
-from was not clean. DESIGN.md §59.3 is what that looked like last time —
-a weights cache restoring a tracked file over the checkout."
-note "build id $expected_build, not -dirty"
+#
+# Delegated for the same reason the glibc ceiling is: `release.yml`'s build
+# job asks this of the binary it has just compiled, and a gate that only
+# `publish` runs can never be rehearsed. §61 also has why the needle is a
+# pinned static rather than the `concat!` that reaches `serverInfo`.
+"$(dirname "$0")/build-stamp.sh" --check "$bin" "$commit" "$repo_root"
 
 # What makes the binary start somewhere other than the machine that built it.
 #

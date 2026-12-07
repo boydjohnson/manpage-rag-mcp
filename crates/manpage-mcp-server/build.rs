@@ -47,7 +47,18 @@ fn main() {
     // that as well. A ref that has been packed away has no file to watch
     // and is skipped; `index` moves on commit, which is what carries that
     // case.
-    if let Some(head_ref) = git(&["symbolic-ref", "-q", "HEAD"]) {
+    //
+    // Asked with `git_optional`, because a detached HEAD is not a problem
+    // here and every tag build has one: `-q` is git's own flag for "say
+    // nothing and exit 1 if HEAD is not symbolic". §60 routed this through
+    // `git()`, which complains on any failure, so every leg of the `v0.1.1`
+    // release logged
+    //
+    //     build id: git symbolic-ref -q HEAD failed (exit status: 1):
+    //
+    // with an empty reason, which is noise in the one place a build-id
+    // warning is supposed to mean something.
+    if let Some(head_ref) = git_optional(&["symbolic-ref", "-q", "HEAD"]) {
         watch(&head_ref);
     }
 
@@ -79,8 +90,24 @@ fn watch(path: &str) {
 }
 
 /// Run git and take its stdout, or `None` if there was no git to ask, it
-/// failed, or it said nothing.
+/// failed, or it said nothing. A failure is reported.
 fn git(args: &[&str]) -> Option<String> {
+    run(args, Noise::Complain)
+}
+
+/// As [`git`], for a call whose failure is an ordinary answer rather than
+/// something worth a line in the build log.
+fn git_optional(args: &[&str]) -> Option<String> {
+    run(args, Noise::Quiet)
+}
+
+enum Noise {
+    Complain,
+    Quiet,
+}
+
+fn run(args: &[&str], noise: Noise) -> Option<String> {
+    let complain = matches!(noise, Noise::Complain);
     let out = match Command::new("git").args(args).output() {
         Ok(out) => out,
         Err(why) => {
@@ -89,17 +116,21 @@ fn git(args: &[&str]) -> Option<String> {
             // because the alternative is what happened in a container --
             // a plausible-looking binary whose id names no tree, found
             // only by handshaking it afterwards.
-            say(&format!("git {} could not run: {why}", args.join(" ")));
+            if complain {
+                say(&format!("git {} could not run: {why}", args.join(" ")));
+            }
             return None;
         }
     };
     if !out.status.success() {
-        say(&format!(
-            "git {} failed ({}): {}",
-            args.join(" "),
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        if complain {
+            say(&format!(
+                "git {} failed ({}): {}",
+                args.join(" "),
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
         return None;
     }
     let said = String::from_utf8_lossy(&out.stdout).trim().to_string();

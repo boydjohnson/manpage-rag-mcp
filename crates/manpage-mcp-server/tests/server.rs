@@ -332,6 +332,45 @@ async fn the_server_announces_what_it_can_do() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The version a client is actually told, which until §61 nothing asserted.
+///
+/// `the_server_announces_what_it_can_do` above checks the capabilities and the
+/// instructions out of the same handshake and stops there. So the one string
+/// in `serverInfo` that identifies the code answering — the string two
+/// sessions needed in §20 and a release gate greps a binary for — reached a
+/// client unchecked, while the gate verified a `concat!` that no code path
+/// serves.
+#[tokio::test]
+async fn the_handshake_names_the_build_that_is_answering() -> anyhow::Result<()> {
+    let served = Served::new().await?;
+    let info = served.client.peer_info().expect("the server sent its info");
+    let server_info = info
+        .server_info
+        .as_ref()
+        .expect("the handshake carried no serverInfo at all");
+    let reported = server_info.version.as_str();
+
+    assert_eq!(
+        reported,
+        manpage_mcp_server::VERSION,
+        "serverInfo.version is not the crate's VERSION"
+    );
+    // The crate version and the commit, joined — not one or the other. A
+    // `0.1.1` with no build metadata reads as a release and names no tree.
+    let (version, build) = reported
+        .split_once('+')
+        .unwrap_or_else(|| panic!("serverInfo.version carries no build metadata: {reported:?}"));
+    assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(build, manpage_mcp_server::BUILD);
+    // And the same id the tools put in every response, so a caller comparing
+    // a measurement against a handshake is comparing like with like.
+    assert!(
+        !build.is_empty() && build != "unknown",
+        "the handshake names no commit: {reported:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn every_tool_is_listed_with_a_schema_a_model_can_read() -> anyhow::Result<()> {
     let served = Served::new().await?;

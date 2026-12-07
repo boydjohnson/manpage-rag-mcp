@@ -15929,3 +15929,264 @@ with BSD tar, a pairing that exists on no machine here.
   run.
 * **A relative `XDG_DATA_HOME` is still only read.** §59.5's last paragraph,
   carried forward untouched.
+
+## 61. `v0.1.1`: the gate's first real run rejected a correct binary, because the id it was grepping for had never been in the file
+
+§60.7 left the archive gate with one thing unmeasured: it ran only in
+`publish`, `publish` is gated on `github.event_name == 'push'`, and no tag had
+been pushed since it was written. `v0.1.1` pushed one. The gate ran, and it
+failed the release — correctly in the sense that it refused to publish
+something it could not verify, and wrongly in the sense that there was nothing
+the matter with what it refused.
+
+### 61.1 What the release was for, and that part worked
+
+Run `47829221272`, tag `v0.1.1` at `3597d0b1ba6a`, `event=push`. All three
+build legs succeeded. The container change from §60 did everything it was
+built to do:
+
+| leg | glibc |
+| --- | --- |
+| `x86_64-unknown-linux-gnu` | `floor 2.34, within the 2.35 ceiling` |
+| `x86_64-apple-darwin` | `no glibc ceiling declared; nothing to check` |
+| `aarch64-apple-darwin` | `no glibc ceiling declared; nothing to check` |
+
+Three archives assembled, three attestations created, three digests in one
+`SHA256SUMS`. Nothing about 22.04 is in question in this section.
+
+### 61.2 What `publish` said
+
+The first archive passed every assertion §60 added:
+
+```
+dist/manpage-mcp-server-v0.1.1-aarch64-apple-darwin.tar.gz
+  target aarch64-apple-darwin, expecting macho-arm64
+  15 entries, exactly as declared
+  licences and READMEs identical to the tree
+  config.json and 1_Pooling/config.json match the pinned digests
+  NOTICE substituted, naming v0.1.1 at 3597d0b1ba6a
+  macho-arm64, 192280336 bytes
+  build id 0.1.1+3597d0b1ba6a, not -dirty
+  encoder linked, reranker absent
+  ok
+```
+
+The second got as far as its header and stopped:
+
+```
+  macho-x86_64, 195324856 bytes
+the binary does not carry the build id 0.1.1+3597d0b1ba6a.
+It was built from a different commit than the one this release names.
+```
+
+The message is wrong, and it is wrong in the most expensive direction: it
+accuses the build of coming from another tree. It did not. The `NOTICE` beside
+it in the same archive names `3597d0b1ba6a0f1273cfa7bb25826c8b6179ad56`, and
+that `NOTICE` is `sed`-substituted from `GITHUB_SHA` and never consults git,
+so the two are independent witnesses to the same commit.
+
+### 61.3 The id was in there, as three instructions
+
+Scanning the rejected binary for `0.1.1+` finds one hit, nine bytes long:
+`0.1.1+35I`. The bytes around it are not data:
+
+```
+48 b8  39 37 64 30 62 31 62 61   movabs $"97d0b1ba", %rax
+       30 2e 31 2e 31 2b 33 35   movabs $"0.1.1+35", %rax
+66 41 c7 44 24 10  36 61         movw   $"6a", 0x10(%r12)
+```
+
+Eighteen bytes of `&'static str` became two 8-byte immediates and one 2-byte
+immediate, stored to the stack by the instructions that carry them. Read in
+order they spell `0.1.1+3597d0b1ba6a` exactly. The id was correct, present,
+and adjacent nowhere in the file.
+
+`verify-archive.sh` said why it expected otherwise, in a comment:
+
+> `server/src/lib.rs` builds it with `concat!`, so `0.1.0+<sha12>` is one
+> contiguous literal and its `-dirty` variant either is in the file or is not.
+
+That is not a property of `concat!`. `concat!` produces one `&'static str` at
+compile time; where its bytes end up, and whether they end up anywhere at all,
+is the optimiser's business. The comment recorded an observation as a
+guarantee, and the observation held for every binary anyone had looked at.
+
+### 61.4 Two of three passed, and not for a reason worth relying on
+
+| archive | contiguous `0.1.1+<sha12>` | gate |
+| --- | --- | --- |
+| `aarch64-apple-darwin` | yes | passed |
+| `x86_64-unknown-linux-gnu` | yes | would have passed |
+| `x86_64-apple-darwin` | **no** | failed |
+
+A clean split by architecture would at least have been a rule. This is not
+one: the Linux leg is x86-64 too, and it kept its copy in rodata. The Intel
+macOS leg is the only one that is both cross-compiled from an arm64 host and
+built `--features metal`, and either of those changes what is live and
+therefore what the optimiser decides to inline. Which of them did it is not
+established here, and the fix is chosen so that it does not have to be.
+
+### 61.5 A `#[used]` static, because something has to own the address
+
+```rust
+#[used]
+static BUILD_STAMP: &str = concat!(
+    "manpage-rag-build-id=",
+    env!("CARGO_PKG_VERSION"), "+", env!("MANPAGE_RAG_BUILD"),
+);
+```
+
+A `&'static str` held in a static is a pointer to bytes. For the pointer to
+exist the bytes have to exist, contiguously, at one fixed place; there is no
+way to spell that as immediates. `#[used]` is what keeps the static itself
+from being dropped, since nothing in the program reads it — the binary
+carrying it *is* its only purpose.
+
+The `manpage-rag-build-id=` prefix answers a second problem the old needle
+had. A bare `0.1.1+…` is a version number, and the same binary also contains
+`0.1.13/src/lib.rs` and `0.1.12/src/decompose.rs` from vendored crates. The
+needle was one dependency bump from matching something that is not this
+build's id at all.
+
+### 61.6 The check moves to where a rehearsal can reach it
+
+`scripts/build-stamp.sh`, called from two places, the way
+`scripts/glibc-floor.sh` already is: from `verify-archive.sh` on the binary
+inside the finished archive, and from `release.yml`'s build job on the binary
+it has just compiled.
+
+§60.3 put the glibc check in the build job for this reason and said so. The
+build-id check did not get the same treatment, and that is the whole of why
+this section exists: six rehearsals of the container work, two reproductions
+on another machine and a handshake all ran without ever executing it, because
+a `workflow_dispatch` skips `publish` by design. The first execution was a
+release.
+
+### 61.7 §60 also made every release log a warning that meant nothing
+
+All three legs of `v0.1.1` printed:
+
+```
+warning: manpage-mcp-server build id: git symbolic-ref -q HEAD failed (exit status: 1):
+```
+
+with an empty reason, because `-q` is git's own flag for *say nothing and exit
+1 if HEAD is not a symbolic ref* — which is every detached checkout, which is
+every tag build. §60 widened `git()` to report failures and routed this call
+through it, so a benign answer started arriving as a complaint in the one
+channel where a build-id warning is supposed to mean the id is untrustworthy.
+It is asked through a quiet variant now.
+
+### 61.8 The version a client is told, which nothing asserted
+
+The fix above is a pinned string that nothing reads, and the question that
+follows is the obvious one: why gate on bytes in a file rather than on the
+answer the server gives? Asking it turned up something worse than the
+original defect.
+
+There were three spellings of this one fact:
+
+| where | expression | asserted by |
+| --- | --- | --- |
+| `serverInfo.version` | its own `concat!` of the two `env!`s | **nothing** |
+| `crate::BUILD`, in every tool response | `env!("MANPAGE_RAG_BUILD")` | `tests/server.rs` |
+| `BUILD_STAMP`, §61.5 | a third `concat!` | the release gate |
+
+`the_server_announces_what_it_can_do` takes a real handshake apart and
+checks the capabilities and the instructions out of it. It stops there. So
+the one string in `serverInfo` that says which code is answering — the string
+§20 exists because two sessions needed it — reached every client unchecked,
+while the release gate verified a sequence of bytes that no code path
+produces. Grepping `BUILD_STAMP` proves `BUILD_STAMP` is right. It proves
+nothing about what the protocol serves, because they were separate
+expressions that only agreed by habit.
+
+So `serverInfo` now serves `crate::VERSION`, one definition, and three things
+assert it:
+
+* `the_handshake_names_the_build_that_is_answering` compares the live
+  handshake against `VERSION`, splits it on `+` and checks both halves —
+  the crate version against `CARGO_PKG_VERSION` and the commit against
+  `BUILD`. Mutating `serverInfo` to serve a bare `env!("CARGO_PKG_VERSION")`
+  fails it with `left: "0.1.1"`, `right: "0.1.1+f8ca71612b7b-dirty"`, so it
+  is a test that can fail — §39.3's rule applied to itself.
+* a unit test pins `BUILD_STAMP` to `format!("manpage-rag-build-id={VERSION}")`,
+  because `concat!` takes literals and so the stamp cannot be spelled in
+  terms of `VERSION`. The repetition stays; what it cannot do is drift.
+* `build-stamp.sh --handshake` starts the release binary and reads
+  `serverInfo.version` off the wire. That is the form every build-id defect
+  has actually been caught in: §59.3's `-dirty` and §60's `unknown` were both
+  a person downloading a published archive and handshaking it, after the
+  release. It is now a step in the build job, which had never started one of
+  these binaries at any point in sixty-one sections.
+
+It also checks something CLAUDE.md asserts and nothing enforced: that the
+first line the server puts on stdout is a protocol frame and not a log line.
+
+The grep stays alongside it rather than being replaced by it, because the
+grep works on a build the host cannot execute and the handshake does not.
+
+### 61.9 Measured
+
+The failing configuration rebuilt on an M1 Pro — `x86_64-apple-darwin`,
+`--release`, `--features metal` — twice, dirty and clean, and the native
+arm64 leg once:
+
+| build | pinned stamp | old needle |
+| --- | --- | --- |
+| CI, `x86_64-apple-darwin`, rustc 1.95.0 | — | `0.1.1+35` only |
+| local, dirty | 1, contiguous | `0.1.1+35` **and** `…-dirty` contiguous |
+| local, clean | 1, contiguous | `0.1.1+f8` **and** `0.1.1+f8ca71612b7b` contiguous |
+| local, `aarch64`, clean | 1, contiguous | contiguous |
+
+`build-stamp.sh --check` exits 0 on both clean builds and refused the dirty
+one by name, and a file with no stamp in it.
+
+`--handshake`, on the same two binaries:
+
+| binary | result |
+| --- | --- |
+| `aarch64-apple-darwin`, native | `handshake reports 0.1.1+f8ca71612b7b` |
+| `x86_64-apple-darwin`, `arch -x86_64` | `handshake reports 0.1.1+f8ca71612b7b` |
+| either, told to expect `000000000000` | refused, naming both strings |
+
+The second row is the one to notice. §50.8's first bullet — *the x86_64 macOS
+asset has never been started* — has been carried forward through §59.6,
+§60.7 and this section's own first draft. It has now been started, on an M1
+through Rosetta, and it completes a handshake and names its commit. Whether
+GitHub's arm64 macOS image carries Rosetta is a separate question, and the
+release step probes for it and says so rather than assuming either way.
+
+**This machine does not reproduce the defect, and the first draft of this
+section said it did.** The local toolchain is `rustc 1.101.0-nightly`; CI
+pins `1.95.0`. Every local build keeps a contiguous copy in rodata *as well
+as* the immediates, so the old check would have passed here either way — the
+dirty tree, which the first draft blamed, had nothing to do with it. The
+reproduction was of the immediate materialisation only, never of the
+contiguous copy's absence, and the two are not the same claim.
+
+What that leaves is worth being plain about. The fix is sound by construction
+rather than by observation: a `&'static str` in a static is a pointer, and a
+pointer needs bytes to point at, under any compiler. The measurements above
+confirm the construction behaves as expected under one compiler that was
+never the one that failed. The compiler that failed is CI's, and the test
+that counts is therefore a `workflow_dispatch` rehearsal, which §61.6 is what
+makes possible.
+
+### 61.10 Not settled
+
+* **`verify-archive.sh` and `build-stamp.sh` read the workspace version by
+  different means** — a non-section-aware `sed` and a section-aware `awk`.
+  They agree on this `Cargo.toml` and would both have to be wrong in the same
+  direction to agree on a wrong one, but there are two readers of one fact.
+* **The `*-linux-gnu` `UNDECLARED` arm of `glibc-floor.sh` is still
+  untested**, as §60 left it; it needs a second Linux target to exist.
+* **The x86_64 macOS asset has now been started, once, on a developer's
+  machine.** §50.8's first bullet, carried unchanged through §59.6 and
+  §60.7, and closed far enough to restate rather than repeat: §61.9 ran one
+  under Rosetta and it handshakes. What is still open is narrower — no
+  *published* Intel archive has been started, and whether the release does it
+  depends on Rosetta being present on GitHub's arm64 image, which the step
+  reports and does not require.
+* **A relative `XDG_DATA_HOME` is still only read.** §59.5's last paragraph,
+  carried forward untouched.
