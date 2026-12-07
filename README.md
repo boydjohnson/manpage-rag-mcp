@@ -63,6 +63,35 @@ checked at every release, but only two have been *started* — on Apple
 silicon and on Linux x86-64. The Intel macOS binary is the right
 architecture and nothing more is known about it.
 
+### What it answers well
+
+Ask in prose, naming no tool. The top three hits are three different tools,
+each with the flag that does it:
+
+```
+search_man("resume a download that was interrupted partway")
+
+wget(1)       OPTIONS               --continue
+openrsync(1)  DESCRIPTION           --partial-dir
+sftp(1)       INTERACTIVE COMMANDS  reget
+```
+
+Ask for a flag by name and the answer is exact rather than a guess — and
+when there is no such flag, you get the ones on that page that resemble it
+instead of a confident invention:
+
+```
+lookup_flag("tar", "--strip-components")
+
+tar(1) OPTIONS — --strip-components count
+  Remove the specified number of leading path elements. Pathnames with
+  fewer elements will be silently skipped. Note that the pathname is
+  edited after checking inclusion/exclusion patterns but before security
+  checks.
+```
+
+Both of those are this host's answers, not illustrations.
+
 ### Build it yourself
 
 The encoder's weights are compiled into the binary, so a plain
@@ -108,35 +137,6 @@ tool fails with the same instruction until then.
 
 Diagnostics go to stderr — stdout carries protocol frames and nothing else.
 `$MANPAGE_RAG_LOG` sets the filter and defaults to `warn`.
-
-## What it answers well
-
-Ask in prose, naming no tool. The top three hits are three different tools,
-each with the flag that does it:
-
-```
-search_man("resume a download that was interrupted partway")
-
-wget(1)       OPTIONS               --continue
-openrsync(1)  DESCRIPTION           --partial-dir
-sftp(1)       INTERACTIVE COMMANDS  reget
-```
-
-Ask for a flag by name and the answer is exact rather than a guess — and
-when there is no such flag, you get the ones on that page that resemble it
-instead of a confident invention:
-
-```
-lookup_flag("tar", "--strip-components")
-
-tar(1) OPTIONS — --strip-components count
-  Remove the specified number of leading path elements. Pathnames with
-  fewer elements will be silently skipped. Note that the pathname is
-  edited after checking inclusion/exclusion patterns but before security
-  checks.
-```
-
-Both of those are this host's answers, not illustrations.
 
 ## Try it
 
