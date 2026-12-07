@@ -63,6 +63,22 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    # ci.yml has carried this since it was written and this file never copied
+    # it, which did not matter while every step ran on a runner image: the
+    # implicit default there is `bash -e`. Inside a container it is `sh -e`,
+    # because the runner will not assume an arbitrary image has bash — and
+    # `Assemble the archive` opens with `set -euo pipefail`, which POSIX sh
+    # rejects outright: "Illegal option -o pipefail", exit 2, after a
+    # twenty-minute build. The second rehearsal of the container leg died
+    # there.
+    #
+    # So this is not a preference. It is the thing that made `pipefail` true
+    # in a file that had been relying on the host image to supply it, and it
+    # is `bash` on the macOS legs either way.
+    shell: bash
+
 env:
   RUST_VERSION: "1.95.0"
   CARGO_TERM_COLOR: always
@@ -139,7 +155,6 @@ jobs:
           apt-get install -y --no-install-recommends \
             build-essential ca-certificates curl git pkg-config \
             zlib1g-dev zstd
-        shell: bash
 
       - uses: actions/checkout@v5
 
@@ -161,7 +176,6 @@ jobs:
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
           rustup target add "${{ matrix.target }}"
-        shell: bash
 
       # Keyed on the script, because the script is where the revisions and
       # digests live: change a pin and the cache misses, which is the point.
