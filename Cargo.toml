@@ -28,3 +28,21 @@ tracing = "0.1"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+# No debuginfo is being removed here. `debug` is unset, so Cargo's release
+# default of 0 applies, and nothing overrides it: the release workflow runs a
+# plain `cargo build --release --locked` with no RUSTFLAGS and no
+# CARGO_PROFILE_* in its env. `strip -S` on an unstripped aarch64 binary
+# recovered nothing at all, which is the cleanest proof there was no DWARF in
+# it to begin with.
+#
+# What this removes is the ordinary symbol table: 29,299 entries, 3.3 MiB of a
+# 146.9 MiB binary, and 523 KB off a ~93 MiB archive once gzip has worked
+# around the compiled-in f32 weights. That is 0.6% of the download, so size is
+# not the argument.
+#
+# The cost is that a backtrace from somebody's crash report arrives without
+# function names. Chosen deliberately rather than by default.
+#
+# `v0.1.0` shipped before this, so its three archives are unstripped; this
+# first applies to the release after it.
+strip = true
