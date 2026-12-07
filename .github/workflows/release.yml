@@ -262,6 +262,21 @@ jobs:
           ./scripts/glibc-floor.sh --check "${{ matrix.target }}" \
             "target/${{ matrix.target }}/release/manpage-mcp-server"
 
+      # Same arrangement, and here for a sharper reason than the glibc one.
+      #
+      # `verify-archive.sh` has grepped the binary for its build id since
+      # §60, but only during `publish` -- which a `workflow_dispatch` skips.
+      # So the check first ran on a real tag push, and it rejected the
+      # `v0.1.1` release: a correct `x86_64-apple-darwin` binary whose id the
+      # optimiser had rebuilt from three `movabs` immediates, adjacent
+      # nowhere in the file. Six rehearsals could not have found that. This
+      # step is what makes the next one able to.
+      - name: Check the build stamp
+        run: |
+          ./scripts/build-stamp.sh --check \
+            "target/${{ matrix.target }}/release/manpage-mcp-server" \
+            "$GITHUB_SHA"
+
       # The weights are inside the binary, so this is the only "beside the
       # weights" a user ever sees — which is where CLAUDE.md's rule about
       # 1_Pooling/config.json now lives, along with the attribution that

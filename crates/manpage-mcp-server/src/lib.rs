@@ -104,6 +104,35 @@ impl ManServer {
 /// The commit this server was built from — see `build.rs` and DESIGN.md §20.
 pub const BUILD: &str = env!("MANPAGE_RAG_BUILD");
 
+/// The same id, pinned into the binary as one contiguous run of bytes.
+///
+/// `verify-archive.sh` greps a release binary for this. Until §61 it grepped
+/// for the `concat!` in `get_info` below, on the stated grounds that `concat!`
+/// makes the id "one contiguous literal". That is not a property of `concat!`;
+/// it is a thing the optimiser happened to do. On `v0.1.1` it did it for
+/// `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu` and not for
+/// `x86_64-apple-darwin`, where the eighteen bytes were materialised from
+/// three immediate operands — `0.1.1+35`, `97d0b1ba`, `6a` — and were never
+/// adjacent anywhere in the file. The id was correct and the gate rejected
+/// the release.
+///
+/// A `&'static str` held by a `#[used]` static cannot be built that way:
+/// something owns its address, so the bytes must exist, contiguously, at one
+/// fixed place. Nothing reads this at runtime; the binary carrying it *is* the
+/// point, which is why it needs `#[used]` to survive.
+///
+/// The `manpage-rag-build-id=` prefix is not decoration either. The old needle
+/// was a bare `0.1.1+…`, and a scan of the same binary also turns up
+/// `0.1.13/src/lib.rs` and `0.1.12/src/decompose.rs` from vendored crates, so
+/// the needle was one dependency bump away from matching the wrong thing.
+#[used]
+static BUILD_STAMP: &str = concat!(
+    "manpage-rag-build-id=",
+    env!("CARGO_PKG_VERSION"),
+    "+",
+    env!("MANPAGE_RAG_BUILD"),
+);
+
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for ManServer {
     fn get_info(&self) -> ServerConfig {
