@@ -121,6 +121,15 @@ jobs:
       # `build-essential` is the one that is not optional either way: the parser
       # compiles a vendored copy of libmandoc, and a runner image has a C
       # toolchain where this image does not.
+      #
+      # `zlib1g-dev` for the same reason, found the hard way: the first
+      # rehearsal of this job died on `zlib.h: No such file or directory`
+      # compiling libmandoc's read.c. The runner image carries that header and
+      # this one does not, and the shipped binary says so plainly in its own
+      # `NEEDED libz.so.1` — zlib is the one C library here linked
+      # dynamically rather than vendored, so it needs headers at build time
+      # and the shared object at run time. `zstd` is the CLI, for
+      # `actions/cache`, which falls back to gzip without it.
       - name: Prepare the container
         if: matrix.container != ''
         run: |
@@ -128,7 +137,8 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential ca-certificates curl git pkg-config zstd
+            build-essential ca-certificates curl git pkg-config \
+            zlib1g-dev zstd
         shell: bash
 
       - uses: actions/checkout@v5
